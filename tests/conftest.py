@@ -61,3 +61,89 @@ def _private_nexus_browser(tmp_path, monkeypatch):
         return original()
     monkeypatch.setattr(mwnexus_browser, "_root", guarded_root)
     yield
+
+
+SHOW_GUI_ENV = "MWMANAGER_TEST_SHOW_GUI"
+
+
+@pytest.fixture(autouse=True)
+def _hide_gui_windows(monkeypatch):
+    """Do not flash Tk or WebView windows during the suite.
+
+    New roots and dialogs are parked off-screen (and made fully transparent when
+    the platform allows it). deiconify/show also re-park before mapping, so tests
+    can still layout, grab, and use winfo_viewable. A WebView show is left hidden.
+    Set MWMANAGER_TEST_SHOW_GUI=1 to see the windows.
+    """
+    if os.environ.get(SHOW_GUI_ENV) == "1":
+        yield
+        return
+    import tkinter as tk
+
+    orig_tk_init = tk.Tk.__init__
+    orig_top_init = tk.Toplevel.__init__
+    orig_deiconify = tk.Wm.deiconify
+
+    def _park(win):
+        try:
+            win.geometry("+10000+10000")
+        except tk.TclError:
+            pass
+        try:
+            win.attributes("-alpha", 0)
+        except tk.TclError:
+            pass
+
+    def tk_init(self, *args, **kwargs):
+        orig_tk_init(self, *args, **kwargs)
+        _park(self)
+
+    def top_init(self, *args, **kwargs):
+        orig_top_init(self, *args, **kwargs)
+        _park(self)
+
+    def deiconify(self):
+        _park(self)
+        try:
+            return orig_deiconify(self)
+        finally:
+            _park(self)
+
+    def show(self, *args, **kwargs):
+        return deiconify(self)
+
+    monkeypatch.setattr(tk.Tk, "__init__", tk_init)
+    monkeypatch.setattr(tk.Toplevel, "__init__", top_init)
+    monkeypatch.setattr(tk.Wm, "deiconify", deiconify)
+    for cls in (tk.Tk, tk.Toplevel, tk.Wm):
+        if hasattr(cls, "show"):
+            monkeypatch.setattr(cls, "show", show)
+
+    def hidden_show(*args, **kwargs):
+        return None
+
+    webview = sys.modules.get("webview")
+    if webview is None:
+        try:
+            import webview as _webview
+            webview = _webview
+        except Exception:
+            webview = None
+    if webview is not None:
+        for name in ("Window", "NativeWindow"):
+            cls = getattr(webview, name, None)
+            if cls is not None and hasattr(cls, "show"):
+                monkeypatch.setattr(cls, "show", hidden_show)
+        orig_create = getattr(webview, "create_window", None)
+        if orig_create is not None:
+            def create_window(*args, **kwargs):
+                kwargs["hidden"] = True
+                window = orig_create(*args, **kwargs)
+                if window is not None and hasattr(window, "show"):
+                    try:
+                        window.show = hidden_show
+                    except Exception:
+                        pass
+                return window
+            monkeypatch.setattr(webview, "create_window", create_window)
+    yield
