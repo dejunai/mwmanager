@@ -488,7 +488,12 @@ def install_mwse_lua_guards(args):
     data_dir = Path(args.data_dir).resolve()
     mwse_dir = data_dir / "MWSE"
     if not mwse_dir.is_dir():
-        print(f"--init: MWSE core folder not found; Lua suite installation deferred ({mwse_dir})")
+        print(
+            "WARNING: MWSE-guards-deferred: MWSE core folder not found; "
+            f"the Lua suite (mw* guards) was not installed ({mwse_dir}). "
+            "Re-run --init after MWSE is present.",
+            file=sys.stderr,
+        )
         return 0
     source, mods, metadata = _suite_source()
     names = sorted(mods)
