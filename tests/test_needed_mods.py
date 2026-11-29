@@ -254,3 +254,78 @@ class NexusIdMatchTests(unittest.TestCase):
                 "RR - Better Telvanni Cephalopod Armor-44837-1-2",
                 archive="RR - Better Telvanni Cephalopod Armor-44837-1-2-1565790914.rar",
                 nexus_id=50818))
+
+
+def test_folder_names_do_not_parse_the_vortex_backup(monkeypatch):
+    """A staged folder is not an archive; names_mod must not parse Vortex's hourly backup to match it."""
+    calls = []
+    monkeypatch.setattr("core_addons.vortex_downloads", lambda *a, **k: calls.append(1) or {})
+    from needed_mods import archive_nexus_mod_id, names_mod
+    assert archive_nexus_mod_id("00 Tamriel Rebuilt") is None
+    assert names_mod("Tamriel Rebuilt (mod)", "00 Tamriel Rebuilt") is True
+    assert calls == []
+
+
+def test_family_prefix_oaab_shipwrecks_needs_oaab_data():
+    from needed_mods import family_required_mods
+    assert family_required_mods("OAAB Shipwrecks") == ["OAAB_Data.esm"]
+    assert family_required_mods("OAAB_Tombs Extended") == ["OAAB_Data.esm"]
+
+
+def test_family_prefix_skips_oaab_data_itself_and_mid_string_names():
+    from needed_mods import family_required_mods
+    assert family_required_mods("OAAB_Data") == []
+    assert family_required_mods("OAAB_Data.esm") == []
+    assert family_required_mods("SuperOAAB_Tombs") == []
+    assert family_required_mods("The OAAB Shipwrecks pack") == []
+
+
+def test_family_prefix_table_is_data_driven(tmp_path):
+    from needed_mods import family_required_mods
+    table = tmp_path / "families.json"
+    table.write_text(
+        '{"prefixes": [{"prefix": "ACME", "requires": "ACME_Data.esm"}]}',
+        encoding="utf-8",
+    )
+    assert family_required_mods("ACME Tools", rules_path=table) == ["ACME_Data.esm"]
+    assert family_required_mods("ACME_Data.esm", rules_path=table) == []
+    assert family_required_mods("OAAB Shipwrecks", rules_path=table) == []
+
+
+def test_family_prefix_aatl_main_needs_aatl_data():
+    from needed_mods import family_required_mods
+    assert family_required_mods("AATL Main") == ["AATL_Data.esm"]
+    assert family_required_mods("AATL Compatibility Patches") == ["AATL_Data.esm"]
+    assert family_required_mods("AATL 2K-4K HD Textures") == ["AATL_Data.esm"]
+
+
+def test_family_prefix_skips_aatl_data_itself_and_mid_string_names():
+    from needed_mods import family_required_mods
+    assert family_required_mods("AATL Data") == []
+    assert family_required_mods("AATL_Data.esm") == []
+    assert family_required_mods("Not An AATL Main") == []
+
+
+def test_family_pattern_tamriel_rebuilt_add_ons_need_the_mainland():
+    from needed_mods import family_required_mods
+    assert family_required_mods("Tamriel Rebuilt - Museum of Artifacts") == [
+        "TR_Mainland.esm", "Tamriel_Data.esm"]
+    assert family_required_mods("Tamriel_Rebuilt Soundtrack") == [
+        "TR_Mainland.esm", "Tamriel_Data.esm"]
+    assert family_required_mods("TamrielRebuiltDaeGlow") == [
+        "TR_Mainland.esm", "Tamriel_Data.esm"]
+    assert family_required_mods("TR Guard fix") == [
+        "TR_Mainland.esm", "Tamriel_Data.esm"]
+    assert family_required_mods("TR_at_cobblestone") == [
+        "TR_Mainland.esm", "Tamriel_Data.esm"]
+
+
+def test_family_pattern_skips_tamriel_rebuilt_base_and_mid_string_names():
+    from needed_mods import family_required_mods
+    assert family_required_mods("Tamriel Rebuilt") == []
+    assert family_required_mods("TR_Mainland.esm") == []
+    assert family_required_mods("Djangos Dialogue - Tamriel Rebuilt") == []
+    assert family_required_mods("Guarded Dungeon Entrances for Tamriel Rebuilt") == []
+    assert family_required_mods("Tamriel Data") == []
+    assert family_required_mods("Tamrielic Integrations") == []
+

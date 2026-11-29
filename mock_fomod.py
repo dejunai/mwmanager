@@ -443,6 +443,20 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
     records = []
     source_root = (_shipped_source_root(mod_dir, root) if shipped
                    else config.parent.parent if config.parent.name.casefold() == "fomod" else config.parent)
+    module_needed = []
+    module_node = next((child for child in root
+                        if child.tag.rsplit("}", 1)[-1].casefold() == "moduledependencies"), None)
+    if module_node is not None:
+        module_needed = [name for name, state in _fomod_file_dependencies(module_node)
+                         if state.casefold() != "missing" and name.casefold() not in BASE_GAME_MASTERS]
+        for name in module_needed:
+            print(f"MWMANAGER-DETAIL: this installer requires {name} (FOMOD moduleDependencies)",
+                  flush=True)
+    for name in _family_required_mods(mod_dir.name):
+        if name.casefold() not in {item.casefold() for item in module_needed}:
+            module_needed.append(name)
+            print(f"MWMANAGER-DETAIL: this package requires {name} (family prefix)",
+                  flush=True)
     for block in _xml_local(root, "requiredInstallFiles"):
         payload = _fomod_payload(mod_dir, block, source_root)
         if not payload:
@@ -456,11 +470,26 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
                         "missing_masters": sorted(targets - installed), "docs": "", "fomod_description": "",
                         "image_path": module_image, "all_payload_files": payload, "payload_files": payload,
                         "option_type": "Required", "has_plugin_payload": bool(plugins), "mod_dir": mod_dir})
+    if module_needed:
+        required_records = [item for item in records if item.get("key") == "fomod:required"]
+        if required_records:
+            for item in required_records:
+                item["targets"] = sorted(set(item.get("targets") or []) | {n.casefold() for n in module_needed})
+        else:
+            records.append({"key": "fomod:required", "group_key": "fomod:required",
+                            "group_label": "Required files", "selection_type": "SelectAll",
+                            "path": config.parent, "number": -1, "label": "Installer requirements",
+                            "required": True, "recommended": False,
+                            "targets": sorted({n.casefold() for n in module_needed}),
+                            "compatible": [], "missing_masters": sorted({n.casefold() for n in module_needed}),
+                            "docs": "", "fomod_description": "", "image_path": module_image,
+                            "all_payload_files": {}, "payload_files": {},
+                            "option_type": "Required", "has_plugin_payload": False, "mod_dir": mod_dir})
     for step_index, step in enumerate(steps):
         step_name = step.attrib.get("name", f"Option step {step_index + 1}")
         for group_index, group in enumerate(_xml_local(step, "group")):
             group_name = group.attrib.get("name", f"Options {group_index + 1}")
-            if re.search(r"\b(?:documentation|readme|changelog|manuals?)\b",
+            if re.search(r"\b(?:documentation|readmes?|changelog|manuals?)\b",
                          f"{step_name} {group_name}", re.I):
                 # Docs are still read locally and retained under Extras; don't show them as choices.
                 continue
@@ -488,12 +517,19 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
                 option_plugins = [src for src in payload.values() if src.suffix.casefold() in PLUGIN_EXTS]
                 masters = set().union(*(_plugin_masters(path) for path in option_plugins)) if option_plugins else set()
                 targets = masters - BASE_GAME_MASTERS
-                if not targets:                 # asset-only patch: the mod it needs is only named in the text
-                    needed = _needed_mod(fomod_description)
-                    if needed:
-                        if _mod_is_staged(needed, mod_dir):
-                            installed.add(needed.casefold())
-                        targets = {needed.casefold()}
+                for name in _fomod_option_needed_files(plugin):
+                    if name.casefold() not in {p.name.casefold() for p in option_plugins}:
+                        targets.add(name.casefold())
+                        print(f"MWMANAGER-DETAIL: option {label} requires {name} (FOMOD fileDependency)",
+                              flush=True)
+                for needed in _text_needed_mods(label, fomod_description):
+                    target = needed.casefold()
+                    if target not in targets:
+                        targets.add(target)
+                        print(f"MWMANAGER-DETAIL: option {label} requires {needed} (option text)",
+                              flush=True)
+                    if _mod_is_staged(needed, mod_dir):
+                        installed.add(target)
                 missing = sorted(targets - installed)
                 compatible = sorted(targets & installed)
                 docs = _relevant_doc_excerpt(
@@ -872,6 +908,16 @@ _REQUIRES_RE = re.compile(r"\b(?:requires?|needs?)\s+(?:the\s+)?(?P<a>[^.,;:()\n
                           r"|^\s*(?:\d{1,3}\s*[-_.:)]?\s*)?patch for\s+(?P<c>[^.,;:()\n]{2,60})", re.IGNORECASE)
 _ORDER_RE = re.compile(r"\b(?:install|load)\s+(?:this\s+|it\s+)?(?:after|on top of|over)\s+(?P<x>[^.,;:()\n]{2,60})",
                        re.IGNORECASE)
+_PATCH_SUFFIX_RE = re.compile(
+    r"^(?:\d{1,3}(?:\s*[-_.:)]\s*|\s+))?(?:(?:optional|option|main files|main|core|patch)\s*[-_.:)]\s+)*"
+    r"(?P<name>.+?)\s+(?:patches|patch|compatibility|interop|add-?ons?|versions?)\s*$",
+    re.IGNORECASE)
+_GENERIC_PATCH_NAMES = {
+    "mesh", "meshes", "texture", "textures", "hd", "4k", "2k", "8k", "pbr",
+    "normal map", "normal maps", "performance", "bug", "fix", "english", "russian",
+    "optional", "replacement", "main", "core", "main files", "bain", "vanilla",
+}
+
 _LANGUAGE_RE = re.compile(r"\b(german|deutsch|french|fran[cç]ais|russian|polish|spanish)\b", re.IGNORECASE)
 # readme shorthand for the common shared masters
 _REQUIRE_ALIASES = {"td": "tamriel_data", "tamriel data": "tamriel_data", "oaab": "oaab_data",
@@ -911,7 +957,7 @@ def _option_badges(folder: str, docs: str, installed: set[str]) -> list[str]:
     for match in _REQUIRES_RE.finditer(text):
         name = re.split(r"\s+-\s+|\s+(?:to|for|if|which|that|so|because|in order)\s+",
                         (match.group("a") or match.group("b") or match.group("c")))[0].strip(" '\"-")
-        name = re.sub(r"\s+(?:is\s+)?installed$", "", name, flags=re.IGNORECASE)
+        name = re.sub('\\s+(?:is\\s+)?installed$', "", name, flags=re.IGNORECASE)
         key = _plain_name(name)
         # a name, not a phrase: capitalized as written, a plugin file, or known shorthand ("a texture replacer" is not)
         named = name[:1].isupper() or re.search(r"\.(?:esp|esm)\b", name, re.IGNORECASE) or key in _REQUIRE_ALIASES
@@ -1003,6 +1049,216 @@ def _selected_companion_plugins(mod_dir: Path, output_dir: Path) -> set[str]:
 
 _NOT_MODS = {"mge xe", "mwse", "openmw", "mge xe and mwse", "mwse and mge xe"}   # setup choices, not mods
 
+
+def _fomod_file_dependencies(node: ET.Element) -> list[tuple[str, str]]:
+    """(file, state) for every FOMOD fileDependency under `node`. State defaults to Active."""
+    found = []
+    for element in node.iter():
+        if element.tag.rsplit("}", 1)[-1].casefold() != "filedependency":
+            continue
+        name = (element.attrib.get("file") or element.attrib.get("File") or "").strip()
+        if not name:
+            continue
+        state = (element.attrib.get("state") or element.attrib.get("State") or "Active").strip()
+        found.append((name, state))
+    return found
+
+
+def _fomod_option_needed_files(plugin: ET.Element) -> list[str]:
+    """Plugins an optional FOMOD choice needs, from fileDependency and typeDescriptor patterns.
+
+    A pattern that makes the choice Required or Recommended when a file is Active names that
+    file as a requirement. So does a pattern that turns a default NotUsable choice Optional
+    when the file is present. A NotUsable pattern (incompatible with that file) is skipped.
+    fileDependency state Missing means the choice is for when the file is absent.
+    """
+    needed: list[str] = []
+    seen: set[str] = set()
+
+    def add(name: str, state: str) -> None:
+        if state.casefold() == "missing":
+            return
+        key = name.casefold()
+        if key in seen or key in BASE_GAME_MASTERS:
+            return
+        seen.add(key)
+        needed.append(name)
+
+    # Dependencies on the option itself (visible / module-style), not inside a type pattern.
+    for child in plugin:
+        tag = child.tag.rsplit("}", 1)[-1].casefold()
+        if tag in {"typedescriptor", "files", "conditionflags"}:
+            continue
+        for name, state in _fomod_file_dependencies(child):
+            add(name, state)
+
+    type_desc = next((c for c in plugin.iter()
+                      if c.tag.rsplit("}", 1)[-1].casefold() == "typedescriptor"), None)
+    if type_desc is None:
+        return needed
+    dep = next((c for c in type_desc.iter()
+                if c.tag.rsplit("}", 1)[-1].casefold() == "dependencytype"), None)
+    if dep is None:
+        return needed
+    default = next((c for c in dep if c.tag.rsplit("}", 1)[-1].casefold() == "defaulttype"), None)
+    default_name = (default.attrib.get("name") or "Optional").casefold() if default is not None else "optional"
+    for pattern in (c for c in dep.iter() if c.tag.rsplit("}", 1)[-1].casefold() == "pattern"):
+        typ = next((c for c in pattern.iter() if c.tag.rsplit("}", 1)[-1].casefold() == "type"), None)
+        typ_name = (typ.attrib.get("name") or "").casefold() if typ is not None else ""
+        usable = typ_name in {"required", "recommended"} or (
+            typ_name in {"optional"} and default_name in {"notusable", "not usable", "unusable"})
+        if not usable:
+            continue
+        for name, state in _fomod_file_dependencies(pattern):
+            add(name, state)
+    return needed
+
+
+def _looks_like_need_name(name: str) -> bool:
+    """A required-mod name, not a setup tool or a leftover phrase from a sentence."""
+    key = _plain_name(name)
+    if not key or key in { _plain_name(item) for item in BASE_GAME_MASTERS } | {"morrowind", "tribunal", "bloodmoon"}:
+        return False
+    if key in _NOT_MODS or key in {"this", "this package", "the", "you", "your", "core", "base version",
+                                   "original mod", "to activate this", "additional permissions"}:
+        return False
+    parts = [p.strip() for p in re.split(r"\s+and\s+|\s+or\s+", name, flags=re.I) if p.strip()]
+    if parts and all(_plain_name(part) in {"morrowind", "tribunal", "bloodmoon", "openmw", "mwse", "mge xe"}
+                     or _plain_name(part) in { _plain_name(item) for item in BASE_GAME_MASTERS }
+                     for part in parts):
+        return False
+    if re.search('\\.(?:esp|esm|omwaddon)\\b', name, re.I):
+        return True
+    if key in _REQUIRE_ALIASES:
+        return True
+    return bool(name[:1].isupper() and len(key) >= 3)
+
+
+def _need_key(name: str) -> str:
+    """Case-folded identity for a need, whether it is a plugin file or 'Name (mod)'."""
+    if name.casefold().endswith(" (mod)"):
+        name = name[:-6]
+    return _plain_name(name)
+
+
+def _need_target(name: str) -> str:
+    """Plugin file names stay file names; a prose mod name is stored as 'Name (mod)'."""
+    name = " ".join(name.split()).strip(' \'"-')
+    if re.search('\\.(?:esp|esm|omwaddon)\\b', name, re.I):
+        return name
+    if name.casefold().endswith(" (mod)"):
+        return name
+    return f"{name} (mod)"
+
+
+
+def _patch_suffix_needed(text: str) -> list[str]:
+    """A short option or folder name that ends in 'Patch' or 'Addon' names the mod it is for (Glow in the Dahrk Patch, OAAB_Data Addon)."""
+    text = " ".join((text or "").split())
+    if not text or len(text) > 80:
+        return []
+    if "." in text and not re.search(r"\.(?:esp|esm|omwaddon)\b", text, re.I):
+        return []
+    match = _PATCH_SUFFIX_RE.match(text)
+    if not match:
+        return []
+    names = []
+    raw = match.group("name").strip(" -_.:)")
+    for part in re.split(r"\s+\+|\s+&\s+", raw):
+        part = part.strip(" -_.:)")
+        if not part or _plain_name(part) in _GENERIC_PATCH_NAMES:
+            continue
+        if _looks_like_need_name(part):
+            names.append(part)
+    return names
+
+
+
+def _family_required_mods(name: str) -> list[str]:
+    """Required mods implied by a shipped prefix family (OAAB_* needs OAAB_Data.esm)."""
+    from needed_mods import family_required_mods
+    return family_required_mods(name)
+
+
+def _apply_family_package_needs(records: list[dict], mod_dir: Path) -> list[dict]:
+    """A package whose name is in a prefix family requires that family's plugin on its required record."""
+    needed = _family_required_mods(mod_dir.name)
+    if not needed:
+        return records
+    for name in needed:
+        print(f"MWMANAGER-DETAIL: this package requires {name} (family prefix)", flush=True)
+    required_records = [item for item in records if item.get("required") or item.get("key") == "fomod:required"]
+    if required_records:
+        for item in required_records:
+            item["targets"] = sorted(set(item.get("targets") or []) | {n.casefold() for n in needed})
+        return records
+    records.insert(0, {
+        "key": "family:required", "group_key": "family:required", "group_label": "Required files",
+        "selection_type": "SelectAll", "path": mod_dir, "number": -1,
+        "label": "Package requirements", "required": True, "recommended": False,
+        "targets": sorted({n.casefold() for n in needed}), "compatible": [],
+        "missing_masters": sorted({n.casefold() for n in needed}),
+        "docs": "", "fomod_description": "", "payload_files": {}, "all_payload_files": {},
+        "option_type": "Required", "has_plugin_payload": False, "mod_dir": mod_dir,
+    })
+    return records
+
+
+def _text_needed_mods(*parts: str) -> list[str]:
+    """Required mods named in an option label, FOMOD description, or readme excerpt."""
+    chunks = [part for part in parts if part]
+    if len(chunks) > 1:
+        chunks.append("\n".join(chunks))
+    found = []
+    seen = set()
+
+    def add(raw: str) -> None:
+        raw = re.split('\\s+-\\s+|\\s+(?:to|for|if|which|that|so|because|in order)\\s+', raw)[0]
+        raw = re.sub('\\s+(?:is\\s+)?installed$', '', raw, flags=re.I).strip(' \'"-')
+        if not raw or not _looks_like_need_name(raw):
+            return
+        target = _need_target(raw)
+        key = _need_key(target)
+        if not key:
+            return
+        if target.casefold().endswith(" (mod)") and any(
+                _need_key(existing) == key and re.search(r"\.(?:esp|esm|omwaddon)\b", existing, re.I)
+                for existing in found):
+            return
+        for item in list(found):
+            if (_need_key(item) == key and item.casefold().endswith(" (mod)")
+                    and re.search(r"\.(?:esp|esm|omwaddon)\b", target, re.I)):
+                found.remove(item)
+                seen.discard(key)
+        if key in seen:
+            return
+        seen.add(key)
+        found.append(target)
+
+    for chunk in chunks:
+        needed = _needed_mod(chunk)
+        if needed:
+            add(needed)
+        for match in _REQUIRES_RE.finditer(chunk):
+            add(match.group("a") or match.group("b") or match.group("c") or "")
+        for match in re.finditer('\\bpatch for\\s+([^.,;:()\\n]{2,60})', chunk, re.I):
+            add(match.group(1))
+        for match in PLUGIN_REF_RE.finditer(chunk):
+            add(match.group(0))
+    for part in parts:
+        if not part:
+            continue
+        for name in _patch_suffix_needed(part):
+            add(name)
+        for name in _family_required_mods(part):
+            add(name)
+    for item in list(found):
+        for name in _family_required_mods(item):
+            add(name)
+    plugin_names = {_need_key(item): item for item in found
+                    if re.search('\\.(?:esp|esm|omwaddon)\\b', item, re.I)}
+    return [item for item in found
+            if not (item.casefold().endswith(' (mod)') and _need_key(item) in plugin_names)]
 
 def _needed_mod(description: str) -> str | None:
     """The mod an asset-only option is for, from its text ("Install if you use Epic Plants. ...")."""
@@ -1194,7 +1450,9 @@ def _apply_linked_choice(mod_dir: Path, item: dict, chosen: bool) -> int:
 def _discover(mod_dir: Path, installed: set[str]) -> list[dict]:
     option_dirs = _option_dirs(mod_dir)
     if not option_dirs:
-        return _core_variant_choices(mod_dir, _read_docs([mod_dir / "Docs", mod_dir / "docs", mod_dir]))
+        return _apply_family_package_needs(
+            _core_variant_choices(mod_dir, _read_docs([mod_dir / "Docs", mod_dir / "docs", mod_dir])),
+            mod_dir)
     base_plugins = [p for p in mod_dir.iterdir() if p.is_file() and p.suffix.casefold() in PLUGIN_EXTS]
     base_masters = set().union(*(_plugin_masters(p) for p in base_plugins)) if base_plugins else set()
     base_plugin_stems = {re.sub(r"[^a-z0-9]+", " ", p.stem.casefold()).strip() for p in base_plugins}
@@ -1225,6 +1483,15 @@ def _discover(mod_dir: Path, installed: set[str]) -> list[dict]:
         targets = masters - base_masters - BASE_GAME_MASTERS
         mentioned = {m.group(0).strip().casefold() for m in PLUGIN_REF_RE.finditer(docs)}
         targets.update(mentioned - base_masters)
+        plugin_names = [plugin.name for plugin in option_plugins]
+        for needed in _text_needed_mods(label, path.name, option_docs, docs, *plugin_names):
+            target = needed.casefold()
+            if target not in base_masters and target not in targets:
+                targets.add(target)
+                print(f"MWMANAGER-DETAIL: option {label} requires {needed} (option text)",
+                      flush=True)
+            if _mod_is_staged(needed, mod_dir):
+                installed.add(target)
         known_masters = _known_option_masters(mod_dir, label)
         targets.update(known_masters)
         compatible = sorted(targets & installed)
@@ -1292,6 +1559,7 @@ def _discover(mod_dir: Path, installed: set[str]) -> list[dict]:
             records.append(record)
     records = _split_variant_and_optional_choices(mod_dir, records, shared_docs)
     records.extend(_core_variant_choices(mod_dir, shared_docs))
+    records = _apply_family_package_needs(records, mod_dir)
     return sorted(records, key=lambda x: (x["number"], x["label"].casefold(), x["key"].casefold()))
 
 
@@ -1727,8 +1995,11 @@ def _option_requirements(record: dict, own: set[str]) -> list[str]:
     mod_dir = Path(record.get("mod_dir") or record.get("path") or ".")
     names.update((name, name) for name in _known_option_masters(mod_dir, str(record.get("label") or "")))
     names.update((name.casefold(), name) for name in _maintainer_needs(record))
-    names.update((name, name) for name in record.get("targets") or [] if name.endswith(" (mod)"))
-    return [names[key] for key in sorted(names) if key not in BASE_GAME_MASTERS and key not in own]
+    for name in record.get("targets") or []:
+        names.setdefault(name.casefold(), name)
+    return [names[key] for key in sorted(names)
+            if key not in BASE_GAME_MASTERS and key not in own
+            and _plain_name(names[key]) not in {"morrowind", "tribunal", "bloodmoon"}]
 
 
 # REMOVE BEFORE SHIPPING: developer-only per-option requirement overrides.

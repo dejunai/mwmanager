@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "help": "Family rules for required mods, from archive plugin/MAST evidence (not Nexus IDs). A name matching prefix (plus space, underscore, or hyphen) or pattern requires that row's plugin, unless it is the family's base package or plugin (base_names plus the requires plugin). also_masters are plugins the family's base is known to master. Add rows here to cover another family.",
+  "prefixes": [
+    {
+      "prefix": "OAAB",
+      "requires": "OAAB_Data.esm",
+      "base_names": ["OAAB Data", "OAAB_Data"]
+    },
+    {
+      "prefix": "AATL",
+      "requires": "AATL_Data.esm",
+      "base_names": ["AATL Data", "AATL_Data"]
+    },
+    {
+      "pattern": "Tamriel*Rebuilt",
+      "requires": "TR_Mainland.esm",
+      "base_names": ["Tamriel Rebuilt", "TR_Mainland", "TR Mainland"],
+      "also_masters": ["Tamriel_Data.esm"]
+    },
+    {
+      "prefix": "TR",
+      "requires": "TR_Mainland.esm",
+      "base_names": ["TR_Mainland", "TR Mainland", "Tamriel Rebuilt"],
+      "also_masters": ["Tamriel_Data.esm"]
+    }
+  ]
+}

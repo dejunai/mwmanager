@@ -73,6 +73,32 @@ class VortexAndNames(unittest.TestCase):
         self.assertNotIn("skyrim.zip", found)
         self.assertEqual(core_addons.vortex_downloads(Path(tmp) / "missing.json"), {})
 
+    def test_vortex_downloads_is_cached_until_the_file_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "hourly.json"
+            payload = {"persistent": {"downloads": {"files": {
+                "a": vortex_entry(VOICE, 60274, "Audio", "OAAB Data", "4", 25)}}}}
+            state.write_text(json.dumps(payload), encoding="utf-8")
+            first = core_addons.vortex_downloads(state)
+            reads = {"n": 0}
+            original = Path.read_text
+            def counted(self, *args, **kwargs):
+                if self == state:
+                    reads["n"] += 1
+                return original(self, *args, **kwargs)
+            Path.read_text = counted
+            try:
+                second = core_addons.vortex_downloads(state)
+            finally:
+                Path.read_text = original
+            self.assertIs(first, second)
+            self.assertEqual(reads["n"], 0)
+            payload["persistent"]["downloads"]["files"]["a"] = vortex_entry(VOICE, 1, "Audio", "Changed", "5", 25)
+            state.write_text(json.dumps(payload), encoding="utf-8")
+            third = core_addons.vortex_downloads(state)
+            self.assertEqual(third[VOICE.casefold()]["name"], "Changed")
+            self.assertIsNot(third, first)
+
     def test_a_master_the_user_added_takes_its_mod_id_from_its_archive(self):
         archive = "Solstheim Tomb of the Snow Prince-46810-2-3-0-1731263823.7z"
         self.assertEqual(core_addons.master_mod_id("Solstheim Tomb of The Snow Prince.esm", archive), 46810)

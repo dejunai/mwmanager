@@ -171,6 +171,9 @@ def master_mod_id(master: str, archive_name: str = "", vortex: dict | None = Non
 _FILE_CATEGORIES = {"main", "optional", "update", "miscellaneous", "old_version", "archived", "deleted"}
 
 
+_VORTEX_DOWNLOADS = {}       # (path, mtime, game) -> {archive path, casefolded: info}
+
+
 def vortex_downloads(path: str | os.PathLike | None = None, game: str = "morrowind") -> dict[str, dict]:
     """{archive name, casefolded: {"mod_id", "category", "name", "version"}} from Vortex's hourly state backup.
     Empty when Vortex isn't installed. Older downloads carry the file category ("MAIN") where newer ones carry the
@@ -178,8 +181,16 @@ def vortex_downloads(path: str | os.PathLike | None = None, game: str = "morrowi
     path = Path(path) if path else (Path(os.environ.get("APPDATA", "")) / "Vortex" / "temp"
                                     / "state_backups_full" / "hourly.json")
     try:
+        cache_key = (str(path), path.stat().st_mtime_ns, game)
+    except OSError:
+        return {}
+    if cache_key in _VORTEX_DOWNLOADS:
+        return _VORTEX_DOWNLOADS[cache_key]
+    try:
         files = json.loads(path.read_text(encoding="utf-8"))["persistent"]["downloads"]["files"]
     except (OSError, ValueError, KeyError, TypeError):
+        _VORTEX_DOWNLOADS.clear()
+        _VORTEX_DOWNLOADS[cache_key] = {}
         return {}
     rows, category_names = [], {}
     for entry in files.values() if isinstance(files, dict) else ():
@@ -201,6 +212,8 @@ def vortex_downloads(path: str | os.PathLike | None = None, game: str = "morrowi
         result[str(entry["localPath"]).casefold()] = {
             "mod_id": int(mod_id) if str(mod_id or "").isdigit() else None, "category": category,
             "name": str(info.get("name") or "").strip(), "version": str(info.get("version") or "").strip()}
+    _VORTEX_DOWNLOADS.clear()
+    _VORTEX_DOWNLOADS[cache_key] = result
     return result
 
 

@@ -115,6 +115,147 @@ _NEXUS_MD_LINK = re.compile(
     re.IGNORECASE)
 
 
+
+FAMILY_RULES_FILE = Path(__file__).resolve().with_name("mwmanager_requirement_families.json")
+_FAMILY_PREFIX_CACHE = {}
+_FAMILY_SEPARATORS = " _-"
+_FAMILY_EXT_RE = re.compile(r"\.(?:esp|esm|omwaddon|7z|zip|rar)\s*$", re.I)
+_FAMILY_NEXUS_RE = re.compile(r"-\d{3,7}(?:-[\w.]*)*$")
+_FAMILY_VORTEX_RE = re.compile(r"\s\d{3,7}\s+\S+\s+\d{4}-\d{2}-\d{2}T.*$")
+_FAMILY_DECORATION_RE = re.compile(r"^\d+$|^v\d|^\d+k$|^\d{4}$|^(?:7z|zip|rar|esm|esp|omwaddon)$", re.I)
+
+
+def load_family_prefixes(path: Path | None = None) -> list[dict]:
+    """Family rule rows from the shipped table: prefix and/or pattern, requires, base_names, also_masters."""
+    path = Path(path) if path is not None else FAMILY_RULES_FILE
+    try:
+        key = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return []
+    if key in _FAMILY_PREFIX_CACHE:
+        return _FAMILY_PREFIX_CACHE[key]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        rows = data.get("prefixes") or data.get("families") if isinstance(data, dict) else data
+    except (OSError, ValueError, TypeError):
+        rows = []
+    found = []
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            prefix = str(row.get("prefix") or "").strip()
+            pattern = str(row.get("pattern") or "").strip()
+            required = str(row.get("requires") or "").strip()
+            if not required or not (prefix or pattern):
+                continue
+            bases = row.get("base_names") or []
+            if not isinstance(bases, list):
+                bases = []
+            also = row.get("also_masters") or []
+            if not isinstance(also, list):
+                also = []
+            found.append({
+                "prefix": prefix,
+                "pattern": pattern,
+                "requires": required,
+                "base_names": [str(item).strip() for item in bases if str(item).strip()],
+                "also_masters": [str(item).strip() for item in also if str(item).strip()],
+            })
+    found.sort(key=lambda item: (len(item["prefix"]) or len(item["pattern"]), len(item["prefix"])), reverse=True)
+    _FAMILY_PREFIX_CACHE.clear()
+    _FAMILY_PREFIX_CACHE[key] = found
+    return found
+
+
+def _bare_family_name(name: str) -> str:
+    """A mod, archive, option, or plugin name without its pack extension, Nexus suffix, or '(mod)' tag."""
+    text = Path(str(name or "")).name
+    if text.casefold().endswith(" (mod)"):
+        text = text[:-6]
+    text = _FAMILY_EXT_RE.sub("", text)
+    text = _FAMILY_NEXUS_RE.sub("", text)
+    text = _FAMILY_VORTEX_RE.sub("", text)
+    return text.strip()
+
+
+def _family_plain(name: str) -> str:
+    text = _FAMILY_EXT_RE.sub("", name or "")
+    if text.casefold().endswith(" (mod)"):
+        text = text[:-6]
+    return re.sub(r"[^a-z0-9]+", " ", text.casefold()).strip()
+
+
+def _family_name_is_self(bare: str, required: str, base_names: list[str] | None = None) -> bool:
+    """True when this name is the family's base package or plugin, including a Vortex-decorated archive name."""
+    name_tokens = _family_plain(bare).split()
+    if not name_tokens:
+        return False
+    for candidate in [required, *(base_names or ())]:
+        req_tokens = _family_plain(candidate).split()
+        if not req_tokens or name_tokens[:len(req_tokens)] != req_tokens:
+            continue
+        rest = name_tokens[len(req_tokens):]
+        if not rest or all(_FAMILY_DECORATION_RE.match(token) for token in rest):
+            return True
+    return False
+
+
+def _family_pattern_matches(bare: str, pattern: str) -> bool:
+    """A start-anchored glob such as Tamriel*Rebuilt, with an optional suffix after the match."""
+    if not pattern:
+        return False
+    import fnmatch
+    folded = bare.casefold()
+    plain = _family_plain(bare)
+    compact = re.sub(r"[^a-z0-9]+", "", folded)
+    pats = [
+        pattern.casefold(),
+        pattern.casefold() + "*",
+        re.sub(r"[^a-z0-9*]+", "", pattern.casefold()) + "*",
+    ]
+    return any(fnmatch.fnmatch(candidate, pat) for candidate in (folded, plain, compact) for pat in pats)
+
+
+def _family_prefix_matches(bare: str, prefix: str) -> bool:
+    if not prefix:
+        return False
+    folded = bare.casefold()
+    start = prefix.casefold()
+    if not folded.startswith(start) or len(folded) <= len(start):
+        return False
+    if folded[len(start)] not in _FAMILY_SEPARATORS:
+        return False
+    return bool(bare[len(start) + 1:].strip())
+
+
+def family_required_mods(name: str, *, rules_path: Path | None = None) -> list[str]:
+    """Required mods implied by a family prefix or pattern on a mod, archive, option, or plugin name.
+
+    A name that starts with a table prefix followed by a space, underscore, or hyphen, or that
+    matches a table pattern (Tamriel*Rebuilt), requires that row's plugin unless the name is the
+    family's base package or plugin itself. also_masters from the table are included for members.
+    Mid-string mentions (a different name that only contains the family later) do not match.
+    """
+    bare = _bare_family_name(name)
+    if not bare:
+        return []
+    found, seen = [], set()
+    for rule in load_family_prefixes(rules_path):
+        matched = _family_prefix_matches(bare, rule["prefix"]) or _family_pattern_matches(bare, rule["pattern"])
+        if not matched:
+            continue
+        if _family_name_is_self(bare, rule["requires"], rule["base_names"]):
+            continue
+        for item in [rule["requires"], *rule["also_masters"]]:
+            key = item.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append(item)
+    return found
+
+
 def nexus_ids_from_text(text: str) -> dict[str, int]:
     """{mod name, casefolded: Nexus id} from Markdown links to Morrowind Nexus mod pages."""
     found = {}
@@ -206,9 +347,13 @@ def archive_nexus_mod_id(archive, *, vortex=None, metadata=None) -> int | None:
     if mid:
         return mid
     if vortex is None:
-        try:
-            vortex = core_addons.vortex_downloads()
-        except Exception:
+        # Folder names (staged packages) are not archives; don't parse the Vortex backup for them.
+        if path.is_file() or path.suffix.casefold() in {'.zip', '.7z', '.rar', '.omod'}:
+            try:
+                vortex = core_addons.vortex_downloads()
+            except Exception:
+                vortex = {}
+        else:
             vortex = {}
     info = {}
     if isinstance(vortex, dict):
