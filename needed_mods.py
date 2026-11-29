@@ -288,8 +288,8 @@ def nexus_search_url(plugin: str) -> str:
     return f"https://www.nexusmods.com/games/morrowind/mods?keyword={quote(words)}"
 
 
-def search_on_nexus(plugin: str, downloads: Path) -> None:
+def search_on_nexus(plugin: str, downloads: Path, *, consented: bool = False) -> None:
     """Not in the downloads: open the embedded browser on a search for it; what the user downloads lands in
-    the archive downloads folder, where the next lookup finds it."""
+    the archive downloads folder, where the next lookup finds it. The window is shown only after consent."""
     import mwnexus_browser
-    mwnexus_browser.open_page(nexus_search_url(plugin), download_dir=downloads)
+    mwnexus_browser.open_page(nexus_search_url(plugin), download_dir=downloads, consented=consented)

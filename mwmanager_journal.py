@@ -1486,7 +1486,10 @@ def run_cli(game_dir: Path, args, journal: Journal) -> int:
                          + (f": {plan['download_page']}" if plan.get("download_page") else " (no Nexus id recorded)."))
             if args.open_download and plan.get("download_page"):
                 import mwnexus_browser
-                mwnexus_browser.open_page(plan["download_page"])
+                try:
+                    mwnexus_browser.open_page(plan["download_page"])
+                except mwnexus_browser.NexusBrowserDeclined:
+                    lines.append(mwnexus_browser.DECLINED_STATUS)
         print_report(lines, "Mod rollback plan (dry run, nothing changed):")
         return 0 if plan["status"] == "ready" else 1
     if not journal.has_baseline():

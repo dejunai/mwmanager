@@ -165,8 +165,41 @@ def waiting_option_archives(staging: Path, outputs: Path, downloads, manager_dir
         if not any(isinstance(v, dict) and v.get("status") == "waiting" for v in (entries or {}).values()):
             continue
         masters += [majors[p.name.casefold()] for p in package.iterdir() if p.name.casefold() in majors]
-        items += plan_needed_archives(package.name, outputs, downloads, manager_dir, tried, major_masters, progress)
+        items += plan_needed_archives(package.name, outputs, downloads, manager_dir, tried, major_masters, progress,
+                                       search_missing=False)
     return items, masters
+
+
+def waiting_option_gaps(staging: Path, outputs: Path, downloads, manager_dir: Path, major_masters) -> list[dict]:
+    """Waiting option needs that are not in the downloads and are not major masters, with no Nexus search."""
+    import mock_fomod
+    import needed_mods
+    try:
+        pending = json.loads((Path(outputs) / mock_fomod.PENDING_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not downloads:
+        return []
+    majors = {m.casefold() for m in major_masters}
+    gaps, seen = [], set()
+    for package in pending if isinstance(pending, dict) else []:
+        held = {k: v for k, v in (pending.get(package) or {}).items()
+                if isinstance(v, dict) and v.get("status") == "waiting"}
+        needs = sorted({n for v in held.values() for n in v.get("needs", [])})
+        if not needs:
+            continue
+        found = needed_mods.find_needed(needs, Path(downloads), Path(outputs) / "mwmanager_archive_plugins.json",
+                                        Path(manager_dir))
+        for need in needs:
+            if need.casefold() in majors or found.get(need) is not None:
+                continue
+            key = need.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            users = [v["label"] for v in held.values() if need in v.get("needs", [])]
+            gaps.append({"package": package, "need": need, "users": users})
+    return gaps
 
 
 def plan_needed_archives(package_name: str, outputs: Path, downloads, manager_dir: Path, queued: set[str],
@@ -5118,8 +5151,24 @@ class ManagerGUI(tk.Tk):
             items, masters = result
             if not items:
                 if masters:
-                    self.status.set(f"{', '.join(masters)}: some chosen options still wait on mods that are not in "
-                                    "your downloads (a Nexus search was opened for each).")
+                    import mwnexus_browser
+                    gaps = waiting_option_gaps(APP_DIR / "staging" / "major_masters", APP_DIR / "outputs",
+                                               downloads, APP_DIR, self.major_masters)
+                    if gaps:
+                        if mwnexus_browser.ask_to_show_browser(parent=self):
+                            import needed_mods
+                            for gap in gaps:
+                                needed_mods.search_on_nexus(gap["need"], Path(downloads), consented=True)
+                            names = ", ".join(gap["need"] for gap in gaps)
+                            self.status.set(
+                                f"{', '.join(masters)}: the Nexus browser is open so you can search, download or "
+                                f"log in for {names}. Download them, then use Install mods your options need again.")
+                        else:
+                            self.status.set(mwnexus_browser.DECLINED_STATUS)
+                    else:
+                        self.status.set(
+                            f"{', '.join(masters)}: some chosen options still wait on major masters; "
+                            "stage them from Major masters.")
                 after()
                 return
 

@@ -2,7 +2,10 @@
 
 The browser is a WebView2 window in a small child process. MWManager's own page reads
 (capture_page_background) run hidden: no window appears and focus never moves; the window
-is shown only when the user opens the browser (open_page) or a download needs them. Its profile
+is shown only after the user agrees to a Yes/No prompt (open the browser to search,
+download or log in). A hidden background read never shows the window; if it hits a
+login wall or CAPTCHA it raises NexusCheckNeeded so the same prompt can be offered,
+and it never opens automatically. Its profile
 is private to MWManager and persistent, so users can sign in, complete a
 CAPTCHA and download files without exposing or copying cookies into the Python
 application. Page text is handed back to MWManager over an atomic local-file
@@ -68,6 +71,56 @@ class _HiddenChallenge(RuntimeError):
 
 CHECK_NEEDED_STATUS = ("Nexus needs a quick check: open the Nexus page in the MWManager browser once and complete "
                        "it, then retry.")
+
+class NexusBrowserDeclined(RuntimeError):
+    """The user chose not to show the Nexus browser."""
+
+
+SHOW_PROMPT_TITLE = "Open the MWManager Nexus browser?"
+SHOW_PROMPT = (
+    "Open the browser to search, download or log in?\n\n"
+    "Yes opens the MWManager Nexus browser. No leaves things as they are."
+)
+DECLINED_STATUS = (
+    "The Nexus browser was not opened. When you are ready to search, download or log in, "
+    "open it from MWManager and retry."
+)
+
+_show_prompt = None
+_last_show_status = ""
+
+
+def set_show_prompt(callback) -> None:
+    """Install a test or host hook: a zero-argument callable that returns True to show the browser."""
+    global _show_prompt
+    _show_prompt = callback
+
+
+def last_show_status() -> str:
+    return _last_show_status
+
+
+def ask_to_show_browser(parent=None) -> bool:
+    """Ask before showing the visible Nexus browser. No leaves state unchanged and sets last_show_status."""
+    global _last_show_status
+    ask = _show_prompt
+    if ask is not None:
+        ok = bool(ask())
+    else:
+        ok = False
+        try:
+            import mwmanager_dialogs as messagebox
+            ok = bool(messagebox.askyesno(SHOW_PROMPT_TITLE, SHOW_PROMPT, parent=parent))
+        except Exception:
+            if sys.stdin and getattr(sys.stdin, "isatty", lambda: False)() and not os.environ.get("PYTEST_CURRENT_TEST"):
+                print(SHOW_PROMPT_TITLE)
+                print(SHOW_PROMPT)
+                answer = input("Yes/No: ").strip().casefold()
+                ok = answer in {"y", "yes"}
+    _last_show_status = "" if ok else DECLINED_STATUS
+    return ok
+
+
 BACKGROUND_INTERVAL = 2.0      # seconds between hidden page reads (rate limit)
 BACKGROUND_TIMEOUT = 75.0      # seconds one hidden read may take, browser start-up included
 CHECK_RETRY_AFTER = 15 * 60.0  # once Nexus asked for its check, hidden reads pause this long or until open_page
@@ -308,9 +361,11 @@ def trusted_click_events(x: float, y: float) -> list[dict]:
 
 
 def download_file(url: str, download_dir, progress=None, timeout: float = 4 * 3600) -> Path:
-    """Download a Nexus file in the background browser; it shows itself only for a security check or login.
+    """Download a Nexus file in the hidden background browser.
 
     Returns the finished file. The browser stays open (hidden): call close_browser() afterwards.
+    A login wall or CAPTCHA never shows the window; NexusCheckNeeded is raised so the caller can
+    offer the same Yes/No prompt and, if accepted, open the browser for the user to log in.
     """
     progress = progress or (lambda _message: None)
     if not _valid_nexus_url(url):
@@ -329,6 +384,8 @@ def download_file(url: str, download_dir, progress=None, timeout: float = 4 * 36
     while time.monotonic() < deadline:
         response = _read_json(root / "response.json")
         if response.get("id") == request_id:
+            if response.get("challenge"):
+                raise NexusCheckNeeded(CHECK_NEEDED_STATUS)
             if response.get("error"):
                 raise RuntimeError(str(response["error"]))
             if response.get("file"):
@@ -451,8 +508,13 @@ def _launch_if_needed(url: str, command: dict | None = None) -> None:
         time.sleep(0.05)
 
 
-def open_page(url: str, download_dir=None) -> None:
-    """Open an approved prerequisite page and optionally download directly into its component folder."""
+def open_page(url: str, download_dir=None, *, consented: bool = False, parent=None) -> None:
+    """Open an approved prerequisite page and optionally download directly into its component folder.
+
+    The visible window is shown only after the user agrees (consented=True, or a Yes on the prompt).
+    """
+    if not consented and not ask_to_show_browser(parent=parent):
+        raise NexusBrowserDeclined(DECLINED_STATUS)
     if not _valid_browser_url(url):
         raise ValueError("Only approved HTTPS prerequisite pages can be opened in the MWManager browser.")
     if importlib.util.find_spec("webview") is None:
@@ -990,7 +1052,7 @@ def _run_embedded_browser() -> None:
         known = set(downloads["finished"]) | set(downloads["failed"])
         hide_main()
         _navigate(window, url)
-        started, shown = time.monotonic(), False
+        started = time.monotonic()
         say(message="Opening the Nexus file page…")
         clicked_at, fallback_done, last_target = 0.0, False, {}
         while not closed["value"] and not downloads["active"] and not new_results():
@@ -1005,15 +1067,11 @@ def _run_embedded_browser() -> None:
                 fallback_done = True
             blocked = bool(page) and is_challenge(str(page.get("title", "")), str(page.get("text", "")))
             stuck = time.monotonic() - started > 30          # no download button found: login or a changed page
-            if (blocked or stuck) and not shown:
-                show_main()
-                shown = True
-            elif shown and page and not blocked and page.get("clicked"):
-                hide_main()                                   # the proper page is back: carry on unseen
-                shown = False
-            say(message="Nexus needs you in the MWManager browser: complete the security check or sign in, "
-                        "then click Start download (Slow download on older pages) if it does not start." if shown else
-                        "Waiting for Nexus to start the download…")
+            if (blocked or stuck):
+                # never show the window from a hidden download; the parent offers the Yes/No prompt
+                say(error=CHECK_NEEDED_STATUS, challenge=True)
+                return
+            say(message="Waiting for Nexus to start the download…")
             time.sleep(1.0)
         hide_main()
         while not closed["value"] and downloads["active"]:

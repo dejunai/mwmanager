@@ -150,7 +150,7 @@ class HiddenReader(Isolated):
         with mock.patch.object(B, "open_page", new=OPEN_PAGE), \
                 mock.patch.object(B.importlib.util, "find_spec", return_value=object()), \
                 mock.patch.object(B, "_tracked_browser_pid", return_value=4242):
-            B.open_page(URL)
+            B.open_page(URL, consented=True)
         self.assertFalse(B.check_needed())
         command = self.command()
         self.assertEqual((command["action"], command["url"]), ("open", URL))

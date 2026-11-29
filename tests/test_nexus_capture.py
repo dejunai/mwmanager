@@ -190,7 +190,7 @@ class BrowserModule(unittest.TestCase):
 
         browser = Browser()
         url = "https://www.nexusmods.com/morrowind/mods/46180"
-        with mock.patch.object(mock_fomod.time, "sleep"):
+        with mock.patch.object(mock_fomod.time, "sleep"),                 mock.patch("mwnexus_browser.ask_to_show_browser", return_value=True):
             page = mock_fomod._capture_with_browser(browser, "46180", url)
         self.assertEqual(page["text"], "Epic Plants description")
         self.assertEqual(browser.opened, [url])

@@ -474,6 +474,54 @@ class GuiSmokeTests(unittest.TestCase):
             self.app._resolve_waiting_options(after)
         after.assert_called_once()
 
+    def test_waiting_follow_up_asks_before_opening_nexus_and_honors_a_no(self):
+        after = mock.Mock()
+        status = mock.Mock()
+        self.app.status = status
+        gaps = [{"package": "Wares", "need": "nod - core.esm", "users": ["NOD Patch"]}]
+        with mock.patch.object(self.app, "_archive_downloads_folder", return_value=self.g.APP_DIR / "dl"), \
+                mock.patch.object(self.g, "waiting_option_archives", return_value=([], ["Wares-base.esm"])), \
+                mock.patch.object(self.g, "waiting_option_gaps", return_value=gaps), \
+                mock.patch.object(self.app, "_run_progress_job",
+                                  lambda title, text, worker, done: done(worker(lambda _m: None), None)), \
+                mock.patch("mwnexus_browser.ask_to_show_browser", return_value=False) as asked, \
+                mock.patch("needed_mods.search_on_nexus") as searched:
+            self.app._resolve_waiting_options(after)
+        asked.assert_called_once()
+        searched.assert_not_called()
+        self.assertEqual(status.set.call_args.args[0], __import__("mwnexus_browser").DECLINED_STATUS)
+        after.assert_called_once()
+
+        status.reset_mock()
+        after.reset_mock()
+        with mock.patch.object(self.app, "_archive_downloads_folder", return_value=self.g.APP_DIR / "dl"), \
+                mock.patch.object(self.g, "waiting_option_archives", return_value=([], ["Wares-base.esm"])), \
+                mock.patch.object(self.g, "waiting_option_gaps", return_value=gaps), \
+                mock.patch.object(self.app, "_run_progress_job",
+                                  lambda title, text, worker, done: done(worker(lambda _m: None), None)), \
+                mock.patch("mwnexus_browser.ask_to_show_browser", return_value=True), \
+                mock.patch("needed_mods.search_on_nexus") as searched:
+            self.app._resolve_waiting_options(after)
+        searched.assert_called_once_with("nod - core.esm", self.g.APP_DIR / "dl", consented=True)
+        self.assertIn("nod - core.esm", status.set.call_args.args[0])
+        self.assertIn("Nexus browser is open", status.set.call_args.args[0])
+        after.assert_called_once()
+
+        status.reset_mock()
+        after.reset_mock()
+        with mock.patch.object(self.app, "_archive_downloads_folder", return_value=self.g.APP_DIR / "dl"), \
+                mock.patch.object(self.g, "waiting_option_archives", return_value=([], ["Wares-base.esm"])), \
+                mock.patch.object(self.g, "waiting_option_gaps", return_value=[]), \
+                mock.patch.object(self.app, "_run_progress_job",
+                                  lambda title, text, worker, done: done(worker(lambda _m: None), None)), \
+                mock.patch("mwnexus_browser.ask_to_show_browser") as asked, \
+                mock.patch("needed_mods.search_on_nexus") as searched:
+            self.app._resolve_waiting_options(after)
+        asked.assert_not_called()
+        searched.assert_not_called()
+        self.assertIn("major masters", status.set.call_args.args[0])
+        after.assert_called_once()
+
     def test_reopened_major_master_options_advance_to_deploy(self):
         package = self.g.APP_DIR / "staging" / "major_masters" / "Tamriel Data"
         package.mkdir(parents=True)

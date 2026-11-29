@@ -429,11 +429,13 @@ def summary_lines(found: dict) -> list[str]:
 
 
 def open_download_page(key: str, download_dir=None) -> str:
-    """Open the official page for an interactive download; return "embedded" or "system"."""
+    """Open the official page for an interactive download; return "embedded", "system", or "declined"."""
     url = PAGES[key]["page"]
+    import mwnexus_browser
+    if not mwnexus_browser.ask_to_show_browser():
+        return "declined"
     try:
-        import mwnexus_browser
-        mwnexus_browser.open_page(url, download_dir=download_dir)
+        mwnexus_browser.open_page(url, download_dir=download_dir, consented=True)
         return "embedded"
     except Exception:
         import webbrowser

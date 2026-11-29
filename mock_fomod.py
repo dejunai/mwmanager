@@ -1981,7 +1981,13 @@ def _capture_with_browser(browser, mod_id: str, url: str | None, wait: float = 3
             if "browser is closed" not in str(exc) or not url or time.monotonic() >= deadline:
                 raise
             if not opened:
-                browser.open_page(url)
+                import mwnexus_browser
+                if not mwnexus_browser.ask_to_show_browser():
+                    raise mwnexus_browser.NexusBrowserDeclined(mwnexus_browser.DECLINED_STATUS)
+                try:
+                    browser.open_page(url, consented=True)
+                except TypeError:
+                    browser.open_page(url)
                 opened = True
             time.sleep(1)
 
@@ -2490,7 +2496,10 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                     url = "https://www.google.com/search?" + urllib.parse.urlencode({"q": query})
                     webbrowser.open(url)
             except Exception as exc:
-                info_state["status"][key] = f"Could not open the MWManager Nexus browser: {exc}"
+                import mwnexus_browser
+                info_state["status"][key] = (mwnexus_browser.DECLINED_STATUS
+                    if isinstance(exc, mwnexus_browser.NexusBrowserDeclined)
+                    else f"Could not open the MWManager Nexus browser: {exc}")
 
         # On the first manual search, open the page so the user can read it or
         # complete a site challenge. A retry should only repeat the fetch; the
@@ -3065,6 +3074,13 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                 )
                 show(current)
         except Exception as exc:
+            import mwnexus_browser
+            if isinstance(exc, mwnexus_browser.NexusBrowserDeclined):
+                current = info_state.get("item")
+                if current:
+                    info_state["status"][current["key"]] = mwnexus_browser.DECLINED_STATUS
+                    show(current)
+                return
             messagebox.showerror("Could not open Nexus page", str(exc), parent=root)
 
     def accept():

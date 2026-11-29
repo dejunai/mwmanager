@@ -122,13 +122,40 @@ class PriorityList(unittest.TestCase):
         with mock.patch.object(core_addons.urllib.request, "urlopen", side_effect=OSError("blocked")), \
                 mock.patch.object(mwnexus_browser, "capture_page_background",
                                   side_effect=mwnexus_browser.NexusCheckNeeded("check")), \
-                mock.patch.object(mwnexus_browser, "open_page"), \
+                mock.patch.object(mwnexus_browser, "open_page") as opened, \
                 mock.patch.object(mwnexus_browser, "capture_page", return_value=page), \
                 mock.patch.object(mwnexus_browser, "close_browser"):
             versions = core_addons._scrape_nexus_versions({PFP.casefold()}, progress, 1)
         self.assertEqual(versions[PFP.casefold()], "5.0.7")
-        self.assertIn("opened successfully", progress.prompt[1])
+        self.assertEqual(progress.prompt, (mwnexus_browser.SHOW_PROMPT_TITLE, mwnexus_browser.SHOW_PROMPT))
+        opened.assert_called_once()
+        self.assertTrue(opened.call_args.kwargs.get("consented"))
         self.assertTrue(any("Reading Nexus Files page 1 of 1" in line for line in progress))
+
+    def test_browser_fallback_is_not_opened_when_the_prompt_is_declined(self):
+        import mwnexus_browser
+
+        class Progress(list):
+            def __call__(self, message):
+                self.append(message)
+
+            def ask_yes_no(self, title, message):
+                self.prompt = (title, message)
+                return False
+
+        progress = Progress()
+        with mock.patch.object(core_addons.urllib.request, "urlopen", side_effect=OSError("blocked")), \
+                mock.patch.object(mwnexus_browser, "capture_page_background",
+                                  side_effect=mwnexus_browser.NexusCheckNeeded("check")), \
+                mock.patch.object(mwnexus_browser, "open_page") as opened, \
+                mock.patch.object(mwnexus_browser, "capture_page") as capture, \
+                mock.patch.object(mwnexus_browser, "close_browser"):
+            versions = core_addons._scrape_nexus_versions({PFP.casefold()}, progress, 1)
+        self.assertEqual(versions, {})
+        opened.assert_not_called()
+        capture.assert_not_called()
+        self.assertEqual(progress.prompt, (mwnexus_browser.SHOW_PROMPT_TITLE, mwnexus_browser.SHOW_PROMPT))
+        self.assertIn(mwnexus_browser.DECLINED_STATUS, progress)
 
     def test_nexus_upload_timestamp_beats_broken_vortex_version(self):
         plan = {"archives": [{"archive": "Patch-for-Purists-45096-1-0-1760000100 (2).7z",

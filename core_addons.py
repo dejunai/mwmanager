@@ -862,7 +862,7 @@ def start_download_worker(events, mod_id, file_id, downloads_dir):
     """Run one Nexus download on a background thread; return the thread.
 
     Deliberately a module-level function with only plain arguments: it cannot capture a Tk widget, variable or image,
-    and it reports through `events` (a queue.Queue of (kind, text): "message", "file" or "error") instead of calling
+    and it reports through `events` (a queue.Queue of (kind, text): "message", "file", "check" or "error") instead of calling
     Tk. Whoever owns the window drains the queue on its own thread. If the window is gone by the time the worker
     finishes, the events are simply never read."""
     import mwnexus_browser
@@ -873,6 +873,8 @@ def start_download_worker(events, mod_id, file_id, downloads_dir):
             path = mwnexus_browser.download_file(
                 nexus_file_page(mod_id, fid), downloads_dir, lambda message: events.put(("message", message)))
             events.put(("file", str(path)))
+        except mwnexus_browser.NexusCheckNeeded as exc:
+            events.put(("check", str(exc)))
         except Exception as exc:  # network, Nexus API, browser: all reported the same way
             events.put(("error", str(exc)))
         finally:
@@ -1048,7 +1050,7 @@ def review_core_master_install(manager_dir: str | Path, game_dir: str | Path,
         download_status = ttk.Label(buttons, text="", wraplength=420)
 
         def run_download(name, mod_id, file_id=None, on_done=None):
-            """Download in the hidden MWManager browser; it only appears for a Nexus check or sign-in.
+            """Download in the hidden MWManager browser; a check or sign-in is offered as a Yes/No prompt.
 
             The worker thread never touches Tk: it puts plain (kind, text) tuples on a queue and this window's own
             thread drains them every 300 ms. The poll loop stops by itself when the window is destroyed."""
@@ -1075,6 +1077,21 @@ def review_core_master_install(manager_dir: str | Path, game_dir: str | Path,
                         break
                     if kind == "message":
                         download_status.configure(text=text)
+                    elif kind == "check":
+                        import mwnexus_browser
+                        if mwnexus_browser.ask_to_show_browser(parent=root):
+                            try:
+                                mwnexus_browser.open_page(
+                                    f"https://www.nexusmods.com/morrowind/mods/{mod_id}?tab=files",
+                                    download_dir=plan.get("downloads_dir"), consented=True, parent=root)
+                                download_status.configure(
+                                    text="The Nexus browser is open. Complete the check or log in, "
+                                         "then retry the download.")
+                            except Exception as exc:
+                                download_status.configure(text=str(exc))
+                        else:
+                            download_status.configure(text=mwnexus_browser.DECLINED_STATUS)
+                        finished = True
                     elif kind == "file":
                         if on_done:
                             on_done()
@@ -1110,7 +1127,7 @@ def review_core_master_install(manager_dir: str | Path, game_dir: str | Path,
                     return
             try:
                 import mwnexus_browser
-                mwnexus_browser.open_page(row["page"], download_dir=plan.get("downloads_dir"))
+                mwnexus_browser.open_page(row["page"], download_dir=plan.get("downloads_dir"), parent=root)
                 messagebox.showinfo(
                     "Check Nexus in the MWManager browser",
                     f"{row['name']}: the Nexus page opened. Anything you download saves into:\n\n"
@@ -1125,6 +1142,9 @@ def review_core_master_install(manager_dir: str | Path, game_dir: str | Path,
                         "the unfinished download.", parent=root):
                     pass
                 mwnexus_browser.close_browser()
+            except mwnexus_browser.NexusBrowserDeclined:
+                download_status.configure(text=mwnexus_browser.DECLINED_STATUS)
+                return
             except (OSError, RuntimeError, ValueError) as exc:
                 messagebox.showerror("Could not open Nexus", str(exc), parent=root)
                 return
@@ -1570,25 +1590,24 @@ def _scrape_nexus_versions(found: set[str], progress_callback, timeout: float, i
 
     if blocked:
         blocked = _hidden_files_pages(blocked, versions, progress_callback)
-    ask = getattr(progress_callback, "ask_yes_no", None)
-    if not blocked or not ask:
+    if not blocked:
         return versions
     import mwnexus_browser
+    ask = getattr(progress_callback, "ask_yes_no", None)
+    if ask:
+        ok = bool(ask(mwnexus_browser.SHOW_PROMPT_TITLE, mwnexus_browser.SHOW_PROMPT))
+    else:
+        ok = mwnexus_browser.ask_to_show_browser()
+    if not ok:
+        progress_callback(mwnexus_browser.DECLINED_STATUS)
+        return versions
     first_url = blocked[0][2]
     try:
-        mwnexus_browser.open_page(first_url)
+        mwnexus_browser.open_page(first_url, consented=True)
     except (OSError, RuntimeError, ValueError) as exc:
         progress_callback(f"Nexus browser unavailable; using API fallback ({exc})")
         return versions
     try:
-        if not ask(
-                "Continue the Nexus version check",
-                "The Nexus page opened successfully. Nexus did not return readable version data to MWManager's "
-                "background checker, so the signed-in browser session is needed instead.\n\n"
-                "Complete any security check and wait for the Files page to load, then choose Yes. Keep the browser "
-                "open: MWManager will inspect each relevant Files page, show progress, and close it when finished.\n\n"
-                "Choose No to skip the browser check and use the Nexus API result instead."):
-            return versions
         total = len(blocked)
         for index, (master, mod_id, url, _error) in enumerate(blocked, 1):
             try:

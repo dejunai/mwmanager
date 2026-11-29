@@ -745,17 +745,29 @@ class PrereqTests(unittest.TestCase):
         for key, page in mp.PAGES.items():
             self.assertTrue(page["page"].startswith("https://www.nexusmods.com/morrowind/mods/"), key)
         opened = []
-        fake = types.SimpleNamespace(open_page=lambda url, download_dir=None: opened.append((url, download_dir)))
+
+        def record(url, download_dir=None, *, consented=False, parent=None):
+            opened.append((url, download_dir, consented))
+
+        fake = types.SimpleNamespace(ask_to_show_browser=lambda parent=None: True, open_page=record)
         with mock.patch.dict(sys.modules, {"mwnexus_browser": fake}):
             self.assertEqual(mp.open_download_page("mge_xe"), "embedded")
-        self.assertEqual(opened, [(mp.PAGES["mge_xe"]["page"], None)])
+        self.assertEqual(opened, [(mp.PAGES["mge_xe"]["page"], None, True)])
 
-        def broken(_url, download_dir=None):
+        def broken(_url, download_dir=None, *, consented=False, parent=None):
             raise RuntimeError("no webview")
-        with mock.patch.dict(sys.modules, {"mwnexus_browser": types.SimpleNamespace(open_page=broken)}), \
+        with mock.patch.dict(sys.modules, {"mwnexus_browser": types.SimpleNamespace(
+                ask_to_show_browser=lambda parent=None: True, open_page=broken)}), \
                 mock.patch("webbrowser.open") as system:
             self.assertEqual(mp.open_download_page("mwse"), "system")
         system.assert_called_once_with(mp.PAGES["mwse"]["page"])
+
+        declined = types.SimpleNamespace(ask_to_show_browser=lambda parent=None: False,
+                                         DECLINED_STATUS="declined-status")
+        with mock.patch.dict(sys.modules, {"mwnexus_browser": declined}), \
+                mock.patch("webbrowser.open") as system:
+            self.assertEqual(mp.open_download_page("mge_xe"), "declined")
+        system.assert_not_called()
 
 
 if __name__ == "__main__":

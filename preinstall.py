@@ -838,6 +838,10 @@ def _offer_missing(report: dict, progress, game_dir: Path, manager_dir: Path, ar
     download_root.mkdir(parents=True, exist_ok=True)
     download_dir = Path(tempfile.mkdtemp(prefix="download-", dir=download_root))
     where = mwmanager_prereqs.open_download_page(choice, download_dir)
+    if where == "declined":
+        import mwnexus_browser
+        progress(mwnexus_browser.DECLINED_STATUS)
+        return False
     progress(f"Opened {mwmanager_prereqs.PAGES[choice]['page']} in the "
              + ("MWManager browser." if where == "embedded" else "system browser."))
     ready = progress.ask_yes_no(
@@ -1013,8 +1017,12 @@ def run_preinstall(game_dir: Path, manager_dir: Path, progress, *,
             choice = _choose(progress, "MGE XE: Greatness7 build recommended", text,
                              [("Continue", "continue"), ("Open Greatness7 page", "open")], "continue")
             if choice == "open":
-                mwmanager_prereqs.open_download_page("mge_g7", manager_dir / "pre-reqs" / "mge_xe")
-                progress("Opened " + mwmanager_prereqs.PAGES["mge_g7"]["page"])
+                where = mwmanager_prereqs.open_download_page("mge_g7", manager_dir / "pre-reqs" / "mge_xe")
+                if where == "declined":
+                    import mwnexus_browser
+                    progress(mwnexus_browser.DECLINED_STATUS)
+                else:
+                    progress("Opened " + mwmanager_prereqs.PAGES["mge_g7"]["page"])
             overrides.append("mge-not-confirmed-g7")
         else:
             progress("Preflight: " + text)
