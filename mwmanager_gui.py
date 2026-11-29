@@ -1630,6 +1630,7 @@ class ManagerGUI(tk.Tk):
         tools_menu.add_command(label="Save setup profile…", command=self.save_install_profile)
         tools_menu.add_command(label="Apply setup profile…", command=self.apply_install_profile)
         tools_menu.add_separator()
+        tools_menu.add_command(label="Open Nexus browser", command=self.open_nexus_browser)
         tools_menu.add_command(label="Install mods your options need…", command=self.install_waiting_option_mods)
         tools_menu.add_command(label="Preview staged files…", command=self.preview_staged_install)
         tools_menu.add_command(label="Compare staged update…", command=self.compare_staged_update)
@@ -5123,6 +5124,22 @@ class ManagerGUI(tk.Tk):
 
         self._setup_begin("major_masters_deployed")
         self._run_progress_job("Deploy Major Masters", "Hardlinking selected masters and their assets…", worker, completed)
+
+    def open_nexus_browser(self):
+        """Tools menu: show the MWManager Nexus browser at the Morrowind Nexus page.
+
+        This is the same WebView2 profile hidden reads use, so a login carries over. Choosing the
+        item is consent, so there is no extra prompt. If the window is already open it is brought
+        to the front. Closing it returns to hidden-read behaviour.
+        """
+        import mwnexus_browser
+        try:
+            mwnexus_browser.open_page(
+                "https://www.nexusmods.com/morrowind/", consented=True, parent=self)
+        except Exception as exc:
+            self.status.set(str(exc))
+            return
+        self.status.set("Nexus browser open - log in here and close it when done.")
 
     def install_waiting_option_mods(self):
         """Tools menu: the queue of mods that chosen major-master options wait on (outputs\\

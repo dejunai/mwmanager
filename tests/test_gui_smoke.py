@@ -465,6 +465,19 @@ class GuiSmokeTests(unittest.TestCase):
             self.app.install_waiting_option_mods()
         resolve.assert_called_once()
 
+    def test_tools_menu_opens_the_nexus_browser_with_consent(self):
+        labels = [self.app.tools_menu.entrycget(i, "label") for i in range(self.app.tools_menu.index("end") + 1)
+                  if self.app.tools_menu.type(i) == "command"]
+        self.assertIn("Open Nexus browser", labels)
+        with mock.patch("mwnexus_browser.open_page") as opened, \
+                mock.patch("mwnexus_browser.ask_to_show_browser") as asked:
+            self.app.open_nexus_browser()
+        opened.assert_called_once_with(
+            "https://www.nexusmods.com/morrowind/", consented=True, parent=self.app)
+        asked.assert_not_called()
+        self.assertEqual(self.app.status.get(),
+                         "Nexus browser open - log in here and close it when done.")
+
     def test_with_nothing_waiting_full_is_offered_straight_away(self):
         after = mock.Mock()
         with mock.patch.object(self.app, "_archive_downloads_folder", return_value=self.g.APP_DIR / "dl"), \

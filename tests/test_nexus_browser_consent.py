@@ -273,5 +273,63 @@ class GuiWaitingConsent(unittest.TestCase):
         self.assertNotIn("search_on_nexus", text)
 
 
+class ToolsMenuNexusBrowser(unittest.TestCase):
+    """The Tools menu can open the visible browser without a second prompt, and never uses the user's profile."""
+
+    def test_open_nexus_browser_calls_the_show_path_with_consent(self):
+        host = mock.Mock()
+        with mock.patch("mwnexus_browser.open_page") as opened, \
+                mock.patch("mwnexus_browser.ask_to_show_browser") as asked:
+            mwmanager_gui.ManagerGUI.open_nexus_browser(host)
+        opened.assert_called_once_with(
+            "https://www.nexusmods.com/morrowind/", consented=True, parent=host)
+        asked.assert_not_called()
+        host.status.set.assert_called_once_with(
+            "Nexus browser open - log in here and close it when done.")
+
+    def test_open_nexus_browser_does_not_touch_the_users_real_profile(self):
+        # tests/conftest.py::_private_nexus_browser (autouse) redirects _root off %LOCALAPPDATA%
+        real_base = Path(os.path.normcase(os.path.abspath(
+            os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local"))))
+        real = real_base / "MWManager" / "NexusBrowser"
+        root = B._root()
+        # pytest's tmp lives under %LOCALAPPDATA%\Temp on this machine; the guard is that we
+        # never write into the real MWManager\NexusBrowser profile.
+        root_s = os.path.normcase(str(root.resolve()))
+        real_s = os.path.normcase(str(real.resolve()))
+        self.assertNotEqual(root_s, real_s)
+        self.assertFalse(root_s.startswith(real_s + os.sep))
+        before = None
+        if real.is_dir():
+            before = sorted((str(p.relative_to(real)), p.stat().st_mtime_ns, p.stat().st_size)
+                            for p in real.rglob("*") if p.is_file())
+        host = mock.Mock()
+        launched = []
+        with mock.patch.object(B.importlib.util, "find_spec", return_value=object()), \
+                mock.patch.object(B, "_tracked_browser_pid", return_value=4242), \
+                mock.patch.object(B, "_launch_if_needed", side_effect=lambda *a, **k: launched.append(a)):
+            mwmanager_gui.ManagerGUI.open_nexus_browser(host)
+        self.assertEqual(launched, [])
+        command = B._read_json(root / "command.json")
+        self.assertEqual((command.get("action"), command.get("url")),
+                         ("open", "https://www.nexusmods.com/morrowind/"))
+        self.assertNotIn("hidden", command)
+        self.assertTrue((root / "command.json").exists())
+        if before is not None:
+            after = sorted((str(p.relative_to(real)), p.stat().st_mtime_ns, p.stat().st_size)
+                           for p in real.rglob("*") if p.is_file())
+            self.assertEqual(before, after)
+        else:
+            self.assertFalse(real.exists())
+        host.status.set.assert_called_once_with(
+            "Nexus browser open - log in here and close it when done.")
+
+    def test_a_failed_open_is_reported_on_the_status_line(self):
+        host = mock.Mock()
+        with mock.patch("mwnexus_browser.open_page", side_effect=RuntimeError("not installed")):
+            mwmanager_gui.ManagerGUI.open_nexus_browser(host)
+        host.status.set.assert_called_once_with("not installed")
+
+
 if __name__ == "__main__":
     unittest.main()
