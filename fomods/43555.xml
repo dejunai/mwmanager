@@ -2,7 +2,8 @@
 <!-- MWManager's own installer for Pherim's Kwama Eggs and Egg Sacs Replacer (Nexus 43555), which ships as BAIN
      folders. From its readme: 00-Data Files always goes in (staged as the core); 01 bump-maps the eggs and the egg
      sacs; 02 makes the sacs pulse, 03 is the pulsing sac bump-mapped (it goes in after 01, replacing 01's sac);
-     04 / 05 are the Graphic Herbalism mesh, plain / bump-mapped. Bump mapping is all or nothing, so every valid
+     04 / 05 are the legacy (scripted) Graphic Herbalism's emptied egg sac, plain / bump-mapped (gherb\*_P.nif;
+     Graphic Herbalism MWSE does not use them). Bump mapping is all or nothing, so every valid
      combination is one choice. Within a choice the folders are listed in install order: a later one overrides. -->
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <moduleName>Kwama Eggs and Egg Sacs Replacer</moduleName>
@@ -22,15 +23,15 @@
               </files>
               <typeDescriptor><type name="Optional"/></typeDescriptor>
             </plugin>
-            <plugin name="Plain, for Graphic Herbalism">
-              <description>Install this if you use Graphic Herbalism. No bump maps, egg sacs still, plus the emptied egg sac mesh Graphic Herbalism shows once harvested (04-Graphic herbalism).</description>
+            <plugin name="Plain, for legacy Graphic Herbalism">
+              <description>No bump maps, egg sacs still, plus 04-Graphic herbalism. Only for the legacy (scripted) Graphic Herbalism, which swaps in a separate emptied mesh once harvested (gherb\egg_kwama00_P.nif). Graphic Herbalism MWSE does not use it: with GH MWSE choose the same option without it.</description>
               <files>
                 <folder source="04-Graphic herbalism" destination="" priority="3"/>
               </files>
               <typeDescriptor><type name="Optional"/></typeDescriptor>
             </plugin>
-            <plugin name="Plain, pulsing egg sacs, for Graphic Herbalism">
-              <description>Install this if you use Graphic Herbalism. No bump maps; pulsing egg sacs (02-Pulsing Animation), then the Graphic Herbalism egg sac mesh (04-Graphic herbalism).</description>
+            <plugin name="Plain, pulsing egg sacs, for legacy Graphic Herbalism">
+              <description>No bump maps; pulsing egg sacs (02-Pulsing Animation), then 04-Graphic herbalism. Only for the legacy (scripted) Graphic Herbalism, which swaps in a separate emptied mesh once harvested (gherb\egg_kwama00_P.nif). Graphic Herbalism MWSE does not use it: with GH MWSE choose the same option without it.</description>
               <files>
                 <folder source="02-Pulsing Animation" destination="" priority="1"/>
                 <folder source="04-Graphic herbalism" destination="" priority="3"/>
@@ -52,16 +53,16 @@
               </files>
               <typeDescriptor><type name="Optional"/></typeDescriptor>
             </plugin>
-            <plugin name="Bump-mapped, for Graphic Herbalism">
-              <description>Install this if you use Graphic Herbalism. Bump-mapped eggs and egg sacs (01-bump-maps), plus the bump-mapped Graphic Herbalism egg sac mesh (05-Graphic herbalism bump-mapped).</description>
+            <plugin name="Bump-mapped, for legacy Graphic Herbalism">
+              <description>Bump-mapped eggs and egg sacs (01-bump-maps), plus 05-Graphic herbalism bump-mapped. Only for the legacy (scripted) Graphic Herbalism, which swaps in a separate emptied mesh once harvested (gherb\egg_kwama00_P.nif). Graphic Herbalism MWSE does not use it: with GH MWSE choose the same option without it.</description>
               <files>
                 <folder source="01-bump-maps" destination="" priority="1"/>
                 <folder source="05-Graphic herbalism bump-mapped" destination="" priority="3"/>
               </files>
               <typeDescriptor><type name="Optional"/></typeDescriptor>
             </plugin>
-            <plugin name="Bump-mapped, pulsing egg sacs, for Graphic Herbalism">
-              <description>Install this if you use Graphic Herbalism. Bump-mapped eggs (01-bump-maps), the pulsing bump-mapped egg sac over 01's sac (03-Pulsing Animation Bump-mapped), then the bump-mapped Graphic Herbalism egg sac mesh (05-Graphic herbalism bump-mapped).</description>
+            <plugin name="Bump-mapped, pulsing egg sacs, for legacy Graphic Herbalism">
+              <description>Bump-mapped eggs (01-bump-maps), the pulsing bump-mapped egg sac over 01's sac (03-Pulsing Animation Bump-mapped), then 05-Graphic herbalism bump-mapped. Only for the legacy (scripted) Graphic Herbalism, which swaps in a separate emptied mesh once harvested (gherb\egg_kwama00_P.nif). Graphic Herbalism MWSE does not use it: with GH MWSE choose the same option without it.</description>
               <files>
                 <folder source="01-bump-maps" destination="" priority="1"/>
                 <folder source="03-Pulsing Animation Bump-mapped" destination="" priority="2"/>

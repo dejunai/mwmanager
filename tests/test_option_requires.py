@@ -128,7 +128,7 @@ class OptionRequiresTests(unittest.TestCase):
         examples = [
             ("ST Alchemy-53097", "53097", "08 MWSE Dynamic Object Replacer (75%)", 52105),
             ("NPC Outfit Diversity-52091", "52091", "03 MWSE Fashionwind - Bosmer Addon", 50352),
-            ("Kwama Egg sacs-43555", "43555", "05-Graphic herbalism bump-mapped", 46599),
+            ("Kwama Egg sacs-43555", "43555", "05-Graphic herbalism bump-mapped", None),   # legacy GH: no 46599
             ("ST Alchemy-53097", "53097", "01 Base", None),
         ]
         for package, nexus_id, option, expected in examples:

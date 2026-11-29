@@ -47,21 +47,22 @@ class KwamaEggInstaller(unittest.TestCase):
 
     def test_folders_go_in_in_the_readmes_order(self):
         options = self.options()
-        both = options["Bump-mapped, pulsing egg sacs, for Graphic Herbalism"]
+        both = options["Bump-mapped, pulsing egg sacs, for legacy Graphic Herbalism"]
         self.assertEqual(self.winner(both, "meshes/o/contain_egg_kwama00.nif"), "03-Pulsing Animation Bump-mapped")
         self.assertEqual(self.winner(both, "meshes/f/food_kwama_egg_01.nif"), "01-bump-maps")
         self.assertEqual(self.winner(both, "meshes/gherb/egg_kwama00_P.nif"), "05-Graphic herbalism bump-mapped")
-        plain = options["Plain, pulsing egg sacs, for Graphic Herbalism"]
+        plain = options["Plain, pulsing egg sacs, for legacy Graphic Herbalism"]
         self.assertEqual(self.winner(plain, "meshes/o/contain_egg_kwama00.nif"), "02-Pulsing Animation")
         self.assertEqual(self.winner(plain, "meshes/gherb/egg_kwama00_P.nif"), "04-Graphic herbalism")
         self.assertNotIn(str(Path("meshes/f/food_kwama_egg_01.nif")), plain["payload_files"])    # no bump maps
 
-    def test_the_graphic_herbalism_choices_wait_for_graphic_herbalism(self):
-        """Its emptied egg sac mesh is only used by Graphic Herbalism: chosen without it, the option waits and the
-        batch queues that mod's archive."""
+    def test_the_legacy_graphic_herbalism_choices_wait_for_nothing(self):
+        """Its emptied egg sac mesh (gherb\\*_P.nif) is for the legacy scripted Graphic Herbalism, which Graphic
+        Herbalism MWSE (Nexus 46599) does not replace: no option waits for 46599."""
         for label, record in self.options().items():
-            self.assertEqual(record["missing_masters"],
-                             ["graphic herbalism (mod)"] if "Graphic Herbalism" in label else [], label)
+            self.assertEqual(record["missing_masters"], [], label)
+            if "Graphic Herbalism" in label:
+                self.assertIn("legacy", label)
 
     def test_a_packages_own_fomod_wins(self):
         config = self.mod / "fomod" / "ModuleConfig.xml"

@@ -156,20 +156,14 @@
         "name": "Kwama Egg sacs and Eggs Replacer",
         "nexus_id": 43555,
         "options": {
-          "*Graphic herbalism*": {
-            "note": "These empty egg sac meshes are for Graphic Herbalism.",
-            "requires": [{"name": "Graphic Herbalism (mod)", "nexus_id": 46599}]
-          }
+          "*Graphic herbalism*": "These emptied egg sac meshes (gherb\\egg_kwama00_P.nif) are only for the legacy (scripted) Graphic Herbalism. Graphic Herbalism MWSE does not use them."
         }
       },
       {
         "name": "Pherim's Fire Fern and Fire Petal",
         "nexus_id": 43568,
         "options": {
-          "*Graphic Herbalism": {
-            "note": "The petal-free meshes are for Graphic Herbalism.",
-            "requires": [{"name": "Graphic Herbalism (mod)", "nexus_id": 46599}]
-          }
+          "*Graphic Herbalism": "The petal-free meshes (gherb\\Flora_Fire_Fern_*_P.nif) are only for the legacy (scripted) Graphic Herbalism. Graphic Herbalism MWSE does not use them."
         }
       },
       {
