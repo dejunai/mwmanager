@@ -353,7 +353,11 @@ def audit_core_files(data_dir, game_dir, *, initializing=False, dry_run=False, d
 def planned_ini_registrations(ini, section_name, key_prefix, canonical_names):
     """Return INI text with canonical numbered entries first and existing extras retained."""
     raw = open(ini, "rb").read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
     text = raw.decode(ENC, errors="replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
     newline = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines()
     section_indexes = []

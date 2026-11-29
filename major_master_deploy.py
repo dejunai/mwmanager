@@ -428,7 +428,13 @@ def register_archives(ini_path: Path, archives: list[Path], manager_dir: Path | 
     """Register archives and return only the exact entries this call added."""
     if not archives:
         return []
-    text = ini_path.read_text(encoding="cp1252", errors="replace") if ini_path.exists() else ""
+    raw = ini_path.read_bytes() if ini_path.exists() else b''
+    if raw.startswith(b'\xef\xbb\xbf'):
+        raw = raw[3:]
+    text = raw.decode('cp1252', errors='replace') if raw else ''
+    if text.startswith('\ufeff'):
+        text = text[1:]
+    newline = '\r\n' if '\r\n' in text else '\n'
     lines = text.splitlines()
     section = None
     archive_indices = []
@@ -468,7 +474,7 @@ def register_archives(ini_path: Path, archives: list[Path], manager_dir: Path | 
             suffix += 1
         shutil.copy2(ini_path, backup)
     temp = ini_path.with_suffix(ini_path.suffix + ".mwmanager-tmp")
-    temp.write_text("\n".join(lines) + "\n", encoding="cp1252", errors="replace")
+    temp.write_text(newline.join(lines) + newline, encoding="cp1252", errors="replace")
     os.replace(temp, ini_path)
     return added_lines
 
@@ -482,7 +488,14 @@ def unregister_archives(ini_path: Path, entries: list[str]) -> int:
         if "=" in entry:
             key, value = entry.split("=", 1)
             wanted.add((key.strip().casefold(), value.strip().casefold()))
-    lines = ini_path.read_text(encoding="cp1252", errors="replace").splitlines()
+    raw = ini_path.read_bytes()
+    if raw.startswith(b'\xef\xbb\xbf'):
+        raw = raw[3:]
+    text = raw.decode('cp1252', errors='replace')
+    if text.startswith('\ufeff'):
+        text = text[1:]
+    newline = '\r\n' if '\r\n' in text else '\n'
+    lines = text.splitlines()
     section = None
     kept = []
     removed = 0
@@ -498,7 +511,7 @@ def unregister_archives(ini_path: Path, entries: list[str]) -> int:
         kept.append(line)
     if removed:
         temp = ini_path.with_suffix(ini_path.suffix + ".mwmanager-tmp")
-        temp.write_text("\n".join(kept) + "\n", encoding="cp1252", errors="replace")
+        temp.write_text(newline.join(kept) + newline, encoding="cp1252", errors="replace")
         os.replace(temp, ini_path)
     return removed
 

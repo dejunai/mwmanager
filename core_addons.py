@@ -10,6 +10,7 @@ import struct
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 import hashlib
@@ -1516,14 +1517,37 @@ def nexus_page(master: str, archive_name: str = "") -> str | None:
     return f"https://www.nexusmods.com/morrowind/mods/{mod_id}?tab=files" if mod_id else None
 
 
+def nexus_user_error(exc: BaseException) -> str:
+    """One plain, actionable line for a failed Nexus request. Never a traceback."""
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 429:
+            return ("Nexus is temporarily limiting requests (HTTP 429). "
+                    "Wait a minute and retry; nothing already downloaded will be fetched again.")
+        if exc.code in (401, 403):
+            return ("Nexus login expired or access was refused. "
+                    "Open the MWManager Nexus browser, log in, and retry.")
+        if 500 <= exc.code <= 599:
+            return (f"Nexus is temporarily unavailable (HTTP {exc.code}). "
+                    "Retry later; nothing already downloaded will be fetched again.")
+        return f"Nexus returned HTTP {exc.code}. Retry later."
+    if isinstance(exc, urllib.error.URLError):
+        return "Could not reach Nexus. Check the network and retry."
+    text = str(exc).strip() or exc.__class__.__name__
+    return text
+
+
 def _nexus_query(document: str, variables: dict, timeout: float = 8) -> dict:
     request = urllib.request.Request(
         NEXUS_GRAPHQL,
         data=json.dumps({"query": document, "variables": variables}).encode("utf-8"),
         headers={"Content-Type": "application/json", "Application-Name": "MWManager",
                  "Application-Version": "0.1", "User-Agent": "MWManager/0.1"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        payload = json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.HTTPError, urllib.error.URLError) as exc:
+        raise RuntimeError(nexus_user_error(exc)) from exc
     if payload.get("errors"):
         raise ValueError(payload["errors"][0].get("message", "Nexus query failed"))
     return payload.get("data") or {}

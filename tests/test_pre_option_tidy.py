@@ -51,6 +51,50 @@ class PreOptionTidyTests(unittest.TestCase):
         self.assertTrue(all(os.stat(path).st_mode & stat.S_IWRITE for path in (file, folder)))
         shutil.rmtree(self.mod)
 
+    def test_read_only_windows_attribute_is_cleared_on_files_and_folders(self):
+        """Archives set FILE_ATTRIBUTE_READONLY on folders as well as files. Tidy must
+        clear both, including empty folders, and log each path."""
+        if os.name != "nt":
+            self.skipTest("FILE_ATTRIBUTE_READONLY is a Windows attribute")
+        import ctypes
+        import io
+        import stat
+        get_attrs = ctypes.windll.kernel32.GetFileAttributesW
+        set_attrs = ctypes.windll.kernel32.SetFileAttributesW
+        get_attrs.argtypes = [ctypes.c_wchar_p]
+        get_attrs.restype = ctypes.c_uint32
+        set_attrs.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        set_attrs.restype = ctypes.c_int
+
+        def is_ro(path):
+            attrs = get_attrs(str(path))
+            self.assertNotEqual(attrs, 0xFFFFFFFF)
+            return bool(attrs & 0x1)
+
+        def mark_ro(path):
+            attrs = get_attrs(str(path))
+            self.assertNotEqual(attrs, 0xFFFFFFFF)
+            self.assertTrue(set_attrs(str(path), attrs | 0x1))
+
+        file = self.mod / "00 Core" / "mge3" / "tr.ovr"
+        folder = self.mod / "00 Core" / "mge3"
+        empty = self.mod / "00 Core" / "empty-ro"
+        empty.mkdir()
+        for path in (file, folder, empty):
+            mark_ro(path)
+            self.assertTrue(is_ro(path))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cleared = ext.clear_readonly_flags(str(self.staging), [self.mod.name])
+        log = buf.getvalue()
+        self.assertEqual(cleared, 3)
+        for path in (file, folder, empty):
+            self.assertFalse(is_ro(path), f"still read-only: {path}")
+            self.assertTrue(os.stat(path).st_mode & stat.S_IWRITE)
+            self.assertIn("MWMANAGER-DETAIL: cleared the read-only flag on ", log)
+            self.assertIn(str(path.relative_to(self.staging)), log)
+        self.assertNotIn("Flat", log)
+
     def test_packed_layouts_are_tidied_first_fomod_too(self):
         self.assertEqual(ext.unprocessed_bain_packages(str(self.staging)), ["Has Fomod", self.mod.name])
         self.assertEqual(ext.unprocessed_bain_packages(str(self.staging), ["Flat"]), [])

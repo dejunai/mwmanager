@@ -1065,20 +1065,42 @@ def read_order() -> list[str]:
 
 
 def read_game_ini_order(game_dir: Path) -> list[str]:
-    """Read the selected game's enabled plugin order from its Morrowind.ini."""
+    """Read the selected game's enabled plugin order from its Morrowind.ini.
+
+    Morrowind's ini is not strict: it may have a BOM, mixed newlines, gaps in
+    GameFile numbering, duplicate keys, missing sections, or garbage lines.
+    Those are skipped or tolerated; a duplicate name keeps the first listing.
+    """
     try:
-        parser = configparser.ConfigParser(interpolation=None, strict=False)
-        parser.read_string((game_dir / "Morrowind.ini").read_text(encoding="cp1252"))
-        values = parser["Game Files"] if parser.has_section("Game Files") else {}
-        entries = []
-        for key, value in values.items():
-            match = re.fullmatch(r"gamefile(\d+)", key.strip(), flags=re.I)
-            plugin = value.strip()
-            if match and plugin.casefold().endswith((".esp", ".esm")):
-                entries.append((int(match.group(1)), plugin))
-        return [plugin for _index, plugin in sorted(entries)]
-    except (OSError, configparser.Error, UnicodeError):
+        raw = (game_dir / "Morrowind.ini").read_bytes()
+    except OSError:
         return []
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    text = raw.decode("cp1252", errors="replace")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    entries = []
+    seen = set()
+    section = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip().casefold()
+            continue
+        if section != "game files" or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        match = re.fullmatch(r"gamefile(\d+)", key.strip(), flags=re.I)
+        plugin = value.strip().strip('"')
+        if not match or not plugin.casefold().endswith((".esp", ".esm")):
+            continue
+        fold = plugin.casefold()
+        if fold in seen:
+            continue
+        seen.add(fold)
+        entries.append((int(match.group(1)), plugin))
+    return [plugin for _index, plugin in sorted(entries)]
 
 
 def write_order(order: list[str]) -> None:

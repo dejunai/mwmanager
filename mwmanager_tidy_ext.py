@@ -1337,11 +1337,45 @@ def run_mock_options(args):
     return 0
 
 
+def _windows_readonly_set(path):
+    """True when the Win32 read-only attribute is set (folders especially: st_mode can lie)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        get_attrs = ctypes.windll.kernel32.GetFileAttributesW
+        get_attrs.argtypes = [ctypes.c_wchar_p]
+        get_attrs.restype = ctypes.c_uint32
+        attrs = get_attrs(path)
+        return attrs != 0xFFFFFFFF and bool(attrs & 0x1)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _clear_windows_readonly(path):
+    """Clear FILE_ATTRIBUTE_READONLY. os.chmod alone is not always enough on directories."""
+    try:
+        import ctypes
+        get_attrs = ctypes.windll.kernel32.GetFileAttributesW
+        set_attrs = ctypes.windll.kernel32.SetFileAttributesW
+        get_attrs.argtypes = [ctypes.c_wchar_p]
+        get_attrs.restype = ctypes.c_uint32
+        set_attrs.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        set_attrs.restype = ctypes.c_int
+        attrs = get_attrs(path)
+        if attrs == 0xFFFFFFFF or not (attrs & 0x1):
+            return False
+        return bool(set_attrs(path, attrs & ~0x1))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def clear_readonly_flags(staging, only=None):
     """Archives can mark their files and folders read-only, which blocks moving and removing them on Windows.
-    Returns how many flags were cleared."""
+    Each cleared path is logged; returns how many flags were cleared."""
     import fnmatch
     cleared = 0
+    staging = os.path.abspath(staging)
     for name in os.listdir(staging):
         folder = os.path.join(staging, name)
         if not os.path.isdir(folder) or (only and not any(
@@ -1353,11 +1387,23 @@ def clear_readonly_flags(staging, only=None):
                 try:
                     mode = os.stat(path).st_mode
                     desired = mode | stat.S_IWRITE | stat.S_IREAD
-                    if os.path.isdir(path) and os.name != "nt":
-                        desired |= stat.S_IXUSR
+                    if os.path.isdir(path):
+                        desired |= stat.S_IEXEC
+                        if os.name != "nt":
+                            desired |= stat.S_IXUSR
+                    changed = False
                     if desired != mode:
                         os.chmod(path, desired)
+                        changed = True
+                    if os.name == "nt" and _windows_readonly_set(path):
+                        changed = _clear_windows_readonly(path) or changed
+                    if changed:
                         cleared += 1
+                        try:
+                            shown = os.path.relpath(path, staging)
+                        except ValueError:
+                            shown = path
+                        print(f"MWMANAGER-DETAIL: cleared the read-only flag on {shown}", flush=True)
                 except OSError:
                     pass                          # the step that needs the path reports it
     return cleared

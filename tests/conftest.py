@@ -64,6 +64,9 @@ def _private_nexus_browser(tmp_path, monkeypatch):
 
 
 SHOW_GUI_ENV = "MWMANAGER_TEST_SHOW_GUI"
+# Requested positions this far (or less) from the origin are treated as on-screen
+# and shifted by PARK_OFFSET so the window stays off the desktop.
+PARK_OFFSET = 10000
 
 
 @pytest.fixture(autouse=True)
@@ -74,44 +77,156 @@ def _hide_gui_windows(monkeypatch):
     and use winfo_viewable. A WebView show is left hidden. Alpha is left alone:
     setting -alpha 0 on Windows can access-violate inside Tk destroy().
     Set MWMANAGER_TEST_SHOW_GUI=1 to see the windows.
+
+    Parking at init is not enough. Product placement (mwmanager_theme.center,
+    and geometry() calls that centre on the desktop) then keeps the window on
+    the visible screen — center() even clamps a parent-relative off-screen
+    position back onto the desktop, which is correct for users and wrong for
+    this suite. Rewrite on-screen geometry and skip that clamp here.
     """
     if os.environ.get(SHOW_GUI_ENV) == "1":
         yield
         return
+    import ctypes
+    import re
     import tkinter as tk
 
     orig_tk_init = tk.Tk.__init__
     orig_top_init = tk.Toplevel.__init__
-    orig_deiconify = tk.Wm.deiconify
+    orig_deiconify = tk.Wm.wm_deiconify
+    orig_geometry = tk.Wm.wm_geometry
+    geom_re = re.compile(r"^(?:(\d+)x(\d+))?(?:([+-]\d+)([+-]\d+))?$")
+
+    def _virtual_screen():
+        try:
+            user32 = ctypes.windll.user32
+            return (user32.GetSystemMetrics(76), user32.GetSystemMetrics(77),
+                    user32.GetSystemMetrics(78), user32.GetSystemMetrics(79))
+        except Exception:
+            return (0, 0, 1920, 1080)
+
+    def _on_screen(x, y, w=1, h=1):
+        vx, vy, vw, vh = _virtual_screen()
+        return not (x + max(w, 1) < vx or y + max(h, 1) < vy or x > vx + vw or y > vy + vh)
+
+    def _park_pos(x, y, w=1, h=1):
+        if _on_screen(x, y, w, h):
+            return x + PARK_OFFSET, y + PARK_OFFSET
+        return x, y
+
+    def _offscreen_spec(win, spec):
+        match = geom_re.match(spec.strip())
+        if not match or not any(match.groups()):
+            return spec
+        w, h, xs, ys = match.groups()
+        width = int(w) if w else 1
+        height = int(h) if h else 1
+        if xs is None:
+            try:
+                current = orig_geometry(win)
+            except tk.TclError:
+                current = ""
+            parsed = geom_re.match((current or "").strip())
+            if parsed and parsed.group(3) is not None:
+                x, y = _park_pos(int(parsed.group(3)), int(parsed.group(4)), width, height)
+            else:
+                x, y = PARK_OFFSET, PARK_OFFSET
+        else:
+            x, y = _park_pos(int(xs), int(ys), width, height)
+        if w:
+            return f"{w}x{h}{x:+d}{y:+d}"
+        return f"{x:+d}{y:+d}"
 
     def _park(win):
         try:
-            win.geometry("+10000+10000")
+            orig_geometry(win, f"+{PARK_OFFSET}+{PARK_OFFSET}")
         except tk.TclError:
             pass
+
+    def _repark_if_on_screen(win):
+        try:
+            if win.winfo_exists() == 0:
+                return
+            win.update_idletasks()
+            x, y = int(win.winfo_x()), int(win.winfo_y())
+            w, h = int(win.winfo_width()), int(win.winfo_height())
+            if _on_screen(x, y, w, h):
+                px, py = _park_pos(x, y, w, h)
+                orig_geometry(win, f"{px:+d}{py:+d}")
+        except (tk.TclError, ValueError):
+            pass
+
+    def _on_map(event):
+        widget = event.widget
+        if isinstance(widget, (tk.Tk, tk.Toplevel)):
+            _repark_if_on_screen(widget)
 
     def tk_init(self, *args, **kwargs):
         orig_tk_init(self, *args, **kwargs)
         _park(self)
+        self.bind("<Map>", _on_map, add="+")
 
     def top_init(self, *args, **kwargs):
         orig_top_init(self, *args, **kwargs)
         _park(self)
+        self.bind("<Map>", _on_map, add="+")
 
     def deiconify(self):
-        # Do not move a window that already chose its position (themed
-        # prompts centre on their parent). New windows were parked at init.
-        return orig_deiconify(self)
+        result = orig_deiconify(self)
+        _repark_if_on_screen(self)
+        return result
+
+    def geometry(self, newGeometry=None):
+        if not newGeometry:
+            return orig_geometry(self, newGeometry)
+        return orig_geometry(self, _offscreen_spec(self, newGeometry))
 
     def show(self, *args, **kwargs):
         return deiconify(self)
 
     monkeypatch.setattr(tk.Tk, "__init__", tk_init)
     monkeypatch.setattr(tk.Toplevel, "__init__", top_init)
+    monkeypatch.setattr(tk.Wm, "wm_deiconify", deiconify)
     monkeypatch.setattr(tk.Wm, "deiconify", deiconify)
+    monkeypatch.setattr(tk.Wm, "wm_geometry", geometry)
+    monkeypatch.setattr(tk.Wm, "geometry", geometry)
     for cls in (tk.Tk, tk.Toplevel, tk.Wm):
         if hasattr(cls, "show"):
             monkeypatch.setattr(cls, "show", show)
+
+    try:
+        import mwmanager_theme
+    except Exception:
+        mwmanager_theme = None
+    if mwmanager_theme is not None and hasattr(mwmanager_theme, "center"):
+        orig_center = mwmanager_theme.center
+
+        def hidden_center(window, parent=None, width=None, height=None):
+            # Same placement as the product helper, but do not clamp onto the
+            # visible desktop: that clamp is what pulled parked windows back
+            # on screen during the suite.
+            window.update_idletasks()
+            width = width or window.winfo_reqwidth()
+            height = height or window.winfo_reqheight()
+            x, y = PARK_OFFSET, PARK_OFFSET
+            if parent is not None:
+                try:
+                    top = parent.winfo_toplevel()
+                    top.update_idletasks()
+                    if top.winfo_viewable():
+                        x = top.winfo_rootx() + (top.winfo_width() - width) // 2
+                        y = top.winfo_rooty() + (top.winfo_height() - height) // 2
+                except tk.TclError:
+                    pass
+            window.geometry(f"{width}x{height}+{x}+{y}")
+
+        monkeypatch.setattr(mwmanager_theme, "center", hidden_center)
+        for mod in list(sys.modules.values()):
+            try:
+                if getattr(mod, "center", None) is orig_center:
+                    monkeypatch.setattr(mod, "center", hidden_center)
+            except Exception:
+                pass
 
     def hidden_show(*args, **kwargs):
         return None
