@@ -86,6 +86,15 @@ def _utility_archive_route(archive: Path, metadata: dict) -> tuple[str, str] | N
     return None
 
 
+HELPER_SCRIPT_EXTENSIONS = {".bat", ".cmd", ".ps1"}
+# Asset and script trees where a script may be game payload and still needs review.
+GAME_RELEVANT_PATH_PARTS = {
+    "meshes", "textures", "icons", "splash", "fonts", "sound", "sounds", "music",
+    "video", "shaders", "shader", "bookart", "distantland", "mwse", "scripts",
+    "animations", "animation",
+}
+
+
 def _allowed_script_payload(name: str) -> bool:
     """Scripts below OpenMW/Morrowind script trees are plugin payload, not tools."""
     parts = [part.casefold() for part in Path(name).parts]
@@ -97,6 +106,29 @@ def _allowed_script_payload(name: str) -> bool:
     return False
 
 
+def _in_game_relevant_path(name: str) -> bool:
+    """True when the member sits in a game asset or script tree, not Docs, Tools, or Data Files root."""
+    parts = [part.casefold() for part in Path(name.replace("\\", "/")).parts]
+    if parts and parts[0] in {"docs", "documentation", "tools", "tool", "utilities", "utility"}:
+        return False
+    return any(part in GAME_RELEVANT_PATH_PARTS for part in parts[:-1])
+
+
+def _helper_script_payload(name: str) -> bool:
+    """A .bat/.cmd/.ps1 uninstall or helper that is not game payload and should be dropped, not reviewed."""
+    suffix = Path(name).suffix.casefold()
+    if suffix not in HELPER_SCRIPT_EXTENSIONS:
+        return False
+    if _allowed_script_payload(name) or _in_game_relevant_path(name):
+        return False
+    return True
+
+
+def _dropped_helper_scripts(names: list[str]) -> list[str]:
+    normalized = [name.replace("\\", "/").lstrip("/") for name in names]
+    return sorted({name for name in normalized if _helper_script_payload(name)}, key=str.casefold)
+
+
 def _blocked_archive_payloads(names: list[str]) -> list[str]:
     normalized = [name.replace("\\", "/").lstrip("/") for name in names]
     return sorted(
@@ -104,7 +136,8 @@ def _blocked_archive_payloads(names: list[str]) -> list[str]:
          if Path(name).suffix.casefold() in BLOCKED_PAYLOAD_EXTENSIONS
          and not any(part.casefold() == "docs" for part in Path(name).parts)
          and not any("openmw" in part.casefold() for part in Path(name).parts[:-1])
-         and not _allowed_script_payload(name)},
+         and not _allowed_script_payload(name)
+         and not _helper_script_payload(name)},
         key=str.casefold,
     )
 
@@ -190,6 +223,12 @@ def analyze_archive(item: dict, manager: Path) -> dict:
             findings.append(_risk_finding(
                 "high", "suspicious_payload",
                 f"Archive contains executable, library, or script payload: {payload}",
+                path=payload,
+            ))
+        for payload in _dropped_helper_scripts(names):
+            findings.append(_risk_finding(
+                "info", "dropped_helper_script",
+                f"Dropping non-game helper script (not deployed): {payload}",
                 path=payload,
             ))
 
@@ -654,6 +693,7 @@ def scan_archives(downloads: Path, manager: Path, progress=None,
                 "has_fomod": has_fomod, "has_bain": bool(bain_dirs), "replacer": replacer,
                 "utility_route": utility[0] if utility else None,
                 "blocked_payloads": blocked_payloads, "allowed_payloads": allowed,
+                "dropped_helpers": _dropped_helper_scripts(names),
                 "archive_risk": risk,
                 "blocked": bool(risk["blocked"] or utility),
                 "problem": "; ".join(filter(None, [
@@ -953,13 +993,27 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
                 )
                 quarantine = Path(OL.off_path(str(temporary), "executables", hint=owner))
                 for payload in sorted(approved, key=str.casefold):
-                    normalized = Path(payload.replace("\\", "/").lstrip("/"))
+                    normalized = Path(payload.replace(chr(92), "/").lstrip("/"))
                     source = _safe_child(temporary, normalized, label="Approved payload")
                     if not source.is_file():
                         continue
                     target = _safe_child(quarantine, normalized, label="Quarantined payload")
                     target.parent.mkdir(parents=True, exist_ok=True)
                     source.replace(target)
+                dropped = item.get("dropped_helpers")
+                if dropped is None:
+                    dropped = _dropped_helper_scripts(
+                        [str(p.relative_to(temporary)) for p in temporary.rglob("*") if p.is_file()])
+                for payload in dropped:
+                    normalized = Path(str(payload).replace(chr(92), "/").lstrip("/"))
+                    source = _safe_child(temporary, normalized, label="Dropped helper script")
+                    if source.is_file():
+                        print("Dropping non-game helper script: " + normalized.as_posix(), flush=True)
+                        source.unlink()
+                        parent = source.parent
+                        while parent != temporary and parent.is_dir() and not any(parent.iterdir()):
+                            parent.rmdir()
+                            parent = parent.parent
                 os.replace(temporary, destination)
                 break
             except PermissionError:
