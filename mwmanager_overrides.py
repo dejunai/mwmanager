@@ -317,6 +317,12 @@ def rules_sources(args, game_dir):
                                  yes=getattr(args, "yes", False),
                                  disabled=getattr(args, "no_mlox_rules", False)):
             if not getattr(args, "dry_run", False):
+                # Keep the caller's request distinct from a failed ensure, then
+                # skip community mlox sources so later --sort does not pretend
+                # the rules are present.
+                requested = getattr(args, "no_mlox_rules", False)
+                if not requested:
+                    print("mlox rules unavailable; sorting will lack those rules.", file=sys.stderr)
                 args.no_mlox_rules = True
         if not getattr(args, "no_mlox_rules", False):
             folder = manager_file("mlox")

@@ -665,10 +665,13 @@ def initialize_manager(args):
     if not ensure_mlox_rules(game_dir, dry_run=args.dry_run, yes=args.yes,
                              disabled=getattr(args, "no_mlox_rules", False)):
         if not args.dry_run:
-            args.no_mlox_rules = True
-            detail = ("disabled by request" if getattr(args, "no_mlox_rules", False)
+            # Evaluate the reason before setting the flag; otherwise a failed
+            # fetch is misreported as "disabled by request".
+            requested = getattr(args, "no_mlox_rules", False)
+            detail = ("disabled by request" if requested
                       else "unavailable; initialization can continue, but sorting will lack those rules")
             print(f"--init: mlox rules {detail}.", file=sys.stderr)
+            args.no_mlox_rules = True
 
     root = os.path.dirname(os.path.abspath(__file__))
     catalog = os.path.join(root, "database", "catalog.py")
