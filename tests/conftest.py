@@ -103,11 +103,9 @@ def _hide_gui_windows(monkeypatch):
         _park(self)
 
     def deiconify(self):
-        _park(self)
-        try:
-            return orig_deiconify(self)
-        finally:
-            _park(self)
+        # Do not move a window that already chose its position (themed
+        # prompts centre on their parent). New windows were parked at init.
+        return orig_deiconify(self)
 
     def show(self, *args, **kwargs):
         return deiconify(self)
