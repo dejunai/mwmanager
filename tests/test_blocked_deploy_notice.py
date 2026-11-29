@@ -33,6 +33,18 @@ class BlockedDeployNotice(unittest.TestCase):
         self.assertIn("Quest.7z", body)
         self.assertIn("Risky.7z", body)
 
+    def test_exclusive_mods_are_not_a_path_review(self):
+        line = "Impact Sounds 2.5 replaces Character Sound Overhaul - enable only one"
+        title, body = blocked_deploy_notice([
+            {"archive": "Impact Sounds-52747-2-5-7654321.zip",
+             "problem": line, "exclusive_conflict": True},
+            {"archive": "Character Sound Overhaul-49654-2-5-1234567.zip",
+             "problem": line, "exclusive_conflict": True},
+        ])
+        self.assertEqual(title, "Incompatible mods")
+        self.assertEqual(body, line)
+        self.assertNotIn("paths are reviewed", body)
+
 
 if __name__ == "__main__":
     unittest.main()

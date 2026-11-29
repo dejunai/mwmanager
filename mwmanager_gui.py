@@ -3117,7 +3117,8 @@ class ManagerGUI(tk.Tk):
                                  enable_plugins=False):
         """enable_plugins: the mods 'Install mods your options need' installs (option-choice mods): their
         plugins go into the active load order as each batch deploys (option_plugins.py), before the checks."""
-        from plugin_install import (apply_plugin_compatibility, check_deploy_path_lengths, count_bsa_assets,
+        from plugin_install import (annotate_exclusive_conflicts, apply_plugin_compatibility,
+                                    blocked_deploy_notice, check_deploy_path_lengths, count_bsa_assets,
                                     deploy_package, extract_archive, deployment_label, has_altered_assets,
                                     altered_assets, settle_altered_assets,
                                     pack_package_assets,
@@ -3584,6 +3585,13 @@ class ManagerGUI(tk.Tk):
             messagebox.showinfo("Plugins deployed", f"Processed {result['processed']} archive(s) in batches of 15 mods.", parent=self)
             if then:                                   # e.g. put in the master options these plugins were for
                 self.after(100, then)
+
+        annotate_exclusive_conflicts(items, APP_DIR)
+        exclusive_blocked = [item for item in items if item.get("blocked") and item.get("exclusive_conflict")]
+        if exclusive_blocked:
+            notice_title, body = blocked_deploy_notice(exclusive_blocked)
+            messagebox.showerror(notice_title, body, parent=self)
+            return
 
         job_title = title or ("Accept staged files as ready" if accept_staged else "Deploy Plugins")
         self._run_progress_job(job_title, "Preparing staged plugin deployment…", worker, completed,

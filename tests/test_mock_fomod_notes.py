@@ -130,7 +130,7 @@ class MaintainerNotesTests(unittest.TestCase):
         data = json.loads((Path(__file__).resolve().parents[1] / "mock_fomod_notes.json").read_text(encoding="utf-8"))
         for mod in data["mods"]:
             self.assertTrue(mod.get("nexus_id") or mod.get("packages"))
-            for value in mod["options"].values():          # a note, or {"note": ..., "needs": [plugin, ...]}
+            for value in mod.get("options", {}).values():  # a note, or {"note": ..., "needs": [plugin, ...]}
                 if isinstance(value, dict):
                     self.assertTrue(isinstance(value.get("note"), str) and value["note"])
                     self.assertTrue(isinstance(value.get("needs", []), list))
@@ -140,6 +140,15 @@ class MaintainerNotesTests(unittest.TestCase):
                         self.assertTrue(nexus_id is None or isinstance(nexus_id, int) and nexus_id > 0)
                 else:
                     self.assertTrue(isinstance(value, str) and value)
+            for key in ("replaces", "incompatible"):
+                for entry in mod.get(key) or []:
+                    self.assertTrue(isinstance(entry, dict), key)
+                    self.assertTrue(isinstance(entry.get("name"), str) and entry["name"])
+                    self.assertTrue(isinstance(entry.get("nexus_id"), int) and entry["nexus_id"] > 0)
+                    if entry.get("message") is not None:
+                        self.assertTrue(isinstance(entry["message"], str) and entry["message"])
+                    if entry.get("detail") is not None:
+                        self.assertTrue(isinstance(entry["detail"], str) and entry["detail"])
 
 
 class ShippedNotesTests(unittest.TestCase):

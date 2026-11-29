@@ -817,7 +817,86 @@ def deduplicate_and_order(items: list[dict], installed_plugins: set[str], manage
         ordered.append(chosen)
         completed.add(id(chosen))
         pending.remove(chosen)
+    annotate_exclusive_conflicts(ordered, manager)
     return ordered
+
+
+def present_exclusive_mods(items, manager: Path | None) -> list[dict]:
+    """Nexus ids currently in the install set, already deployed, or already staged."""
+    import exclusive_mods
+
+    present = []
+    seen = set()
+
+    def add(nexus_id, name="", source="", archive=None):
+        number = exclusive_mods._as_nexus_id(nexus_id)
+        if not number or number in seen:
+            return
+        seen.add(number)
+        present.append({
+            "nexus_id": number,
+            "name": name or "",
+            "source": source,
+            "archive": archive,
+        })
+
+    for item in items or []:
+        archive = item.get("archive")
+        label = str(item.get("label") or item.get("archive_label") or "")
+        if not label and archive:
+            label = Path(archive).stem
+        add(item.get("nexus_mod_id") or item.get("nexus_id"), label, "archive", archive)
+        if archive and not item.get("nexus_mod_id") and not item.get("nexus_id"):
+            add(exclusive_mods.nexus_id_from_package_name(Path(archive).name),
+                label, "archive", archive)
+
+    if manager is not None:
+        for entry in list_deployments(manager):
+            label = str(entry.get("label") or "")
+            add(entry.get("nexus_mod_id"), label, "deployed",
+                entry.get("archive") or entry.get("staging_package"))
+            for field in (entry.get("staging_package"), entry.get("archive")):
+                if field and not entry.get("nexus_mod_id"):
+                    add(exclusive_mods.nexus_id_from_package_name(Path(field).name),
+                        label or Path(field).stem, "deployed", field)
+        staging = Path(manager) / "staging" / "plugins"
+        try:
+            folders = list(staging.iterdir()) if staging.is_dir() else []
+        except OSError:
+            folders = []
+        for folder in folders:
+            if folder.is_dir() and not folder.name.startswith("."):
+                add(exclusive_mods.nexus_id_from_package_name(folder.name),
+                    folder.name, "staged")
+    return present
+
+
+def annotate_exclusive_conflicts(items, manager: Path | None = None) -> list[dict]:
+    """Mark exclusive peers as blocked without dropping or unchecking either one."""
+    import exclusive_mods
+
+    conflicts = exclusive_mods.exclusive_conflicts(present_exclusive_mods(items, manager))
+    if not conflicts:
+        return []
+    exclusive_mods.log_exclusive_conflicts(conflicts)
+    by_id = {nexus_id: conflict for conflict in conflicts for nexus_id in conflict["ids"]}
+    for item in items or []:
+        nexus_id = exclusive_mods._as_nexus_id(item.get("nexus_mod_id") or item.get("nexus_id"))
+        if not nexus_id and item.get("archive"):
+            nexus_id = exclusive_mods.nexus_id_from_package_name(Path(item["archive"]).name)
+        conflict = by_id.get(nexus_id)
+        if not conflict:
+            continue
+        item["exclusive_conflict"] = True
+        item["blocked"] = True
+        problem = conflict["message"]
+        existing = str(item.get("problem") or "").strip()
+        if existing and problem not in existing:
+            item["problem"] = existing + "; " + problem
+        else:
+            item["problem"] = problem
+    return conflicts
+
 
 
 def count_bsa_assets(package: Path) -> int:
@@ -921,11 +1000,21 @@ def blocked_deploy_notice(blocked: list[dict]) -> tuple[str, str]:
         archive = Path(item.get("archive") or "archive").name
         lines.append(f"{archive}: {problem}")
         parts = [p.strip() for p in problem.split(";") if p.strip()]
-        if parts and all(p.startswith("Missing required master(s):") for p in parts):
+        if item.get("exclusive_conflict") or any("enable only one" in p for p in parts):
+            kinds.append("exclusive")
+        elif parts and all(p.startswith("Missing required master(s):") for p in parts):
             kinds.append("masters")
         else:
             kinds.append("review")
     listing = "\n".join(lines[:8])
+    if kinds and all(kind == "exclusive" for kind in kinds):
+        messages = []
+        for item in blocked:
+            problem = str(item.get("problem") or "").strip()
+            if problem and problem not in messages:
+                messages.append(problem)
+        return ("Incompatible mods",
+                "\n".join(messages) or listing)
     if kinds and all(kind == "masters" for kind in kinds):
         return ("Missing required masters",
                 "These archives cannot be deployed until their required masters are installed:\n\n" + listing)

@@ -1,5 +1,5 @@
 {
-  "about": "MWManager's own notes for option choices, shown in the option window after the FOMOD text, the packaged readmes and the mod page. A mod matches by its Nexus id or by a package-folder pattern; each option pattern is matched (case-insensitive, * and ? wildcards, / or \\) against the option's label, key, file name and path inside the package. '*' notes the whole package. An option's value is a note, or an object with a note, optional needs (which hold chosen options), and optional requires objects with name and nexus_id (informational only).",
+  "about": "MWManager's own notes for option choices, shown in the option window after the FOMOD text, the packaged readmes and the mod page. A mod matches by its Nexus id or by a package-folder pattern; each option pattern is matched (case-insensitive, * and ? wildcards, / or \\) against the option's label, key, file name and path inside the package. '*' notes the whole package. An option's value is a note, or an object with a note, optional needs (which hold chosen options), optional requires objects with name and nexus_id (informational only), and optional replaces or incompatible lists of {name, nexus_id} (mutually exclusive mods, keyed by Nexus id, not plugin filenames). A replaces or incompatible entry may include message (the one line shown to the user) and detail (the explanation written to the log).",
   "mods": [
     {
       "name": "AATL Data",
@@ -324,6 +324,33 @@
       "options": {
         "NOD Patch": "Needs NPC Outfit Diversity (NOD - Core.esm, Nexus 52091), which nothing in this package says. Without it this option waits, and the batch installs NPC Outfit Diversity from your downloads first."
       }
+    },
+    {
+      "name": "Impact Sounds",
+      "nexus_id": 52747,
+      "packages": ["Impact Sounds*"],
+      "options": {},
+      "replaces": [
+        {
+          "name": "Character Sound Overhaul",
+          "nexus_id": 49654,
+          "message": "Impact Sounds 2.5 replaces Character Sound Overhaul - enable only one",
+          "detail": "Impact Sounds (Nexus 52747), starting from version 2.0, contains a complete remake of Character Sound Overhaul (Nexus 49654). The packages share no file paths, but Impact Sounds ships 176 of CSO's WAVs byte-identical under new names, and both hook playItemSound, addSound, menuEnter(MenuContents) and journal, so enabling both plays sounds twice."
+        }
+      ]
+    },
+    {
+      "name": "Character Sound Overhaul",
+      "nexus_id": 49654,
+      "packages": ["Character Sound Overhaul*"],
+      "options": {},
+      "incompatible": [
+        {
+          "name": "Impact Sounds",
+          "nexus_id": 52747,
+          "message": "Impact Sounds 2.5 replaces Character Sound Overhaul - enable only one"
+        }
+      ]
     }
   ]
 }
