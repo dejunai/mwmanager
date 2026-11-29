@@ -768,6 +768,40 @@ def _redated_plugin(target: Path, stat, operation: dict) -> bool:
     return target.suffix.casefold() in (".esp", ".esm") and stat.st_size == operation.get("size")
 
 
+
+def _deployments_in_removal_order(deployments):
+    """Newest recorded deployment first (LIFO).
+
+    Incremental option deploys append a new record at the end rather than
+    mutating the original master record, so those new files come off before
+    later plugins and before the base master files. Replacing that with an
+    in-place edit of an older record put option files under later overlays
+    and left removal blockers.
+    """
+    return list(reversed(deployments or []))
+
+
+def _removal_order_warnings(deployments):
+    """Warn when an incremental record is followed by a later record for the
+    same master: LIFO would then try to remove the base files first."""
+    last_incremental = {}
+    warnings = []
+    for index, record in enumerate(deployments or []):
+        names = [str(name) for name in record.get("masters") or []]
+        incremental = bool(record.get("incremental") or record.get("updated"))
+        for name in names:
+            key = name.casefold()
+            if incremental:
+                last_incremental[key] = (index, name)
+            elif key in last_incremental:
+                _prev, shown = last_incremental[key]
+                warnings.append(
+                    f"{shown}: a later deployment was recorded after an incremental "
+                    "update; removal would reach the earlier files first"
+                )
+    return warnings
+
+
 def removal_blockers(staging: Path, data_dir: Path, manager_dir: Path) -> list[str]:
     """Read-only: the deployed major-master files remove_deployed would have to leave in place - replaced since
     (a plugin deployed after the masters moved the master's link into its own backup) or edited. Empty when
@@ -837,7 +871,11 @@ def _remove_deployed(staging: Path, data_dir: Path, manager_dir: Path, progress=
     removed = restored = registrations = 0
     all_masters, all_archives, pending_deployments, edited = [], [], [], []
     ini_path = data_dir.parent / "Morrowind.ini"
-    for deployment in reversed(deployments):
+    order_warnings = _removal_order_warnings(deployments)
+    if order_warnings and progress:
+        for warning in order_warnings:
+            progress("WARNING: deployment removal order: " + warning)
+    for deployment in _deployments_in_removal_order(deployments):
         all_masters.extend(deployment.get("masters", []))
         all_archives.extend(deployment.get("archives", []))
         operations = deployment.get("operations", [])
@@ -925,7 +963,8 @@ def _remove_deployed(staging: Path, data_dir: Path, manager_dir: Path, progress=
     return {"masters": list(dict.fromkeys(all_masters)), "removed": removed, "restored": restored,
             "archives": list(dict.fromkeys(all_archives)), "registrations": registrations, "edited": edited,
             "pending": sum(len(item.get("operations", [])) + len(item.get("moves", []))
-                            for item in pending_deployments)}
+                            for item in pending_deployments),
+            "order_warnings": order_warnings}
 
 def replace_deployed_master(staging: Path, data_dir: Path, manager_dir: Path, configured: list[str],
                             master: str, *, include_assets: bool = True, progress=None) -> dict:
@@ -1158,6 +1197,73 @@ def _replace_deployed_master(staging, data_dir, manager_dir, configured, master,
 
 
 
+
+def _later_owned_targets(deployments, master_keys):
+    """Targets written by deployments recorded after the last record for these masters.
+
+    Incremental option deploy must not overwrite those files: a later plugin already
+    covered them, and LIFO removal still expects the later owner to go first.
+    If these masters were never deployed, return an empty set so first-time deploy
+    keeps its normal backup-and-replace behaviour.
+    """
+    keys = {str(name).casefold() for name in master_keys}
+    last = -1
+    for index, record in enumerate(deployments or []):
+        names = {str(name).casefold() for name in record.get("masters") or []}
+        if keys & names:
+            last = index
+    if last < 0:
+        return set()
+    owned = set()
+    for record in deployments[last + 1:]:
+        for operation in record.get("operations") or []:
+            target = operation.get("target")
+            if target:
+                owned.add(os.path.normcase(str(Path(target))))
+    return owned
+
+
+def _would_link_package_file(source, package, data_dir, include_assets, esm_keys, later_owned):
+    """True when _deploy would hardlink this staged file onto Data Files."""
+    source = Path(source)
+    package, data_dir = Path(package), Path(data_dir)
+    if source.is_symlink() or source.name.casefold() == ".mwmanager-stage.json" or source.name.startswith("."):
+        return False
+    if source.suffix.casefold() == ".esm" and source.name.casefold() not in esm_keys:
+        return False
+    if not include_assets and source.suffix.casefold() not in {".esm", ".bsa", ".esp"}:
+        return False
+    rel = _data_relative(package, source)
+    if not rel.parts:
+        return False
+    target = (data_dir.parent / rel if rel.parts[0].casefold() in GAME_ROOT_FOLDERS
+              else data_dir / source.name if source.suffix.casefold() in {".esm", ".esp", ".bsa"}
+              and rel.parts[0].casefold() != "grass"
+              else data_dir / rel)
+    if target.exists():
+        try:
+            if target.is_file() and os.path.samefile(source, target):
+                return False
+        except OSError:
+            pass
+        if target.is_file() and target.stat().st_size == source.stat().st_size and sha256(target) == sha256(source):
+            return False
+        if os.path.normcase(str(target)) in later_owned:
+            return False
+    return True
+
+
+def _package_has_undeployed_files(package, data_dir, include_assets, esm_keys, later_owned):
+    package = Path(package)
+    for base, dirs, files in os.walk(package):
+        dirs[:] = [name for name in dirs if name.casefold() not in SKIP_FOLDERS and not name.startswith(".")]
+        for filename in files:
+            source = Path(base) / filename
+            if _would_link_package_file(source, package, data_dir, include_assets, esm_keys, later_owned):
+                return True
+    return False
+
+
 def deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[str], *, build_bsa: bool = False,
            include_assets: bool = True, progress=None, selected: list[str] | None = None) -> dict:
     with mutation_lock(manager_dir, Path(data_dir).parent):
@@ -1176,13 +1282,26 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
     selected_keys = {name.casefold() for name in selected} if selected is not None else None
     ready = [name for name in configured if name.casefold() in staged and not (data_dir / name).is_file()
              and (selected_keys is None or name.casefold() in selected_keys)]
-    if not ready:
+    already = [name for name in configured if name.casefold() in staged and (data_dir / name).is_file()
+               and (selected_keys is None or name.casefold() in selected_keys)]
+    later_owned = _later_owned_targets(
+        _read_deployment_state(manager_dir).get("deployments") or [],
+        {name.casefold() for name in already},
+    )
+    updates = []
+    for name in already:
+        esm_keys = {name.casefold()}
+        if any(_package_has_undeployed_files(package, data_dir, include_assets, esm_keys, later_owned)
+               for package, _plugins in _package_roots(staging, [name])):
+            updates.append(name)
+    deploying = [name for name in configured if name in ready or name in updates]
+    if not deploying:
         raise ValueError("No staged, undeployed major masters are ready to deploy.")
     import mwmanager_journal
     if not mwmanager_journal.Journal(manager_dir / "journal").has_baseline():
         raise RuntimeError("deployment requires a game baseline so rollback can remove it")
-    package_info = _package_roots(staging, ready)
-    ready_keys = {name.casefold() for name in ready}
+    package_info = _package_roots(staging, deploying)
+    ready_keys = {name.casefold() for name in deploying}
     selected_for_bsa = ({name.casefold() for name in ready} if build_bsa is True else
                         {str(name).casefold() for name in build_bsa} if build_bsa else set())
     if selected_for_bsa:
@@ -1298,6 +1417,9 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
                                 continue
                         if not target.is_file():
                             raise IsADirectoryError(f"A directory blocks deployment of {target}")
+                        if os.path.normcase(str(target)) in later_owned:
+                            skipped.append(str(rel))
+                            continue
                         backed_up.append((target, backup))
                     batch.append((source, target, backup, source_digest, target_digest))
                     batch_rel.append(str(rel))
@@ -1339,18 +1461,21 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
                 catalog_module.index_bsa(db, archive)
             if progress:
                 progress("Cataloguing complete; checking record conflicts…")
-            placeholders = ",".join("?" for _ in ready)
-            conflicts = db.execute(
-                f"SELECT record_tag, editor_id, group_concat(source_file), COUNT(DISTINCT hex(body_sha256)) "
-                f"FROM esm_record WHERE editor_id_norm IS NOT NULL AND EXISTS ("
-                f"SELECT 1 FROM esm_record AS selected WHERE selected.record_tag=esm_record.record_tag "
-                f"AND selected.editor_id_norm=esm_record.editor_id_norm AND selected.source_file IN ({placeholders})) "
-                f"GROUP BY record_tag, editor_id_norm HAVING COUNT(DISTINCT source_file) > 1 "
-                f"AND COUNT(DISTINCT hex(body_sha256)) > 1 ORDER BY record_tag, editor_id_norm",
-                ready).fetchall()
+            if ready:
+                placeholders = ",".join("?" for _ in ready)
+                conflicts = db.execute(
+                    f"SELECT record_tag, editor_id, group_concat(source_file), COUNT(DISTINCT hex(body_sha256)) "
+                    f"FROM esm_record WHERE editor_id_norm IS NOT NULL AND EXISTS ("
+                    f"SELECT 1 FROM esm_record AS selected WHERE selected.record_tag=esm_record.record_tag "
+                    f"AND selected.editor_id_norm=esm_record.editor_id_norm AND selected.source_file IN ({placeholders})) "
+                    f"GROUP BY record_tag, editor_id_norm HAVING COUNT(DISTINCT source_file) > 1 "
+                    f"AND COUNT(DISTINCT hex(body_sha256)) > 1 ORDER BY record_tag, editor_id_norm",
+                    ready).fetchall()
+            else:
+                conflicts = []
         deployment = {
             "deployed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "masters": ready,
+            "masters": deploying,
             "archives": [Path(item["source"]).name for item in operations
                          if Path(item["source"]).suffix.casefold() == ".bsa"],
             "registered_archives": registered_archives,
@@ -1362,7 +1487,11 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
         import mwmanager_journal
         mwmanager_journal.Journal(manager_dir / "journal").record_deployment(
             data_dir.parent, operations, moves=moves, tool="major_master_deploy.py", tag="major-master-deployment",
-            inputs={"masters": ready, "include_assets": include_assets}, progress=progress)
+            inputs={"masters": deploying, "include_assets": include_assets,
+                    "incremental": bool(updates)}, progress=progress)
+        if updates:
+            deployment["incremental"] = True
+            deployment["updated"] = list(updates)
         deployment_state = _read_deployment_state(manager_dir)
         deployment_state["deployments"].append(deployment)
         _write_deployment_state(manager_dir, deployment_state)
@@ -1372,7 +1501,8 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
     except Exception:
         tx.rollback()
         raise
-    return {"ready": ready, "linked": linked, "backed_up": [str(x[0]) for x in backed_up],
+    return {"ready": ready, "updated": updates, "incremental": bool(updates),
+            "linked": linked, "backed_up": [str(x[0]) for x in backed_up],
             "skipped_identical": skipped, "archives": [p.name for p in archives],
-            "record_count": len(ready), "conflicts": conflicts,
+            "record_count": len(deploying), "conflicts": conflicts,
             "staging": str(staging), "data_dir": str(data_dir)}
