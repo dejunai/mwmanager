@@ -22,12 +22,6 @@ class HiddenGuiTests(unittest.TestCase):
         self.assertGreaterEqual(len(parts), 3)
         x, y = int(parts[1]), int(parts[2])
         self.assertTrue(abs(x) >= 10000 or abs(y) >= 10000, geometry)
-        try:
-            alpha = float(root.attributes("-alpha"))
-        except tk.TclError:
-            alpha = None
-        if alpha is not None:
-            self.assertEqual(alpha, 0)
 
 
 if __name__ == "__main__":

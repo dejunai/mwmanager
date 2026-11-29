@@ -70,9 +70,9 @@ SHOW_GUI_ENV = "MWMANAGER_TEST_SHOW_GUI"
 def _hide_gui_windows(monkeypatch):
     """Do not flash Tk or WebView windows during the suite.
 
-    New roots and dialogs are parked off-screen (and made fully transparent when
-    the platform allows it). deiconify/show also re-park before mapping, so tests
-    can still layout, grab, and use winfo_viewable. A WebView show is left hidden.
+    New roots and dialogs are parked off-screen so tests can still layout, grab,
+    and use winfo_viewable. A WebView show is left hidden. Alpha is left alone:
+    setting -alpha 0 on Windows can access-violate inside Tk destroy().
     Set MWMANAGER_TEST_SHOW_GUI=1 to see the windows.
     """
     if os.environ.get(SHOW_GUI_ENV) == "1":
@@ -87,10 +87,6 @@ def _hide_gui_windows(monkeypatch):
     def _park(win):
         try:
             win.geometry("+10000+10000")
-        except tk.TclError:
-            pass
-        try:
-            win.attributes("-alpha", 0)
         except tk.TclError:
             pass
 
