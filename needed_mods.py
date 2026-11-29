@@ -109,31 +109,180 @@ def _key_words(text: str) -> set[str]:
     return words
 
 
-def archives_for_need(need: str, downloads: Path) -> list[Path]:
-    """Known exact Nexus mod identity for a named dependency."""
+_NEXUS_ID_IN_NAME = re.compile(r"(?:^|[-_ ])(\d{3,7})(?:[-_ .]|$)")
+_NEXUS_MD_LINK = re.compile(
+    r"\[([^\]]+)\]\(\s*https?://(?:www\.)?nexusmods\.com/morrowind/mods/(\d{3,7})(?:[/?#)\s]|$)",
+    re.IGNORECASE)
+
+
+def nexus_ids_from_text(text: str) -> dict[str, int]:
+    """{mod name, casefolded: Nexus id} from Markdown links to Morrowind Nexus mod pages."""
+    found = {}
+    for match in _NEXUS_MD_LINK.finditer(text or ""):
+        name = re.sub(r"\s+", " ", match.group(1)).strip()
+        if name:
+            found[name.casefold()] = int(match.group(2))
+    return found
+
+
+def documented_nexus_ids(manager_dir: Path) -> dict[str, int]:
+    """Nexus ids named in staged major-master documentation (for example an OAAB README link)."""
+    staging = Path(manager_dir) / "staging" / "major_masters"
+    found = {}
+    if not staging.is_dir():
+        return found
+    try:
+        packages = list(staging.iterdir())
+    except OSError:
+        return found
+    for package in packages:
+        if not package.is_dir() or package.name.startswith("."):
+            continue
+        # Official packages often nest the README (Docs/OAAB_Data/README.md), so walk the
+        # documentation trees rather than only files sitting directly in Docs/.
+        doc_roots = [package / "Docs", package / "docs", package / "Documentation"]
+        for folder in doc_roots:
+            if not folder.is_dir():
+                continue
+            try:
+                paths = [p for p in folder.rglob("*") if p.is_file()]
+            except OSError:
+                continue
+            for path in paths:
+                if path.suffix.casefold() not in {".md", ".txt", ".html", ".rst"}:
+                    continue
+                try:
+                    found.update(nexus_ids_from_text(path.read_text(encoding="utf-8", errors="replace")))
+                except OSError:
+                    continue
+        try:
+            root_files = list(package.iterdir())
+        except OSError:
+            root_files = []
+        for path in root_files:
+            if not path.is_file() or path.suffix.casefold() not in {".md", ".txt", ".html", ".rst"}:
+                continue
+            if not re.search(r"readme|read me|description", path.name, re.I):
+                continue
+            try:
+                found.update(nexus_ids_from_text(path.read_text(encoding="utf-8", errors="replace")))
+            except OSError:
+                continue
+    return found
+
+
+def _id_from_mapping(data) -> int | None:
+    if not isinstance(data, dict):
+        return None
+    for key in ("mod_id", "modid", "nexusmodid", "nexus_mod_id", "nexus_id"):
+        value = data.get(key)
+        if value is None and isinstance(data.get("ids"), dict):
+            value = data["ids"].get("modId") or data["ids"].get("mod_id")
+        text = str(value or "").strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def archive_nexus_mod_id(archive, *, vortex=None, metadata=None) -> int | None:
+    """The Nexus mod an archive belongs to: sidecar/metadata, Vortex download info, then a -<id>- filename."""
+    path = Path(archive)
+    if metadata is None:
+        sidecar = path.with_name(path.name + ".meta.json")
+        if not sidecar.is_file():
+            sidecar = path.with_suffix(path.suffix + ".meta.json")
+        if sidecar.is_file():
+            try:
+                metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                metadata = None
+        elif path.is_file():
+            try:
+                from plugin_install import _archive_metadata
+                metadata = _archive_metadata(path)
+            except Exception:
+                metadata = None
+    mid = _id_from_mapping(metadata)
+    if mid:
+        return mid
+    if vortex is None:
+        try:
+            vortex = core_addons.vortex_downloads()
+        except Exception:
+            vortex = {}
+    info = {}
+    if isinstance(vortex, dict):
+        info = vortex.get(path.name.casefold()) or vortex.get(str(path).casefold()) or {}
+        if not info:
+            for key, row in vortex.items():
+                if Path(key).name.casefold() == path.name.casefold():
+                    info = row
+                    break
+    mid = _id_from_mapping(info) if info else None
+    if mid:
+        return mid
+    match = _NEXUS_ID_IN_NAME.search(path.stem)
+    return int(match.group(1)) if match else None
+
+
+def need_nexus_mod_ids(need: str, manager_dir: Path | None = None) -> set[int]:
+    """Nexus ids known for a needed plugin or '(mod)' name: shipped table, cache, KNOWN, then package docs."""
+    ids = set()
+    bare = re.sub(r"\s+", " ", need.removesuffix(" (mod)").strip()).casefold()
+    known = KNOWN_NEXUS_MODS.get(bare)
+    if known:
+        ids.add(int(known))
+    tables = []
+    if manager_dir is not None:
+        cache = _read_json(Path(manager_dir) / "outputs" / REQUIRES_CACHE)
+        tables.extend((cache.get("overrides") or {}, cache.get("plugins") or {}))
+        tables.append(documented_nexus_ids(Path(manager_dir)))
+    tables.append(_read_json(REQUIRES_FILE).get("plugins") or {})
+    for table in tables:
+        if not isinstance(table, dict):
+            continue
+        entry = table.get(need.casefold()) or table.get(bare)
+        mid = _id_from_mapping(entry) if isinstance(entry, dict) else (int(entry) if str(entry or "").isdigit() else None)
+        if mid:
+            ids.add(mid)
+    return ids
+
+
+def archives_for_need(need: str, downloads: Path, manager_dir: Path | None = None,
+                      *, vortex=None) -> list[Path]:
+    """Archives whose Nexus mod id is the one this named dependency is known to use."""
     if not need.casefold().endswith(" (mod)"):
         return []
-    name = re.sub(r"\s+", " ", need[:-6].strip()).casefold()
-    mod_id = KNOWN_NEXUS_MODS.get(name)
-    if not mod_id:
+    want = need_nexus_mod_ids(need, manager_dir)
+    if not want:
         return []
     try:
         candidates = sorted(Path(downloads).iterdir(), key=lambda path: path.name.casefold())
     except OSError:
         return []
-    out = []
     matches = [path for path in candidates
-               if re.search(rf"(?:^|[-_ ]){mod_id}(?:[-_ .]|$)", path.stem)]
-    return [max(matches, key=lambda path: path.stat().st_mtime_ns)] if matches else out
+               if path.is_file() and path.suffix.casefold() in ARCHIVE_EXTS
+               and archive_nexus_mod_id(path, vortex=vortex) in want]
+    return [max(matches, key=lambda path: path.stat().st_mtime_ns)] if matches else []
 
 
-def names_mod(needed: str, name: str) -> bool:
+def names_mod(needed: str, name: str, *, archive=None, manager_dir=None, nexus_id=None) -> bool:
     """Does this archive or staged folder name hold the mod an installer option names ("Epic Plants (mod)")?
-    Its Nexus title from Vortex first (Epic Plants ships as "All-in-one"), else the name itself. Word match,
-    ignoring punctuation, plurals, versions and filler; a patch never stands in for the mod itself."""
+
+    A known Nexus mod id is tried first (archive metadata, Vortex download info, or a -<id>- filename)
+    against the ids recorded for the need. Then the Nexus title from Vortex, then the name itself.
+    Word match ignores punctuation, plurals, versions and filler; a patch never stands in for the mod.
+    """
     want = _key_words(needed.removesuffix(" (mod)"))
     if not want:
         return False
+    path = Path(archive) if archive is not None else Path(name)
+    need_ids = set(need_nexus_mod_ids(needed, manager_dir))
+    if nexus_id is not None and str(nexus_id).strip().isdigit():
+        need_ids.add(int(nexus_id))
+    arch_id = archive_nexus_mod_id(path)
+    if arch_id and arch_id in need_ids:
+        return True
     title = vortex_mod_titles().get(name.casefold()) or vortex_mod_titles().get(Path(name).stem.casefold())
     return any(_words_match(want, _key_words(text)) for text in (title, name) if text)
 
@@ -156,7 +305,7 @@ def find_needed(needs, downloads: Path, index_path: Path, manager_dir: Path, pro
             found[need] = Path(downloads) / archive
             continue
         if need.endswith(" (mod)"):            # an asset-only mod: no plugin to look for, so go by its name
-            exact = archives_for_need(need, Path(downloads))
+            exact = archives_for_need(need, Path(downloads), Path(manager_dir))
             if exact:
                 found[need] = exact[0]
                 continue
@@ -164,7 +313,9 @@ def find_needed(needs, downloads: Path, index_path: Path, manager_dir: Path, pro
                 names = [n for n in os.listdir(downloads) if n.casefold().endswith(ARCHIVE_EXTS)]
             except OSError:
                 names = []
-            holders = [n for n in names if names_mod(need, Path(n).stem)]
+            holders = [n for n in names if names_mod(need, Path(n).stem,
+                                                     archive=Path(downloads) / n,
+                                                     manager_dir=Path(manager_dir))]
             want = _key_words(need.removesuffix(" (mod)"))
             # the closest name (fewest extra words: the mod, not its textures or add-ons), then the newest
             found[need] = (Path(downloads) / min(holders, key=lambda n: (

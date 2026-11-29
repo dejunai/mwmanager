@@ -176,3 +176,81 @@ class UnreadableArchiveTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NexusIdMatchTests(unittest.TestCase):
+    """A typoed archive name is still found when its Nexus id matches the need."""
+
+    def test_markdown_links_name_the_nexus_id(self):
+        text = ("- 04 **Better Telvanni Crystal Patch** -- install if you use "
+                "[Better Telvanni Crystals](https://www.nexusmods.com/morrowind/mods/50818)\n"
+                "- 09 **Epic Plants Patch** -- [Epic Plants](https://www.nexusmods.com/morrowind/mods/46180)")
+        self.assertEqual(needed_mods.nexus_ids_from_text(text), {
+            "better telvanni crystals": 50818,
+            "epic plants": 46180,
+        })
+
+    def test_archive_id_comes_from_filename_metadata_then_vortex(self):
+        typo = "Better Telvanni Cristals 2K-50818-1-11-1647894668.zip"
+        self.assertEqual(needed_mods.archive_nexus_mod_id(typo), 50818)
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "odd-name.7z"
+            archive.write_bytes(b"x")
+            archive.with_name(archive.name + ".meta.json").write_text(
+                json.dumps({"mod_id": 50818}), encoding="utf-8")
+            self.assertEqual(needed_mods.archive_nexus_mod_id(archive), 50818)
+        vortex = {"c:\\dl\\hidden.rar": {"mod_id": 49883, "name": "SM Bitter Coast Tree"}}
+        self.assertEqual(needed_mods.archive_nexus_mod_id("hidden.rar", vortex=vortex), 49883)
+
+    def test_typoed_cristals_archive_matches_by_nexus_id(self):
+        typo = "Better Telvanni Cristals 2K-50818-1-11-1647894668.zip"
+        with mock.patch.object(needed_mods, "vortex_mod_titles", return_value={}):
+            self.assertFalse(needed_mods.names_mod("better telvanni crystals (mod)", Path(typo).stem))
+            self.assertTrue(needed_mods.names_mod(
+                "better telvanni crystals (mod)", Path(typo).stem, archive=typo, nexus_id=50818))
+
+    def test_find_needed_uses_id_from_package_readme_before_the_typoed_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dl = root / "downloads"
+            dl.mkdir()
+            typo = dl / "Better Telvanni Cristals 2K-50818-1-11-1647894668.zip"
+            typo.write_bytes(b"x")
+            docs = root / "staging" / "major_masters" / "OAAB_Data" / "Docs"
+            docs.mkdir(parents=True)
+            (docs / "README.md").write_text(
+                "install if you use [Better Telvanni Crystals]"
+                "(https://www.nexusmods.com/morrowind/mods/50818)\n",
+                encoding="utf-8")
+            (root / "outputs").mkdir()
+            with mock.patch.object(needed_mods, "archive_index", return_value={}),                     mock.patch.object(needed_mods, "vortex_mod_titles", return_value={}):
+                found = needed_mods.find_needed(
+                    ["better telvanni crystals (mod)"], dl, root / "i.json", root)
+        self.assertEqual(found["better telvanni crystals (mod)"], typo)
+
+    def test_find_needed_reads_a_readme_nested_under_docs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dl = root / "downloads"
+            dl.mkdir()
+            typo = dl / "Better Telvanni Cristals 2K-50818-1-11-1647894668.zip"
+            typo.write_bytes(b"x")
+            docs = root / "staging" / "major_masters" / "OAAB_Data" / "Docs" / "OAAB_Data"
+            docs.mkdir(parents=True)
+            (docs / "README.md").write_text(
+                "install if you use [Better Telvanni Crystals]"
+                "(https://www.nexusmods.com/morrowind/mods/50818)\n",
+                encoding="utf-8")
+            (root / "outputs").mkdir()
+            with mock.patch.object(needed_mods, "archive_index", return_value={}),                     mock.patch.object(needed_mods, "vortex_mod_titles", return_value={}):
+                found = needed_mods.find_needed(
+                    ["better telvanni crystals (mod)"], dl, root / "i.json", root)
+        self.assertEqual(found["better telvanni crystals (mod)"], typo)
+
+    def test_a_different_mod_id_is_not_accepted_as_the_need(self):
+        with mock.patch.object(needed_mods, "vortex_mod_titles", return_value={}):
+            self.assertFalse(needed_mods.names_mod(
+                "better telvanni crystals (mod)",
+                "RR - Better Telvanni Cephalopod Armor-44837-1-2",
+                archive="RR - Better Telvanni Cephalopod Armor-44837-1-2-1565790914.rar",
+                nexus_id=50818))
