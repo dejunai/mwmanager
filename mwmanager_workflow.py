@@ -338,11 +338,11 @@ class JobView:
         self.follow = tk.BooleanVar(value=True)
         ttk.Checkbutton(actions, text="Follow output", variable=self.follow,
                         command=self._follow_changed).pack(side="left")
-        self.cancel = ttk.Button(actions, text="Stop after current operation")
+        self.cancel = ttk.Button(actions, text="Stop (pauses; Resume continues)")
         self.cancel.pack(side="right")
         self.resume = ttk.Button(actions, text="Resume setup", command=owner._resume_setup)
         self.close = ttk.Button(actions, text="Close", command=self.window.withdraw)
-        self.force = ttk.Button(actions, text="Force stop", command=self.force_stop)
+        self.force = ttk.Button(actions, text="Force stop (pauses; Resume continues)", command=self.force_stop)
         self.control = None
 
     def _follow_changed(self):
