@@ -868,6 +868,34 @@ def pack_package_assets(package: Path, plugin_name: str, manager: Path, progress
     return _pack_assets(package, plugin_name, tool, progress)
 
 
+def blocked_deploy_notice(blocked: list[dict]) -> tuple[str, str]:
+    """Title and body when the user tries to deploy archives that are still blocked.
+
+    The dialog used to say every blocked archive was waiting on a path review, even
+    when the only problem was a missing required master.
+    """
+    lines = []
+    kinds = []
+    for item in blocked:
+        problem = str(item.get("problem") or "needs review")
+        archive = Path(item.get("archive") or "archive").name
+        lines.append(f"{archive}: {problem}")
+        parts = [p.strip() for p in problem.split(";") if p.strip()]
+        if parts and all(p.startswith("Missing required master(s):") for p in parts):
+            kinds.append("masters")
+        else:
+            kinds.append("review")
+    listing = "\n".join(lines[:8])
+    if kinds and all(kind == "masters" for kind in kinds):
+        return ("Missing required masters",
+                "These archives cannot be deployed until their required masters are installed:\n\n" + listing)
+    if kinds and all(kind == "review" for kind in kinds):
+        return ("Archive needs review",
+                "These archives cannot be deployed until their paths are reviewed:\n\n" + listing)
+    return ("Archives cannot be deployed",
+            "These archives cannot be deployed yet:\n\n" + listing)
+
+
 def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
     archive = Path(item["archive"])
     approved = set(item.get("allowed_payloads") or ())
@@ -1362,11 +1390,8 @@ def record_deployment(manager: Path, item: dict, package: Path, operations: list
 
 def index_deployment(manager: Path, data_dir: Path, plugins: list[str], archives: list[Path]) -> None:
     """Refresh the persistent record and BSA catalog after a package is deployed."""
-    import sys
-    catalog_dir = manager / "database"
-    if str(catalog_dir) not in sys.path:
-        sys.path.insert(0, str(catalog_dir))
-    import catalog as catalog_module
+    from major_master_deploy import _load_catalog
+    catalog_module, catalog_dir = _load_catalog(manager)
     db_path = manager / "game_catalog.sqlite3"
     schema = catalog_dir / "schema.sql"
     active_order = []

@@ -38,6 +38,36 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+
+def catalog_package_dir(manager_dir: str | Path) -> Path:
+    """Where the record-catalog package lives.
+
+    A manager folder may have its own database/ copy. If it does not (a scratch
+    manager, or a data directory separate from the install), use the package
+    shipped next to this module. Deploy used to import catalog only from
+    manager_dir/database, so a finished hardlink pass then crashed and rolled back.
+    """
+    local = Path(manager_dir) / "database"
+    if (local / "catalog.py").is_file():
+        return local
+    bundled = Path(__file__).resolve().parent / "database"
+    if (bundled / "catalog.py").is_file():
+        return bundled
+    raise FileNotFoundError(
+        "The record catalog (database/catalog.py) was not found in the manager folder "
+        f"or next to the MWManager install ({bundled}).")
+
+
+def _load_catalog(manager_dir: str | Path):
+    """Import the catalog package and return (module, package_dir)."""
+    import sys
+    catalog_dir = catalog_package_dir(manager_dir)
+    if str(catalog_dir) not in sys.path:
+        sys.path.insert(0, str(catalog_dir))
+    import catalog as catalog_module
+    return catalog_module, catalog_dir
+
+
 def staged_masters(staging: Path, configured: list[str]) -> dict[str, Path]:
     wanted = {name.casefold(): name for name in configured}
     found: dict[str, list[Path]] = {}
@@ -1047,11 +1077,7 @@ def _replace_deployed_master(staging, data_dir, manager_dir, configured, master,
         unregistered = unregister_archives(ini_path, stale_entries) if stale_entries else 0
         registered = register_archives(ini_path, new_bsas, manager_dir) if new_bsas else []
 
-        catalog = manager_dir / "database"
-        import sys
-        if str(catalog) not in sys.path:
-            sys.path.insert(0, str(catalog))
-        import catalog as catalog_module
+        catalog_module, catalog = _load_catalog(manager_dir)
         db_path = manager_dir / "game_catalog.sqlite3"
         if db_path.is_file() or catalog.is_dir():
             import sqlite3
@@ -1152,6 +1178,9 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
              and (selected_keys is None or name.casefold() in selected_keys)]
     if not ready:
         raise ValueError("No staged, undeployed major masters are ready to deploy.")
+    import mwmanager_journal
+    if not mwmanager_journal.Journal(manager_dir / "journal").has_baseline():
+        raise RuntimeError("deployment requires a game baseline so rollback can remove it")
     package_info = _package_roots(staging, ready)
     ready_keys = {name.casefold() for name in ready}
     selected_for_bsa = ({name.casefold() for name in ready} if build_bsa is True else
@@ -1291,11 +1320,7 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
         if progress:
             progress(f"Registered {len(registered_archives):,} BSA archive(s); building catalog…")
         # Index after deployment. The catalog keeps full record bodies and BSA member provenance.
-        catalog = manager_dir / "database"
-        import sys
-        if str(catalog) not in sys.path:
-            sys.path.insert(0, str(catalog))
-        import catalog as catalog_module
+        catalog_module, catalog = _load_catalog(manager_dir)
         db_path = manager_dir / "game_catalog.sqlite3"
         with closing(sqlite3.connect(db_path)) as db, db:
             catalog_module.create_schema(db, catalog / "schema.sql")

@@ -170,10 +170,12 @@ def waiting_option_archives(staging: Path, outputs: Path, downloads, manager_dir
 
 
 def plan_needed_archives(package_name: str, outputs: Path, downloads, manager_dir: Path, queued: set[str],
-                         major_masters=(), progress=print) -> list[dict]:
+                         major_masters=(), progress=print, *, search_missing: bool = True) -> list[dict]:
     """Batch step 3: batch items for the download archives that hold what this package's held options need
     (the "waiting" entries of mock_fomod's pending file), not already queued. A need that isn't in the
-    downloads opens a Nexus search; one that is a major master is left to the major-master install."""
+    downloads opens a Nexus search when search_missing is true (the GUI follow-up); pass false to only
+    describe the gap so a prompt can offer to fetch it. A need that is a major master is left to the
+    major-master install."""
     import mock_fomod
     import needed_mods
     try:
@@ -197,12 +199,15 @@ def plan_needed_archives(package_name: str, outputs: Path, downloads, manager_di
             progress(f"{package_name}: option {users} needs the major master {need}; stage it from Major masters")
             continue
         if archive is None:
-            progress(f"{package_name}: option {users} needs {need}, which isn't in your downloads; "
-                     f"opening a Nexus search for it")
-            try:
-                needed_mods.search_on_nexus(need, Path(downloads))
-            except Exception as exc:              # the batch goes on; the option stays held
-                progress(f"  (could not open the Nexus search: {exc})")
+            if search_missing:
+                progress(f"{package_name}: option {users} needs {need}, which isn't in your downloads; "
+                         f"opening a Nexus search for it")
+                try:
+                    needed_mods.search_on_nexus(need, Path(downloads))
+                except Exception as exc:              # the batch goes on; the option stays held
+                    progress(f"  (could not open the Nexus search: {exc})")
+            else:
+                progress(f"{package_name}: option {users} needs {need}, which isn't in your downloads")
             continue
         key = str(Path(archive).resolve()).casefold()
         if key in queued:
@@ -3055,10 +3060,9 @@ class ManagerGUI(tk.Tk):
                 return
             blocked = [item for item in chosen if item["blocked"]]
             if blocked:
-                messagebox.showerror("Archive needs review",
-                                     "These archives cannot be deployed until their paths are reviewed:\n\n" +
-                                     "\n".join(Path(item["archive"]).name + ": " + str(item["problem"])
-                                              for item in blocked[:8]), parent=dialog)
+                from plugin_install import blocked_deploy_notice
+                title, body = blocked_deploy_notice(blocked)
+                messagebox.showerror(title, body, parent=dialog)
                 return
             dialog.destroy()
             self._install_plugin_archives(chosen)

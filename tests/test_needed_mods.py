@@ -144,6 +144,17 @@ class BatchPlanTests(unittest.TestCase):
             self.assertIn("needs Epic Plants.esp; staging Epic Plants-1-0.zip first", text)
             self.assertIn("needs the major master Tamriel_Data.esm; stage it from Major masters", text)
             self.assertNotIn("Other.esp", text)                                  # not chosen: not fetched
+            with mock.patch.object(needed_mods, "search_on_nexus") as quiet:
+                quiet_lines = []
+                items = mwmanager_gui.plan_needed_archives(
+                    "OAAB_Data", out, dl, Path(tmp), set(),
+                    ["Tamriel_Data.esm"], quiet_lines.append, search_missing=False)
+                quiet.assert_not_called()
+            self.assertEqual([Path(i["archive"]).name for i in items], ["Epic Plants-1-0.zip"])
+            quiet_text = " ".join(quiet_lines)
+            self.assertIn("needs Knife Ears.esp, which isn't in your downloads", quiet_text)
+            self.assertNotIn("opening a Nexus search", quiet_text)
+
             queued = {str((dl / "Epic Plants-1-0.zip").resolve()).casefold()}
             with mock.patch.object(needed_mods, "search_on_nexus"):
                 self.assertEqual(mwmanager_gui.plan_needed_archives("OAAB_Data", out, dl, Path(tmp), queued,
