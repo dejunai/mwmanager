@@ -2839,52 +2839,88 @@ class ManagerGUI(tk.Tk):
         self.status.set(f"Enabled {len(new_plugins)} newly detected plugin(s). Generate Patches to run the checks.")
 
     def _show_blocked_archive_warning(self, items):
-        """Show unsafe archive contents as a readable list; returns archives approved for quarantine.
-        Blocked by default: binaries and scripts usually mean an engine injector or something for the game folder,
-        but now and then a normal mod ships a modder's utility."""
+        """Review executable payloads: three choices for plugins, a strong warning otherwise.
+
+        Returns a list of (item, choice) when the user saves choices, or an empty list
+        if they keep everything blocked. The default for a plugin-plus-executable archive
+        is install without executables; the default for a programs-only or injector
+        archive is decline, and proceeding needs an explicit confirm.
+        """
+        from plugin_install import (CHOICE_APPROVE_ALL, CHOICE_DECLINE, CHOICE_INSTALL_WITHOUT,
+                                    classify_payload_review)
         dialog = tk.Toplevel(self)
-        dialog.title("Archives blocked from deployment")
+        dialog.title("Archives contain programs or scripts")
         dialog.transient(self)
-        center_window(dialog, self, 820, 600)
-        dialog.minsize(620, 360)
+        center_window(dialog, self, 860, 640)
+        dialog.minsize(640, 400)
         ttk.Label(
             dialog,
-            text=(f"{len(items)} archive(s) contain executable, library, or script files and are blocked: these "
-                  "are never deployed into Data Files. Review the listed files. Approve only archives whose "
-                  "utilities you recognize; approved files are extracted directly into Off/<plugin name>/"
-                  "executables/<original path> for inspection or manual use. The rest stay marked BLOCKED."),
-            wraplength=780,
+            text=("These archives contain executable, library, or script files and are blocked "
+                  "until you choose what to do. Install without those files is the safe default "
+                  "when the archive also has a Morrowind plugin or game assets. Archives that "
+                  "contain only programs, or injector, ReShade, or ENB files, are declined by "
+                  "default and need an explicit confirm. Approved programs are quarantined; "
+                  "nothing is installed above Data Files except an allowed MGE folder such as mge3."),
+            wraplength=820,
         ).pack(anchor="w", padx=12, pady=(12, 8))
         body = ttk.Frame(dialog)
         body.pack(fill="both", expand=True, padx=12, pady=4)
-        text = tk.Text(body, wrap="word", height=24, state="normal")
-        scrollbar = ttk.Scrollbar(body, orient="vertical", command=text.yview)
-        text.configure(yscrollcommand=scrollbar.set)
-        text.pack(side="left", fill="both", expand=True)
+        canvas = tk.Canvas(body, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas)
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
-        text.tag_configure("archive", font=FONTS["bold"])
-        text.tag_configure("payload", font=(FONTS["body"][0], 10, "italic"))
-        allow = []
-        for index, item in enumerate(items):
-            if index:
-                text.insert("end", "\n")
-            allow.append(tk.BooleanVar(dialog, value=False))
-            text.window_create("end", window=ttk.Checkbutton(text, text="Approve + quarantine", variable=allow[-1]))
-            text.insert("end", "  " + Path(item["archive"]).name + "\n", "archive")
-            payloads = item.get("blocked_payloads", [])
-            for payload in payloads[:4]:
-                text.insert("end", "    " + str(payload) + "\n", "payload")
-            if len(payloads) > 4:
-                text.insert("end", f"    … {len(payloads) - 4} additional files\n", "payload")
-        text.configure(state="disabled")
+        reviews = [classify_payload_review(item) for item in items]
+        choices = []
+        confirms = []
+        for item, review in zip(items, reviews):
+            frame = ttk.LabelFrame(inner, text=Path(item["archive"]).name, padding=8)
+            frame.pack(fill="x", pady=(0, 8), padx=4)
+            style = "strong" if review["kind"] == "programs" else "normal"
+            label = ttk.Label(frame, text=review["message"], wraplength=760)
+            label.pack(anchor="w")
+            var = tk.StringVar(dialog, value=review["default"])
+            choices.append(var)
+            confirm = tk.BooleanVar(dialog, value=False)
+            confirms.append(confirm)
+            if review["kind"] == "plugin":
+                ttk.Radiobutton(frame, text="Install without executables (recommended)",
+                                variable=var, value=CHOICE_INSTALL_WITHOUT).pack(anchor="w")
+                ttk.Radiobutton(frame, text="Approve all (quarantine the programs, install the plugin)",
+                                variable=var, value=CHOICE_APPROVE_ALL).pack(anchor="w")
+                ttk.Radiobutton(frame, text="Decline this archive",
+                                variable=var, value=CHOICE_DECLINE).pack(anchor="w")
+            else:
+                ttk.Radiobutton(frame, text="Decline this archive (recommended)",
+                                variable=var, value=CHOICE_DECLINE).pack(anchor="w")
+                ttk.Checkbutton(
+                    frame,
+                    text=("I trust this source and understand this archive has no Morrowind "
+                          "content for Data Files"),
+                    variable=confirm,
+                ).pack(anchor="w", pady=(4, 0))
+                ttk.Radiobutton(
+                    frame,
+                    text="Proceed anyway (quarantine only; nothing is installed above Data Files)",
+                    variable=var, value=CHOICE_APPROVE_ALL,
+                ).pack(anchor="w")
         chosen = []
 
-        def allow_ticked():
-            chosen.extend(item for item, var in zip(items, allow) if var.get())
+        def save_choices():
+            for item, review, var, confirm in zip(items, reviews, choices, confirms):
+                choice = var.get()
+                if review["kind"] == "programs":
+                    if choice != CHOICE_DECLINE and not confirm.get():
+                        choice = CHOICE_DECLINE
+                chosen.append((item, choice))
             dialog.destroy()
+
         buttons = ttk.Frame(dialog)
         buttons.pack(fill="x", padx=12, pady=12)
-        ttk.Button(buttons, text="Approve and quarantine ticked", command=allow_ticked).pack(side="right")
+        ttk.Button(buttons, text="Save choices", command=save_choices).pack(side="right")
         keep = ttk.Button(buttons, text="Keep all blocked", command=dialog.destroy)
         keep.pack(side="right", padx=(0, 6))
         dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
@@ -2892,6 +2928,7 @@ class ManagerGUI(tk.Tk):
         keep.focus_set()
         self.wait_window(dialog)
         return chosen
+
 
     def _show_report(self, title: str, path: Path) -> None:
         """Display a generated text report inside MWManager."""
@@ -2966,14 +3003,18 @@ class ManagerGUI(tk.Tk):
                     item["blocked"] = True
                     if note not in (item.get("problem") or ""):
                         item["problem"] = "; ".join(filter(None, (item.get("problem"), note)))
-            unsafe_items = [item for item in items if item.get("blocked_payloads")]
+            unsafe_items = [item for item in items
+                            if item.get("blocked_payloads") and not item.get("payload_choice")]
             if unsafe_items:
-                allowed = self._show_blocked_archive_warning(unsafe_items)
-                if allowed:
-                    from plugin_install import allow_payloads
-                    for item in allowed:
-                        allow_payloads(APP_DIR, item["archive"], item["blocked_payloads"])
-                    run_scan()                  # rescans only the allowed archives; the rest come from the cache
+                decisions = self._show_blocked_archive_warning(unsafe_items)
+                if decisions:
+                    from plugin_install import classify_payload_review, remember_payload_override
+                    for item, choice in decisions:
+                        review = classify_payload_review(item)
+                        remember_payload_override(
+                            APP_DIR, item["archive"], choice, review["payloads"],
+                            kind=review["kind"], injector=review["injector"])
+                    run_scan()
                     return
             if not items:
                 messagebox.showinfo("No plugin archives", "No supported archives were found.", parent=self)
@@ -3117,7 +3158,7 @@ class ManagerGUI(tk.Tk):
                                  enable_plugins=False):
         """enable_plugins: the mods 'Install mods your options need' installs (option-choice mods): their
         plugins go into the active load order as each batch deploys (option_plugins.py), before the checks."""
-        from plugin_install import (annotate_exclusive_conflicts, apply_plugin_compatibility,
+        from plugin_install import (annotate_exclusive_conflicts, annotate_lua_conflicts, apply_plugin_compatibility,
                                     blocked_deploy_notice, check_deploy_path_lengths, count_bsa_assets,
                                     deploy_package, extract_archive, deployment_label, has_altered_assets,
                                     altered_assets, settle_altered_assets,
@@ -3583,6 +3624,14 @@ class ManagerGUI(tk.Tk):
             self._update_action_buttons()
             self.status.set(f"Deployed {result['processed']} archive(s). Generate Patches reflects the updated plugin set.")
             messagebox.showinfo("Plugins deployed", f"Processed {result['processed']} archive(s) in batches of 15 mods.", parent=self)
+            lua_conflicts = annotate_lua_conflicts(APP_DIR, game_dir)
+            if lua_conflicts:
+                lines = [item["message"] for item in lua_conflicts if item.get("message")]
+                messagebox.showwarning(
+                    "Similar MWSE Lua mods",
+                    "\n".join(lines[:8]),
+                    parent=self,
+                )
             if then:                                   # e.g. put in the master options these plugins were for
                 self.after(100, then)
 
@@ -3592,6 +3641,7 @@ class ManagerGUI(tk.Tk):
             notice_title, body = blocked_deploy_notice(exclusive_blocked)
             messagebox.showerror(notice_title, body, parent=self)
             return
+        annotate_lua_conflicts(APP_DIR, game_dir)
 
         job_title = title or ("Accept staged files as ready" if accept_staged else "Deploy Plugins")
         self._run_progress_job(job_title, "Preparing staged plugin deployment…", worker, completed,

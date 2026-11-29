@@ -32,16 +32,24 @@ def _move_file(source: Path, destination: Path) -> None:
     from workflow_safety import move_file
     move_file(source, destination)
 
-from major_master_deploy import BSA_EXTENSIONS, BSA_FOLDERS
+from major_master_deploy import BSA_EXTENSIONS, BSA_FOLDERS, GAME_ROOT_FOLDERS
 WINDOWS_MAX_PATH = 260  # MAX_PATH includes the terminating NUL; paths must stay below this length.
 PLUGIN_RENAMES = {"anthologysolstheim.esp": "AnthologySolstheimPatched.esp"}
 MASTER_RENAMES = {"tr_data.esm": "Tamriel_Data.esm"}
-ARCHIVE_SCAN_CACHE_VERSION = 2
+ARCHIVE_SCAN_CACHE_VERSION = 4
 MAX_EXPANDED_ARCHIVE_BYTES = 8 * 1024 ** 3
 MAX_EXPANDED_MEMBER_BYTES = 2 * 1024 ** 3
 MAX_ARCHIVE_MEMBERS = 100_000
 COMPRESSION_RATIO_LIMIT = 100
 COMPRESSION_RATIO_SAMPLE_BYTES = 1024 ** 2
+# Flat or generated game assets often compress far better than 100:1.
+# Ratio alone must not block those unless the expanded size is also in zip-bomb range.
+COMPRESSION_RATIO_ASSET_MIN_BYTES = 8 * 1024 ** 2
+GAME_ASSET_COMPRESSION_SUFFIXES = frozenset({
+    ".dds", ".tga", ".bmp", ".dib", ".png", ".jpg", ".jpeg", ".gif",
+    ".nif", ".kf", ".kfm", ".wav", ".mp3", ".ogg", ".wma",
+    ".psd", ".tif", ".tiff", ".ktx",
+})
 BLOCKED_PAYLOAD_EXTENSIONS = {
     # Executables, native libraries, installers, and common script formats.
     ".exe", ".dll", ".com", ".scr", ".msi", ".msp", ".cpl", ".ocx", ".sys",
@@ -73,17 +81,148 @@ UTILITY_ARCHIVES = (
 )
 
 
+def _utility_title_candidates(text: str) -> list[str]:
+    """Archive stems may have an author or pack prefix before the utility name."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    candidates = [text]
+    seen = {text.casefold()}
+    for match in re.finditer(r"[ _\-'`]+", text):
+        rest = text[match.end():].strip()
+        key = rest.casefold()
+        if rest and key not in seen:
+            seen.add(key)
+            candidates.append(rest)
+    return candidates
+
+
 def _utility_archive_route(archive: Path, metadata: dict) -> tuple[str, str] | None:
     """Return a managed utility route based on the archive/metadata title."""
-    candidates = [archive.stem]
-    for key in ("name", "modname", "mod_name", "title"):
-        value = _metadata_value(metadata, {key})
-        if isinstance(value, str) and value.strip():
-            candidates.append(value.strip())
+    candidates = []
+    for value in (archive.stem, *(
+        _metadata_value(metadata, {key})
+        for key in ("name", "modname", "mod_name", "title")
+    )):
+        if isinstance(value, str):
+            candidates.extend(_utility_title_candidates(value))
     for _key, route, pattern, reason in UTILITY_ARCHIVES:
-        if any(pattern.fullmatch(candidate.strip()) for candidate in candidates):
+        if any(pattern.fullmatch(candidate) for candidate in candidates):
             return route, reason
     return None
+
+
+def _compression_ratio_is_anomaly(path: str, expanded: int, packed: int) -> bool:
+    """True when a member looks like a zip bomb, not a highly compressible game asset."""
+    if expanded < COMPRESSION_RATIO_SAMPLE_BYTES or packed <= 0:
+        return False
+    if expanded / packed < COMPRESSION_RATIO_LIMIT:
+        return False
+    suffix = Path(str(path).replace("\\", "/")).suffix.casefold()
+    if suffix in GAME_ASSET_COMPRESSION_SUFFIXES:
+        return expanded >= COMPRESSION_RATIO_ASSET_MIN_BYTES
+    return True
+
+
+def _scan_problem_text(risk: dict, utility_reason: str | None = None) -> str:
+    """User-facing scan problem: prefer a utility route, and never dump a payload wall."""
+    high = [finding for finding in (risk.get("findings") or [])
+            if finding.get("severity") == "high"]
+    if utility_reason:
+        return utility_reason
+    payloads = [finding for finding in high if finding.get("code") == "suspicious_payload"]
+    others = [finding for finding in high if finding.get("code") != "suspicious_payload"]
+    parts = [finding["message"] for finding in others]
+    if len(payloads) > 5:
+        example = payloads[0].get("path") or ""
+        parts.append(
+            f"Archive contains {len(payloads)} executable, library, or script files"
+            + (f" (for example {example})" if example else "")
+            + ". This is not deployed as a plugin and needs review or a utility installer."
+        )
+    else:
+        parts.extend(finding["message"] for finding in payloads)
+    return "; ".join(parts)
+
+
+_ADDON_PACKAGE_RE = re.compile(
+    r"(?i)(?:^|[^A-Za-z0-9])(?:missing\s+files(?:\s+plus\s+extras)?|plus\s+extras|"
+    r"optional\s+files|hotfix(?:es)?|add[- ]?ons?|extras?)(?:$|[^A-Za-z0-9])"
+)
+_TITLE_NOISE_RE = re.compile(
+    r"(?i)(?:\d{10,}|\d{4}-\d{2}-\d{2}t\d{2}-\d{2}z|"
+    r"missing\s+files(?:\s+plus\s+extras)?|plus\s+extras|optional\s+files|"
+    r"hotfix(?:es)?|add[- ]?ons?|extras?)"
+)
+
+
+def _package_role(item: dict) -> str:
+    name = Path(item.get("archive") or "").name
+    return "addon" if _ADDON_PACKAGE_RE.search(Path(name).stem) else "main"
+
+
+def _plugin_name_set(item: dict) -> set[str]:
+    return {name.casefold() for name in item.get("plugins") or []}
+
+
+def _package_title_key(item: dict) -> str:
+    stem = Path(item.get("archive") or "").stem
+    stem = _TITLE_NOISE_RE.sub(" ", stem)
+    words = [word for word in re.split(r"[^A-Za-z0-9]+", stem.casefold())
+             if word and not word.isdigit()]
+    return " ".join(words)
+
+
+def _similar_package_title(left: dict, right: dict) -> bool:
+    a, b = _package_title_key(left), _package_title_key(right)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return a.startswith(b + " ") or b.startswith(a + " ")
+
+
+def _same_package_line(kept: dict, other: dict) -> bool:
+    """True when the two archives look like versions of the same package, not complements or variants."""
+    kept_plugins, other_plugins = _plugin_name_set(kept), _plugin_name_set(other)
+    if kept_plugins and other_plugins:
+        return bool(kept_plugins == other_plugins
+                    or kept_plugins <= other_plugins
+                    or other_plugins <= kept_plugins)
+    if kept_plugins or other_plugins:
+        # A plugin-bearing main and a pluginless extras pack complement each other.
+        return False
+    return _similar_package_title(kept, other)
+
+
+def _archive_supersedes(kept: dict, other: dict) -> bool:
+    """Whether a higher-ranked `kept` archive should drop `other` for the same Nexus id."""
+    if _package_role(kept) != _package_role(other):
+        return False
+    return _same_package_line(kept, other)
+
+
+def _preferred_nexus_archives(items: list[dict]) -> list[dict]:
+    """Keep the newest file of the same package role; do not drop a main for an add-on or a variant."""
+    groups = {}
+    anonymous = []
+    for item in items:
+        mod_id = str(item.get("nexus_mod_id") or "").strip()
+        if not mod_id:
+            anonymous.append(item)
+            continue
+        groups.setdefault(mod_id, []).append(item)
+    kept = list(anonymous)
+    for group in groups.values():
+        ranked = sorted(group, key=lambda item: _archive_rank(Path(item["archive"])), reverse=True)
+        chosen = []
+        for item in ranked:
+            if any(_archive_supersedes(existing, item) for existing in chosen):
+                continue
+            chosen.append(item)
+        kept.extend(chosen)
+    order = {id(item): index for index, item in enumerate(items)}
+    return sorted(kept, key=lambda item: order[id(item)])
 
 
 HELPER_SCRIPT_EXTENSIONS = {".bat", ".cmd", ".ps1"}
@@ -136,8 +275,7 @@ def _blocked_archive_payloads(names: list[str]) -> list[str]:
          if Path(name).suffix.casefold() in BLOCKED_PAYLOAD_EXTENSIONS
          and not any(part.casefold() == "docs" for part in Path(name).parts)
          and not any("openmw" in part.casefold() for part in Path(name).parts[:-1])
-         and not _allowed_script_payload(name)
-         and not _helper_script_payload(name)},
+         and not _allowed_script_payload(name)},
         key=str.casefold,
     )
 
@@ -161,6 +299,287 @@ def allow_payloads(manager: Path, archive: str | Path, payloads: list[str]) -> N
     data[Path(archive).name.casefold()] = sorted(set(data.get(Path(archive).name.casefold(), [])) | set(payloads),
                                                   key=str.casefold)
     (Path(manager) / ALLOWED_PAYLOADS_FILE).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+
+PAYLOAD_OVERRIDE_FILE = "mwmanager_payload_overrides.json"
+CHOICE_APPROVE_ALL = "approve_all"
+CHOICE_DECLINE = "decline"
+CHOICE_INSTALL_WITHOUT = "install_without_executables"
+
+LEGITIMATE_PLUGIN_SUFFIXES = {".esp", ".esm", ".omwaddon", ".omwscripts", ".bsa"}
+LEGITIMATE_ASSET_DIRS = {"meshes", "textures", "sound", "sounds", "music"}
+INJECTOR_DLL_NAMES = frozenset({"d3d8.dll", "d3d9.dll", "dxgi.dll", "dinput8.dll"})
+RESHADE_NAMES = frozenset({"reshade.ini", "reshade32.dll", "reshade64.dll", "reshade.dll"})
+ENB_NAMES = frozenset({"enbseries.ini", "enblocal.ini", "enbseries.dll", "enbinjector.exe"})
+
+
+def _posix_member(name: str) -> str:
+    return str(name or "").replace("\\", "/").lstrip("/")
+
+
+def _member_parts(name: str) -> list[str]:
+    path = Path(_posix_member(name))
+    return [part.casefold() for part in path.parts]
+
+
+def _is_game_root_support_member(name: str) -> bool:
+    parts = _member_parts(name)
+    return bool(parts) and parts[0] in {folder.casefold() for folder in GAME_ROOT_FOLDERS}
+
+
+def _is_injector_or_reshade_member(name: str) -> bool:
+    """True for engine injectors and ReShade/ENB files that would install above Data Files.
+
+    Files under an allowed game-root support folder such as mge3/ are not injectors.
+    """
+    if _is_game_root_support_member(name):
+        return False
+    path = Path(_posix_member(name))
+    base = path.name.casefold()
+    stem = path.stem.casefold()
+    parts = _member_parts(name)
+    if base in INJECTOR_DLL_NAMES or base in RESHADE_NAMES or base in ENB_NAMES:
+        return True
+    if base.startswith("reshade") and path.suffix.casefold() in {".dll", ".exe", ".ini", ".fx", ".fxh"}:
+        return True
+    if "reshade" in parts or "enbseries" in parts:
+        return True
+    if stem.startswith("enb") and path.suffix.casefold() in {".dll", ".exe", ".ini", ".fx", ".fxh"}:
+        return True
+    return False
+
+
+def is_injector_or_reshade_archive(names: list[str]) -> bool:
+    return any(_is_injector_or_reshade_member(name) for name in names)
+
+
+def has_legitimate_game_payload(names: list[str]) -> bool:
+    """True when the archive has plugin, MWSE Lua, BSA, mesh/texture/sound, or MGE support content."""
+    for name in names:
+        path = Path(_posix_member(name))
+        if not path.name or path.name.endswith("/"):
+            continue
+        suffix = path.suffix.casefold()
+        parts = _member_parts(name)
+        if _is_game_root_support_member(name):
+            return True
+        if suffix in LEGITIMATE_PLUGIN_SUFFIXES:
+            return True
+        if suffix == ".lua" and "mwse" in parts:
+            return True
+        if any(part in LEGITIMATE_ASSET_DIRS for part in parts[:-1]):
+            if suffix not in BLOCKED_PAYLOAD_EXTENSIONS:
+                return True
+    return False
+
+
+def payload_prompt_kind(names: list[str]) -> str:
+    """'plugin' for the three-choice prompt; 'programs' for the extra-strong warning."""
+    if is_injector_or_reshade_archive(names):
+        return "programs"
+    if has_legitimate_game_payload(names):
+        return "plugin"
+    return "programs"
+
+
+def _named_payload_list(payloads: list[str], limit: int = 6) -> str:
+    names = [_posix_member(name) for name in payloads if name]
+    if not names:
+        return "listed files"
+    if len(names) <= limit:
+        return ", ".join(names)
+    shown = ", ".join(names[:limit])
+    return f"{shown}, and {len(names) - limit} more"
+
+
+def payload_user_message(archive_name: str, payloads: list[str], kind: str, *,
+                         choice: str | None = None, injector: bool = False) -> str:
+    """One plain user-facing line for a payload review or a remembered choice."""
+    archive_name = Path(archive_name).name
+    listed = _named_payload_list(payloads)
+    if kind == "programs":
+        if choice == CHOICE_DECLINE:
+            return (f"Declined {archive_name} because it contains no Morrowind content for Data Files, "
+                    f"only programs or scripts: {listed}.")
+        if choice == CHOICE_APPROVE_ALL:
+            return (f"Approved programs or scripts in {archive_name} for quarantine only: {listed}. "
+                    "Nothing is installed above Data Files.")
+        if choice == CHOICE_INSTALL_WITHOUT:
+            return (f"Will not install {archive_name}: it contains no Morrowind plugin content for Data Files, "
+                    f"only programs or scripts: {listed}.")
+        if injector:
+            return (f"{archive_name} contains no Morrowind plugin content for Data Files — only programs "
+                    f"or injector, ReShade, or ENB files ({listed}). These would install above Data Files, "
+                    "which MWManager does not do. Do not install this archive unless you trust the source.")
+        return (f"{archive_name} contains no Morrowind plugin, MWSE Lua, BSA, or mesh, texture, or sound "
+                f"content for Data Files — only programs or scripts ({listed}). Do not install it unless "
+                "you trust the source.")
+    if choice == CHOICE_INSTALL_WITHOUT:
+        return (f"Installing {archive_name} without executable, library, or script files: {listed}.")
+    if choice == CHOICE_APPROVE_ALL:
+        return (f"Approved executable, library, or script files in {archive_name} for quarantine: {listed}.")
+    if choice == CHOICE_DECLINE:
+        return (f"Declined {archive_name} because it contains executable, library, or script files: {listed}.")
+    return (f"{archive_name} contains a Morrowind plugin or game assets plus executable, library, or script "
+            f"files: {listed}. You can approve all of it, decline the archive, or install without those files.")
+
+
+def payload_overrides(manager: Path) -> dict:
+    try:
+        data = json.loads((Path(manager) / PAYLOAD_OVERRIDE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def payload_override_for(manager: Path, archive: str | Path) -> dict | None:
+    key = Path(archive).name.casefold()
+    data = payload_overrides(manager)
+    entry = data.get(key)
+    if isinstance(entry, dict) and entry.get("choice"):
+        return entry
+    allowed = allowed_payloads(manager).get(key)
+    if allowed:
+        return {"choice": CHOICE_APPROVE_ALL, "payloads": list(allowed)}
+    return None
+
+
+def remember_payload_override(manager: Path, archive: str | Path, choice: str,
+                              payloads: list[str], *, kind: str = "plugin",
+                              injector: bool = False) -> str:
+    """Remember a per-archive payload choice, log it, and return the user-facing line."""
+    if choice not in {CHOICE_APPROVE_ALL, CHOICE_DECLINE, CHOICE_INSTALL_WITHOUT}:
+        raise ValueError(f"Unknown payload choice: {choice}")
+    manager = Path(manager)
+    manager.mkdir(parents=True, exist_ok=True)
+    key = Path(archive).name.casefold()
+    data = payload_overrides(manager)
+    data[key] = {
+        "choice": choice,
+        "payloads": [_posix_member(name) for name in payloads],
+        "kind": kind,
+    }
+    (manager / PAYLOAD_OVERRIDE_FILE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    if choice == CHOICE_APPROVE_ALL:
+        allow_payloads(manager, archive, payloads)
+    else:
+        allowed = allowed_payloads(manager)
+        if key in allowed:
+            del allowed[key]
+            (manager / ALLOWED_PAYLOADS_FILE).write_text(json.dumps(allowed, indent=2) + "\n", encoding="utf-8")
+    message = payload_user_message(archive, payloads, kind, choice=choice, injector=injector)
+    print(message, flush=True)
+    print("MWMANAGER-DETAIL: remembered payload choice " + choice + " for " + Path(archive).name, flush=True)
+    return message
+
+
+def classify_payload_review(item: dict) -> dict:
+    """Kind, default choice, and user-facing text for the payload review dialog."""
+    names = list((item.get("archive_risk") or {}).get("member_names") or [])
+    payloads = list(item.get("payload_candidates") or item.get("blocked_payloads") or [])
+    kind = item.get("payload_kind") or payload_prompt_kind(names)
+    injector = is_injector_or_reshade_archive(names)
+    default = CHOICE_INSTALL_WITHOUT if kind == "plugin" else CHOICE_DECLINE
+    return {
+        "kind": kind,
+        "injector": injector,
+        "payloads": payloads,
+        "default": default,
+        "requires_confirm": kind == "programs",
+        "message": payload_user_message(item.get("archive") or "archive", payloads, kind, injector=injector),
+    }
+
+
+def _deployment_target(data_dir: Path, rel: Path, *, root_kind: str | None = None,
+                       label: str = "Deployment target") -> Path:
+    """Resolve a staged relative path: mge3/ goes beside Morrowind.exe; everything else under Data Files."""
+    rel = Path(rel)
+    if root_kind is None:
+        root_kind = "game" if (rel.parts and rel.parts[0].casefold() in GAME_ROOT_FOLDERS) else "data_files"
+    if root_kind == "game":
+        if not rel.parts or rel.parts[0].casefold() not in {folder.casefold() for folder in GAME_ROOT_FOLDERS}:
+            raise ValueError(f"{label} is not an allowed game-root support folder: {rel}")
+        return _safe_child(Path(data_dir).resolve().parent, rel, label=label)
+    return _safe_child(data_dir, rel, label=label)
+
+
+def _operation_root_kind(rel: Path, *, root_kind: str | None = None) -> str:
+    if root_kind:
+        return root_kind
+    return "game" if (rel.parts and rel.parts[0].casefold() in GAME_ROOT_FOLDERS) else "data_files"
+
+def apply_payload_override_to_item(item: dict, manager: Path | None = None) -> dict:
+    """Apply a remembered payload choice, or keep the archive blocked pending a review."""
+    names = list((item.get("archive_risk") or {}).get("member_names") or [])
+    candidates = list(item.get("payload_candidates") or item.get("blocked_payloads") or [])
+    if not item.get("payload_candidates"):
+        item["payload_candidates"] = list(candidates)
+    kind = payload_prompt_kind(names) if names else (item.get("payload_kind") or "plugin")
+    item["payload_kind"] = kind
+    injector = is_injector_or_reshade_archive(names)
+    item["injector_archive"] = injector
+    override = payload_override_for(manager, item.get("archive") or "") if manager else None
+    choice = (override or {}).get("choice")
+    if not candidates:
+        item.setdefault("dropped_payloads", [])
+        item.setdefault("dropped_helpers", [])
+        return item
+    if choice == CHOICE_APPROVE_ALL:
+        item["allowed_payloads"] = list(candidates)
+        item["blocked_payloads"] = []
+        item["dropped_payloads"] = []
+        item["dropped_helpers"] = []
+        item["payload_choice"] = choice
+    elif choice == CHOICE_INSTALL_WITHOUT:
+        item["allowed_payloads"] = []
+        item["blocked_payloads"] = []
+        item["dropped_payloads"] = list(candidates)
+        item["dropped_helpers"] = list(candidates)
+        item["payload_choice"] = choice
+    elif choice == CHOICE_DECLINE:
+        item["allowed_payloads"] = []
+        item["blocked_payloads"] = list(candidates)
+        item["dropped_payloads"] = []
+        item["dropped_helpers"] = []
+        item["payload_choice"] = choice
+        item["blocked"] = True
+    else:
+        item["blocked_payloads"] = list(candidates)
+        item["dropped_payloads"] = []
+        item["dropped_helpers"] = []
+        item["payload_choice"] = None
+        item["blocked"] = True
+    risk = item.get("archive_risk") or {}
+    skipped = {name.casefold() for name in (item.get("allowed_payloads") or []) + (item.get("dropped_payloads") or [])}
+    leftover_high = []
+    for finding in risk.get("findings") or []:
+        if finding.get("severity") != "high":
+            continue
+        if finding.get("code") == "suspicious_payload" and str(finding.get("path") or "").casefold() in skipped:
+            continue
+        leftover_high.append(finding)
+    payload_line = payload_user_message(
+        item.get("archive") or "archive",
+        item.get("blocked_payloads") or item.get("dropped_payloads") or item.get("allowed_payloads") or candidates,
+        kind, choice=choice, injector=injector,
+    )
+    other = [finding["message"] for finding in leftover_high if finding.get("code") != "suspicious_payload"]
+    if item.get("utility_route"):
+        item["blocked"] = True
+        if not (item.get("problem") and (
+                "not deployed as a plugin" in item["problem"]
+                or "root utility deployment is not available" in item["problem"])):
+            item["problem"] = _scan_problem_text(risk, None) or item.get("problem") or payload_line
+        return item
+    still_high = bool(other)
+    if choice in {CHOICE_APPROVE_ALL, CHOICE_INSTALL_WITHOUT} and not still_high:
+        item["blocked"] = False
+        item["problem"] = payload_line if choice == CHOICE_INSTALL_WITHOUT else (payload_line or "")
+    elif item.get("blocked_payloads") or still_high or choice == CHOICE_DECLINE:
+        item["blocked"] = True
+        item["problem"] = "; ".join(p for p in (other + [payload_line] if item.get("blocked_payloads") or choice == CHOICE_DECLINE else other) if p)
+    return item
 
 
 def _risk_finding(severity: str, code: str, message: str, **details) -> dict:
@@ -219,16 +638,18 @@ def analyze_archive(item: dict, manager: Path) -> dict:
 
     if not item.get("trusted_prerequisite"):
         allowed = {name.casefold() for name in item.get("allowed_payloads") or ()}
-        for payload in (p for p in _blocked_archive_payloads(names) if p.casefold() not in allowed):
+        omitted = {name.casefold() for name in (item.get("dropped_payloads") or item.get("dropped_helpers") or ())}
+        for payload in (p for p in _blocked_archive_payloads(names)
+                        if p.casefold() not in allowed and p.casefold() not in omitted):
             findings.append(_risk_finding(
                 "high", "suspicious_payload",
                 f"Archive contains executable, library, or script payload: {payload}",
                 path=payload,
             ))
-        for payload in _dropped_helper_scripts(names):
+        for payload in (item.get("dropped_payloads") or item.get("dropped_helpers") or []):
             findings.append(_risk_finding(
-                "info", "dropped_helper_script",
-                f"Dropping non-game helper script (not deployed): {payload}",
+                "info", "dropped_payload",
+                f"Installing without executable, library, or script file (not deployed): {payload}",
                 path=payload,
             ))
 
@@ -252,8 +673,8 @@ def analyze_archive(item: dict, manager: Path) -> dict:
                     if info.flag_bits & 0x1:
                         encrypted_paths.add(info.filename)
                     ratio = info.file_size / max(1, info.compress_size)
-                    if (not info.is_dir() and info.file_size >= COMPRESSION_RATIO_SAMPLE_BYTES
-                            and ratio >= COMPRESSION_RATIO_LIMIT):
+                    if (not info.is_dir() and _compression_ratio_is_anomaly(
+                            info.filename, info.file_size, info.compress_size)):
                         findings.append(_risk_finding(
                             "high", "compression_ratio_anomaly",
                             f"Member has an unusually high compression ratio ({ratio:.1f}:1): "
@@ -298,8 +719,7 @@ def analyze_archive(item: dict, manager: Path) -> dict:
                 elif _seven_zip_member_is_link(record):
                     link_paths.add(path)
                 if (record.get("packed size") is not None and packed
-                        and size >= COMPRESSION_RATIO_SAMPLE_BYTES
-                        and size / packed >= COMPRESSION_RATIO_LIMIT):
+                        and _compression_ratio_is_anomaly(path, size, packed)):
                     ratio = size / max(1, packed)
                     findings.append(_risk_finding(
                         "high", "compression_ratio_anomaly",
@@ -641,6 +1061,7 @@ def scan_archives(downloads: Path, manager: Path, progress=None,
                 progress(f"Using cached scan {index} of {len(archives)}: {archive.name}")
             item = cached["item"]
             _apply_nexus_id_fallback(item, archive, manager, search=nexus_search, cache=id_cache)
+            apply_payload_override_to_item(item, manager)
             found.append(item)
             new_cache[cache_key] = cached
             continue
@@ -651,7 +1072,8 @@ def scan_archives(downloads: Path, manager: Path, progress=None,
         error = "; ".join(finding["message"] for finding in risk["findings"]
                           if finding["code"] == "archive_inspection_error") or None
         normalized = [name.replace("\\", "/").lstrip("/") for name in names]
-        blocked_payloads = [p for p in _blocked_archive_payloads(names)
+        payload_candidates = _blocked_archive_payloads(names)
+        blocked_payloads = [p for p in payload_candidates
                             if p.casefold() not in {a.casefold() for a in allowed}]
         archive_plugins = sorted({Path(name).name for name in normalized
                                   if Path(name).suffix.casefold() in {".esp", ".esm"}}, key=str.casefold)
@@ -693,17 +1115,17 @@ def scan_archives(downloads: Path, manager: Path, progress=None,
                 "has_fomod": has_fomod, "has_bain": bool(bain_dirs), "replacer": replacer,
                 "utility_route": utility[0] if utility else None,
                 "blocked_payloads": blocked_payloads, "allowed_payloads": allowed,
-                "dropped_helpers": _dropped_helper_scripts(names),
+                "payload_candidates": payload_candidates,
+                "payload_kind": payload_prompt_kind(names),
+                "dropped_helpers": [],
+                "dropped_payloads": [],
                 "archive_risk": risk,
                 "blocked": bool(risk["blocked"] or utility),
-                "problem": "; ".join(filter(None, [
-                    "; ".join(finding["message"] for finding in risk["findings"]
-                              if finding["severity"] == "high"),
-                    utility[1] if utility else None,
-                ])),
+                "problem": _scan_problem_text(risk, utility[1] if utility else None),
                 "vortex_metadata": metadata}
         item["download_time"] = _download_timestamp(metadata, mtime)
         _apply_nexus_id_fallback(item, archive, manager, search=nexus_search, cache=id_cache)
+        apply_payload_override_to_item(item, manager)
         found.append(item)
         new_cache[cache_key] = {"fingerprint": fingerprint, "item": item}
     _write_archive_scan_cache(manager, new_cache)
@@ -735,18 +1157,7 @@ def deduplicate_and_order(items: list[dict], installed_plugins: set[str], manage
             previous = deployed_ranks.get(plugin.casefold())
             if not previous or rank > previous:
                 deployed_ranks[plugin.casefold()] = rank
-    winners_by_mod = {}
-    for item in items:
-        mod_id = str(item.get("nexus_mod_id") or "").strip()
-        if not mod_id:
-            continue
-        current = winners_by_mod.get(mod_id)
-        if current is None or _archive_rank(Path(item["archive"])) > _archive_rank(Path(current["archive"])):
-            winners_by_mod[mod_id] = item
-    mod_winners = {str(item["archive"]).casefold() for item in winners_by_mod.values()}
-    without_old_mods = [item for item in items
-                        if not item.get("nexus_mod_id")
-                        or str(item["archive"]).casefold() in mod_winners]
+    without_old_mods = _preferred_nexus_archives(items)
 
     latest_plugin_archive = {}
     for item in without_old_mods:
@@ -1002,6 +1413,17 @@ def blocked_deploy_notice(blocked: list[dict]) -> tuple[str, str]:
         parts = [p.strip() for p in problem.split(";") if p.strip()]
         if item.get("exclusive_conflict") or any("enable only one" in p for p in parts):
             kinds.append("exclusive")
+        elif item.get("utility_route") or any(
+                "not deployed as a plugin" in p.casefold()
+                or "root utility deployment is not available" in p.casefold()
+                for p in parts):
+            kinds.append("utility")
+        elif item.get("blocked_payloads") or item.get("payload_kind") == "programs" or any(
+                "only programs or scripts" in p.casefold()
+                or "executable, library, or script" in p.casefold()
+                or "do not install" in p.casefold()
+                for p in parts):
+            kinds.append("payload")
         elif parts and all(p.startswith("Missing required master(s):") for p in parts):
             kinds.append("masters")
         else:
@@ -1015,6 +1437,13 @@ def blocked_deploy_notice(blocked: list[dict]) -> tuple[str, str]:
                 messages.append(problem)
         return ("Incompatible mods",
                 "\n".join(messages) or listing)
+    if kinds and all(kind == "utility" for kind in kinds):
+        return ("Standalone utility",
+                "These archives are standalone utilities and are not deployed as plugins:\n\n" + listing)
+    if kinds and all(kind == "payload" for kind in kinds):
+        return ("Archive contains programs or scripts",
+                "These archives cannot be deployed until you approve them, decline them, "
+                "or install without the executable files:\n\n" + listing)
     if kinds and all(kind == "masters" for kind in kinds):
         return ("Missing required masters",
                 "These archives cannot be deployed until their required masters are installed:\n\n" + listing)
@@ -1025,14 +1454,25 @@ def blocked_deploy_notice(blocked: list[dict]) -> tuple[str, str]:
             "These archives cannot be deployed yet:\n\n" + listing)
 
 
+def annotate_lua_conflicts(manager: Path, game_dir: Path | None = None) -> list[dict]:
+    """Fingerprint staged and deployed MWSE Lua and emit user-actionable overlap lines."""
+    try:
+        import lua_fingerprint
+    except ImportError:
+        return []
+    result = lua_fingerprint.check_lua_overlaps(manager, game_dir)
+    return list(result.get("conflicts") or [])
+
+
 def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
     archive = Path(item["archive"])
     approved = set(item.get("allowed_payloads") or ())
     approved.update(allowed_payloads(Path(manager)).get(archive.name.casefold(), []))
     item = {**item, "allowed_payloads": sorted(approved, key=str.casefold)}
     risk = analyze_archive(item, manager)
-    if risk["blocked"] or item.get("blocked"):
-        reasons = "; ".join(finding["message"] for finding in risk["high_severity_findings"])
+    if risk["blocked"] or item.get("blocked") or item.get("utility_route"):
+        utility = _utility_archive_route(archive, item.get("vortex_metadata") or {})
+        reasons = _scan_problem_text(risk, utility[1] if utility else None)
         raise ValueError(
             f"Archive needs review: {archive.name}: "
             f"{reasons or item.get('problem') or 'unsafe archive'}"
@@ -1172,9 +1612,11 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                 raise ValueError(f"Staged package file escapes its package: {rel}") from exc
             if not rel.parts or name.startswith("."):
                 continue
-            if source.suffix.casefold() in {".esp", ".esm", ".bsa"}:
+            if source.suffix.casefold() in {".esp", ".esm", ".bsa"} and not (
+                    rel.parts and rel.parts[0].casefold() in GAME_ROOT_FOLDERS):
                 rel = Path(name)
-            target = _safe_child(data_dir, rel, label="Deployment target")
+            root_kind = _operation_root_kind(rel)
+            target = _deployment_target(data_dir, rel, root_kind=root_kind)
             target.parent.mkdir(parents=True, exist_ok=True)
             target = _on_disk_name(target)
             rel_key = str(rel).replace("\\", "/").casefold()
@@ -1222,10 +1664,12 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                     copied = True
             linked += 1
             deployed = target.stat()        # as deployed: a later change shows as another size or time
+            target_root = data_dir.parent.resolve() if root_kind == "game" else data_dir.resolve()
             operations.append({"source": str(source.resolve()), "target": str(target.resolve()),
                                "backup": str(backup.resolve()) if backup is not None else None,
                                "source_relative": str(source.resolve().relative_to(package.resolve())),
-                               "target_relative": str(target.resolve().relative_to(data_dir.resolve())),
+                               "target_relative": str(target.resolve().relative_to(target_root)),
+                               "target_root": root_kind,
                                "backup_relative": (str(backup.resolve().relative_to(package.resolve()))
                                                    if backup is not None else None),
                                "size": deployed.st_size, "mtime_ns": deployed.st_mtime_ns, "sha256": None})
@@ -1270,9 +1714,10 @@ def check_deploy_path_lengths(package: Path, data_dir: Path, plugin_label: str) 
             rel = source.relative_to(package)
             if any(part.casefold() in SKIP_DIRS for part in rel.parts) or name.startswith("."):
                 continue
-            if source.suffix.casefold() in {".esp", ".esm", ".bsa"}:
+            if source.suffix.casefold() in {".esp", ".esm", ".bsa"} and not (
+                    rel.parts and rel.parts[0].casefold() in GAME_ROOT_FOLDERS):
                 rel = Path(name)
-            target = data_dir / rel
+            target = _deployment_target(data_dir, rel)
             check(target)
             if target.exists() and source.suffix.casefold() != ".lua":
                 check(stamped_backup_path(off_root / rel))         # the name deploy_package will use
@@ -1598,9 +2043,13 @@ def remove_deployments(manager: Path, data_dir: Path, deployment_ids: set[str]) 
                 if operation.get("target_relative") is not None:
                     target_rel = Path(operation["target_relative"])
                 else:
+                    root_kind_guess = operation.get("target_root")
+                    root = data_dir.parent if root_kind_guess == "game" else data_dir
                     target_rel = _relative_to_root_identity(
-                        target_raw, data_dir, label="Deployment removal target")
-                target = _safe_child(data_dir, target_rel, label="Deployment removal target")
+                        target_raw, root, label="Deployment removal target")
+                target = _deployment_target(
+                    data_dir, target_rel, root_kind=operation.get("target_root"),
+                    label="Deployment removal target")
                 if operation.get("source_relative") is not None:
                     source_rel = Path(operation["source_relative"])
                 else:

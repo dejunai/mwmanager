@@ -46,5 +46,27 @@ class BlockedDeployNotice(unittest.TestCase):
         self.assertNotIn("paths are reviewed", body)
 
 
+    def test_utility_archives_are_not_a_path_review(self):
+        title, body = blocked_deploy_notice([
+            {"archive": "Vurt Breezify V1.0.zip",
+             "problem": "Breezify belongs in the Morrowind root; root utility deployment is not available yet.",
+             "utility_route": "root"},
+        ])
+        self.assertEqual(title, "Standalone utility")
+        self.assertIn("standalone utilities", body)
+        self.assertNotIn("paths are reviewed", body)
+
+    def test_payload_archives_are_not_a_path_review(self):
+        title, body = blocked_deploy_notice([
+            {"archive": "Helper.zip",
+             "problem": "Helper.zip contains a Morrowind plugin or game assets plus executable, library, or script files: uninstall.bat. You can approve all of it, decline the archive, or install without those files.",
+             "blocked_payloads": ["uninstall.bat"],
+             "payload_kind": "plugin"},
+        ])
+        self.assertEqual(title, "Archive contains programs or scripts")
+        self.assertIn("install without the executable files", body)
+        self.assertNotIn("paths are reviewed", body)
+
+
 if __name__ == "__main__":
     unittest.main()
