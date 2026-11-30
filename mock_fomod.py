@@ -425,6 +425,94 @@ def parse_fomod_config(config: Path):
     return ET.fromstring(data)
 
 
+
+def _condition_flags_from_plugin(plugin: ET.Element) -> dict[str, str]:
+    """Flags a FOMOD option sets when it is chosen, used by conditionalFileInstalls."""
+    flags: dict[str, str] = {}
+    for node in plugin.iter():
+        if node.tag.rsplit("}", 1)[-1].casefold() != "conditionflags":
+            continue
+        for flag in node:
+            if flag.tag.rsplit("}", 1)[-1].casefold() != "flag":
+                continue
+            name = flag.attrib.get("name") or ""
+            if name:
+                flags[name] = (flag.text or "").strip() or "Active"
+    return flags
+
+
+def _flags_from_chosen(records: list[dict], chosen: set[str]) -> dict[str, str]:
+    flags: dict[str, str] = {}
+    for item in records:
+        if item["key"] in chosen:
+            flags.update(item.get("condition_flags") or {})
+    return flags
+
+
+def _fomod_dependencies_match(node: ET.Element | None, flags: dict[str, str]) -> bool:
+    """True when a pattern's <dependencies> are satisfied by the flags chosen options set."""
+    if node is None:
+        return True
+    operator = (node.attrib.get("operator") or "And").casefold()
+    results: list[bool] = []
+    children = list(node)
+    if not children and node.tag.rsplit("}", 1)[-1].casefold() == "flagdependency":
+        return flags.get(node.attrib.get("flag") or "") == (node.attrib.get("value") or "Active")
+    for child in children:
+        tag = child.tag.rsplit("}", 1)[-1].casefold()
+        if tag == "flagdependency":
+            results.append(flags.get(child.attrib.get("flag") or "") == (child.attrib.get("value") or "Active"))
+        elif tag == "dependencies":
+            results.append(_fomod_dependencies_match(child, flags))
+        else:
+            results.append(False)
+    if not results:
+        return True
+    return all(results) if operator != "or" else any(results)
+
+
+def _fomod_source_root(mod_dir: Path, config: Path) -> Path:
+    shipped = config.parent == SHIPPED_FOMODS
+    if shipped:
+        try:
+            root = parse_fomod_config(config)
+        except (OSError, ET.ParseError):
+            return mod_dir
+        return _shipped_source_root(mod_dir, root)
+    return config.parent.parent if config.parent.name.casefold() == "fomod" else config.parent
+
+
+def _conditional_install_payloads(mod_dir: Path, records: list[dict], chosen: set[str]) -> dict[str, Path]:
+    """Files a FOMOD installs only when chosen options have set the matching flags."""
+    config = _fomod_config(mod_dir) or _shipped_fomod(mod_dir)
+    if not config:
+        return {}
+    flags = _flags_from_chosen(records, chosen)
+    if not flags:
+        return {}
+    try:
+        root = parse_fomod_config(config)
+    except (OSError, ET.ParseError):
+        return {}
+    source_root = _fomod_source_root(mod_dir, config)
+    payload: dict[str, Path] = {}
+    for block in root.iter():
+        if block.tag.rsplit("}", 1)[-1].casefold() != "conditionalfileinstalls":
+            continue
+        for pattern in block.iter():
+            if pattern.tag.rsplit("}", 1)[-1].casefold() != "pattern":
+                continue
+            dependencies = next((child for child in pattern
+                                 if child.tag.rsplit("}", 1)[-1].casefold() == "dependencies"), None)
+            if not _fomod_dependencies_match(dependencies, flags):
+                continue
+            files = next((child for child in pattern
+                          if child.tag.rsplit("}", 1)[-1].casefold() == "files"), None)
+            if files is not None:
+                payload.update(_fomod_payload(mod_dir, files, source_root))
+    return payload
+
+
 def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
     """Translate a FOMOD ModuleConfig into the same choice records used by the mock installer UI."""
     config = _fomod_config(mod_dir) or _shipped_fomod(mod_dir)
@@ -550,6 +638,7 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
                                                   else {rel: src for rel, src in payload.items()
                                                         if src.suffix.casefold() not in {".esp", ".esm", ".omwaddon"}}),
                                 "option_type": option_type, "has_plugin_payload": bool(option_plugins),
+                                "condition_flags": _condition_flags_from_plugin(plugin),
                                 "mod_dir": mod_dir})
     return records
 
@@ -3915,6 +4004,7 @@ def _activate(mod_dir: Path, plugin: str, records: list[dict], chosen: set[str],
                 if _is_grass_plugin(source):
                     rel = str(Path("Grass") / Path(rel).name)
                 desired[rel] = source
+    desired.update(_conditional_install_payloads(mod_dir, records, chosen))
     new_state = {}
     kept_in_extras = None
     made_dirs = set()                 # one mkdir per folder, not per file: a voice pack puts thousands in each
@@ -4312,7 +4402,9 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
                 _materialize_companions(mod_dir, records, chosen - still, output_dir, installed)
                 applied = _activate(mod_dir, entry.get("plugin", mod_dir.name), records, chosen - still,
                                     entry.get("activation", {}), backup_root)
-                _apply_plugin_choices(mod_dir, records, chosen - still)
+                # Chosen plugin-choices stay at the package root even when held for a missing
+                # master; parking them as unused-at-install would deploy nothing.
+                _apply_plugin_choices(mod_dir, records, chosen)
                 entry["activation"] = applied
                 entry["selected"] = applied["selected"]
                 entry["held"] = sorted(still)
@@ -4408,7 +4500,9 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
             continue
         _materialize_companions(mod_dir, records, set(chosen) - held, output_dir, installed)
         applied = _activate(mod_dir, plugin, records, set(chosen) - held, prior_activation, backup_root)
-        changed_plugins = _apply_plugin_choices(mod_dir, records, set(chosen) - held)
+        # Chosen plugin-choices stay at the package root even when held for a missing
+        # master; parking them as unused-at-install would deploy nothing.
+        changed_plugins = _apply_plugin_choices(mod_dir, records, set(chosen))
         targets = sorted({target for item in records for target in item["targets"]})
         reviewed = set(entry.get("reviewed_targets", []))
         # Anything already installed was considered in the selector's defaults.

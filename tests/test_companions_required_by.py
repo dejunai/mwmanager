@@ -2,6 +2,7 @@
 file" count that suggests new masters. Vortex state and Nexus are mocked; temporary folders only."""
 import io
 import json
+import os
 import struct
 import sys
 import tempfile
@@ -94,7 +95,12 @@ class VortexAndNames(unittest.TestCase):
             self.assertIs(first, second)
             self.assertEqual(reads["n"], 0)
             payload["persistent"]["downloads"]["files"]["a"] = vortex_entry(VOICE, 1, "Audio", "Changed", "5", 25)
+            earlier = state.stat().st_mtime_ns
             state.write_text(json.dumps(payload), encoding="utf-8")
+            # Windows can keep the same mtime_ns when the rewrite lands in the same stamp;
+            # bump it so the cache key changes whenever the file contents have.
+            if state.stat().st_mtime_ns == earlier:
+                os.utime(state, ns=(state.stat().st_atime_ns, earlier + 1_000_000_000))
             third = core_addons.vortex_downloads(state)
             self.assertEqual(third[VOICE.casefold()]["name"], "Changed")
             self.assertIsNot(third, first)

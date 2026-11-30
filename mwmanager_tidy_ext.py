@@ -955,6 +955,20 @@ def plan_mod(mod_dir):
             relative = os.path.relpath(source, mod_dir)
             destination = free_path(os.path.join(mod_dir, "Off", off_owner, "packaging metadata", relative), taken)
             moves.append((source, destination, "remove platform packaging metadata from installable content"))
+    # Same MAX_PATH guard vortex_tidy uses: a move that would exceed 259 characters is
+    # left in place and listed in Off/<plugin>/max_path_too_long.txt, not applied.
+    import vortex_tidy as _vortex_tidy
+    moves, offenders = OL.guard_moves(moves, mod_dir)
+    listed = OL.list_update(mod_dir, off_owner, offenders)
+    if offenders:
+        _vortex_tidy.NOTES.append(
+            f"{os.path.basename(mod_dir)}: {len(offenders)} file(s) not moved because their path is already "
+            f"too long (or the new one would be); they are listed in Off\\{off_owner}\\{OL.LIST_NAME}")
+    if listed:
+        _vortex_tidy.LIST_TEXT[os.path.normcase(listed[0])] = listed[1]
+        reason = ((_vortex_tidy.LIST_WRITE % (sum(1 for line in listed[1].splitlines() if line), OL.MAX_PATH_CHARS))
+                  if listed[1] else _vortex_tidy.LIST_REMOVE)
+        moves = moves + [(listed[0], listed[0], reason)]
     return moves
 CONVERTED_ADDONS = {}  # source .omwaddon filename -> destination .esp filename
 
@@ -1968,6 +1982,13 @@ def apply(moves, staging, progress=None, head_extra=None):
         moved_dirs = []                      # (old, new) folders moved earlier in this run
         for i, (src, dst, why) in enumerate(moves):
             try:
+                if dst is not None and os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dst)):
+                    # Off/<plugin>/max_path_too_long.txt: journaled list of moves the MAX_PATH guard left in place
+                    import vortex_tidy as _vortex_tidy
+                    _vortex_tidy._write_list(j, src, progress, i)
+                    done += 1
+                    mark(i, record=False)
+                    continue
                 if not os.path.lexists(src):
                     # planned at its old place, but a folder holding it moved first ("00 Core" into Extras)
                     key = os.path.normcase(os.path.abspath(src))
@@ -2132,7 +2153,7 @@ def _path_plugin(path, staging):
 def _op_plugin(op, staging):
     if op.get("plugin"):
         return str(op["plugin"])
-    for name in ("src", "restore", "generated", "luafix", "rmdir", "dst"):
+    for name in ("src", "restore", "generated", "luafix", "rmdir", "dst", "write"):
         if op.get(name):
             plugin = _path_plugin(op[name], staging)
             if plugin:
@@ -2204,6 +2225,20 @@ def undo(staging=STAGING, plugin=None):
                     print("  " + msg, file=sys.stderr)
                     failed.add(index)
                 continue
+            if "write" in op:                         # a max_path_too_long.txt: back to what it was (or removed)
+                import vortex_tidy as _vortex_tidy
+                current = _vortex_tidy._read_text(op["write"])
+                if current != op.get("after"):
+                    print(f"  not put back (changed since it was written): {op['write']}", file=sys.stderr)
+                    failed.add(index)
+                    continue
+                try:
+                    _vortex_tidy._put_text(op["write"], op.get("before"))
+                    back += 1
+                except OSError as e:
+                    print(f"  could not put back {op['write']}: {e}", file=sys.stderr)
+                    failed.add(index)
+                continue
             try:
                 if "longpath_records" in op:
                     record = _scanner.longpaths_module().Record(op["game_dir"])
@@ -2263,7 +2298,8 @@ def undo(staging=STAGING, plugin=None):
                 failed.add(index)
         top = last["head"].get("staging") or staging   # never the staging folder itself or anything above it
         top = os.path.normcase(os.path.abspath(top))
-        for d in {os.path.dirname(last["ops"][i]["dst"]) for i in selected if "dst" in last["ops"][i]}:
+        for d in {os.path.dirname(last["ops"][i]["dst"] if "dst" in last["ops"][i] else last["ops"][i]["write"])
+                  for i in selected if "dst" in last["ops"][i] or "write" in last["ops"][i]}:
             try:
                 while d and os.path.normcase(os.path.abspath(d)).startswith(top + os.sep)                         and os.path.isdir(d) and not os.listdir(d):
                     os.rmdir(d)
