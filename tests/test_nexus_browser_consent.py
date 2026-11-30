@@ -29,6 +29,17 @@ def _function_named(tree, name):
     raise AssertionError("function %s not found" % name)
 
 
+def _is_call_named(node, name):
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id == name
+    if isinstance(func, ast.Attribute):
+        return func.attr == name
+    return False
+
+
 class BrowserConsent(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -262,13 +273,40 @@ class GuiWaitingConsent(unittest.TestCase):
     def test_completed_follow_up_asks_once_and_honors_a_no(self):
         source = Path(mwmanager_gui.__file__).read_text(encoding="utf-8")
         self.assertIn("search_missing=False", source)
-        self.assertIn("ask_to_show_browser(parent=self)", source)
-        self.assertIn("search_on_nexus(gap[\"need\"], Path(downloads), consented=True)", source)
+        self.assertIn("search_gaps_on_nexus", source)
         self.assertIn("mwnexus_browser.DECLINED_STATUS", source)
         self.assertNotIn("a Nexus search was opened for each", source)
         tree = ast.parse(source)
         waiting = _function_named(tree, "waiting_option_archives")
         text = ast.unparse(waiting)
+        self.assertIn("search_missing=False", text)
+        self.assertNotIn("search_on_nexus", text)
+        planning = _function_named(tree, "plan_needed_archives")
+        plan_text = ast.unparse(planning)
+        self.assertNotIn("search_on_nexus", plan_text)
+        self.assertNotIn("open_page", plan_text)
+        self.assertNotIn("open_visible", plan_text)
+        calls = [node for node in ast.walk(tree) if _is_call_named(node, "plan_needed_archives")]
+        self.assertGreaterEqual(len(calls), 3)
+        for node in calls:
+            kws = {kw.arg: kw.value for kw in node.keywords}
+            self.assertIn("search_missing", kws, "plan_needed_archives must pass search_missing=False")
+            self.assertIsInstance(kws["search_missing"], ast.Constant)
+            self.assertIs(kws["search_missing"].value, False)
+        install = _function_named(tree, "_install_plugin_archives")
+        install_calls = [node for node in ast.walk(install) if _is_call_named(node, "plan_needed_archives")]
+        self.assertEqual(len(install_calls), 2)
+        for node in install_calls:
+            kws = {kw.arg: kw.value for kw in node.keywords}
+            self.assertIn("missing", kws)
+
+    def test_plugin_install_offers_missing_needs_through_the_consent_gate(self):
+        source = Path(mwmanager_gui.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        install = _function_named(tree, "_install_plugin_archives")
+        text = ast.unparse(install)
+        self.assertIn("missing_needs", text)
+        self.assertIn("search_gaps_on_nexus", text)
         self.assertIn("search_missing=False", text)
         self.assertNotIn("search_on_nexus", text)
 
@@ -329,6 +367,167 @@ class ToolsMenuNexusBrowser(unittest.TestCase):
         with mock.patch("mwnexus_browser.open_page", side_effect=RuntimeError("not installed")):
             mwmanager_gui.ManagerGUI.open_nexus_browser(host)
         host.status.set.assert_called_once_with("not installed")
+
+
+class VisibleOpenGate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        env = mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.tmp.cleanup)
+        B.set_show_prompt(None)
+        self.addCleanup(lambda: B.set_show_prompt(None))
+
+    def test_open_visible_does_not_open_when_declined(self):
+        B.set_show_prompt(lambda: False)
+        with mock.patch.object(B, "open_page") as opened, \
+                mock.patch.object(B, "_open_system_browser") as system:
+            with self.assertRaises(B.NexusBrowserDeclined):
+                B.open_visible(URL)
+        opened.assert_not_called()
+        system.assert_not_called()
+
+    def test_open_visible_uses_the_embedded_browser_after_yes(self):
+        asked = []
+        B.set_show_prompt(lambda: asked.append(True) or True)
+        with mock.patch.object(B, "open_page") as opened, \
+                mock.patch.object(B, "_open_system_browser") as system:
+            self.assertEqual(B.open_visible(URL, download_dir="D:/dl"), "embedded")
+        self.assertEqual(asked, [True])
+        opened.assert_called_once()
+        self.assertTrue(opened.call_args.kwargs.get("consented"))
+        self.assertEqual(opened.call_args.kwargs.get("download_dir"), "D:/dl")
+        system.assert_not_called()
+
+    def test_open_visible_falls_back_to_the_system_browser_after_consent(self):
+        B.set_show_prompt(lambda: True)
+        with mock.patch.object(B, "open_page", side_effect=RuntimeError("not installed")), \
+                mock.patch.object(B, "_open_system_browser") as system:
+            self.assertEqual(B.open_visible(URL), "system")
+        system.assert_called_once_with(URL)
+
+    def test_open_visible_system_fallback_for_unapproved_urls_still_asks(self):
+        asked = []
+        B.set_show_prompt(lambda: asked.append(True) or False)
+        url = "https://www.google.com/search?q=NOD"
+        with mock.patch.object(B, "open_page") as opened, \
+                mock.patch.object(B, "_open_system_browser") as system:
+            with self.assertRaises(B.NexusBrowserDeclined):
+                B.open_visible(url)
+        self.assertEqual(asked, [True])
+        opened.assert_not_called()
+        system.assert_not_called()
+
+    def test_search_gaps_on_nexus_asks_once_and_honors_a_no(self):
+        B.set_show_prompt(lambda: False)
+        gaps = [{"need": "nod - core.esm"}, {"need": "NOD - Core.esm"}, {"need": "Some.esp"}]
+        with mock.patch.object(needed_mods, "search_on_nexus") as searched:
+            self.assertFalse(needed_mods.search_gaps_on_nexus(gaps, Path(self.tmp.name)))
+        searched.assert_not_called()
+
+    def test_search_gaps_on_nexus_opens_each_unique_need_after_yes(self):
+        asked = []
+        B.set_show_prompt(lambda: asked.append(True) or True)
+        gaps = [{"need": "nod - core.esm"}, {"need": "NOD - Core.esm"}, {"need": "Some.esp"}]
+        with mock.patch.object(needed_mods, "search_on_nexus") as searched:
+            self.assertTrue(needed_mods.search_gaps_on_nexus(gaps, Path(self.tmp.name)))
+        self.assertEqual(asked, [True])
+        self.assertEqual([c.args[0] for c in searched.call_args_list], ["nod - core.esm", "Some.esp"])
+        for call in searched.call_args_list:
+            self.assertTrue(call.kwargs.get("consented"))
+
+
+class VisibleOpenGuard(unittest.TestCase):
+    """Fail if a product module shows a browser window or opens a URL outside the consent gate."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+    SKIP_DIRS = {"tests", "tools", "_backup", "__pycache__", ".git", "dist", "build"}
+    # The only webbrowser.open call sites: the gated system fallback, and the local sort-rules file.
+    ALLOWED_WEBROWSER = {
+        ("mwnexus_browser.py", "_open_system_browser"),
+        ("mwmanager_gui.py", "open_sort_rules"),
+    }
+
+    def _product_files(self):
+        # First-party modules live in the repo root. Skip tests, tools, venv, and vendored trees.
+        for path in sorted(self.ROOT.glob("*.py")):
+            yield path
+
+    def test_webbrowser_open_is_only_used_inside_the_gate(self):
+        found = []
+        for path in self._product_files():
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source)
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = None
+                if isinstance(func, ast.Attribute) and func.attr == "open":
+                    if isinstance(func.value, ast.Name) and func.value.id == "webbrowser":
+                        name = "webbrowser.open"
+                if name is None:
+                    continue
+                fn = _enclosing_function(tree, node)
+                key = (path.name, fn)
+                if key not in self.ALLOWED_WEBROWSER:
+                    found.append("%s:%s in %s" % (path.name, node.lineno, fn or "<module>"))
+        self.assertEqual(found, [], "direct webbrowser.open must go through mwnexus_browser.open_visible")
+
+    def test_plan_needed_archives_never_opens_a_window(self):
+        source = Path(mwmanager_gui.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        planning = _function_named(tree, "plan_needed_archives")
+        text = ast.unparse(planning)
+        for banned in ("search_on_nexus", "open_page", "open_visible", "webbrowser.open", "show_main"):
+            self.assertNotIn(banned, text)
+
+    def test_create_window_and_show_are_gated_in_the_browser_module(self):
+        source = Path(B.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        shows = []
+        creates = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "show_main":
+                shows.append(node.lineno)
+            if isinstance(func, ast.Attribute) and func.attr == "show" and not _call_is_hidden(node):
+                # window.show() — the visible show
+                shows.append(node.lineno)
+            if isinstance(func, ast.Attribute) and func.attr == "create_window":
+                creates.append(node)
+        self.assertEqual(len(shows), 2, "show_main() once, window.show() once inside show_main")
+        # show_main itself contains window.show(); the only other call is show_main() under action==open
+        show_main_fn = _function_named(tree, "show_main")
+        # Nested def, walk from module may find it
+        # The standalone test_open_page_is_the_only_parent_path already covers show_main()'s caller.
+        for node in creates:
+            keywords = {kw.arg: kw.value for kw in node.keywords}
+            self.assertIn("hidden", keywords, "webview.create_window must set hidden=")
+            val = keywords["hidden"]
+            # hidden=True or hidden=start_hidden (start_hidden is true for download/hidden/background)
+            ok = (isinstance(val, ast.Constant) and val.value is True) or (
+                isinstance(val, ast.Name) and val.id == "start_hidden")
+            self.assertTrue(ok, "create_window hidden= must be True or start_hidden at line %s" % node.lineno)
+
+
+def _enclosing_function(tree, target):
+    found = None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if getattr(node, "end_lineno", None) and node.lineno <= target.lineno <= node.end_lineno:
+                if found is None or node.lineno >= found[0]:
+                    found = (node.lineno, node.name)
+    return found[1] if found else None
+
+
+def _call_is_hidden(node):
+    return False
+
+
 
 
 if __name__ == "__main__":

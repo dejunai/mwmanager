@@ -749,22 +749,39 @@ class PrereqTests(unittest.TestCase):
         def record(url, download_dir=None, *, consented=False, parent=None):
             opened.append((url, download_dir, consented))
 
-        fake = types.SimpleNamespace(ask_to_show_browser=lambda parent=None: True, open_page=record)
-        with mock.patch.dict(sys.modules, {"mwnexus_browser": fake}):
+        class Declined(Exception):
+            pass
+
+        def gate(ask, open_page=None):
+            def open_visible(url, download_dir=None, *, consented=False, parent=None):
+                if not consented and not ask(parent):
+                    raise Declined()
+                try:
+                    if open_page is not None:
+                        open_page(url, download_dir=download_dir, consented=True, parent=parent)
+                    return "embedded"
+                except Declined:
+                    raise
+                except Exception:
+                    import webbrowser
+                    webbrowser.open(url)
+                    return "system"
+            return types.SimpleNamespace(
+                ask_to_show_browser=ask, open_page=open_page, open_visible=open_visible,
+                NexusBrowserDeclined=Declined, DECLINED_STATUS="declined-status")
+
+        with mock.patch.dict(sys.modules, {"mwnexus_browser": gate(lambda parent=None: True, record)}):
             self.assertEqual(mp.open_download_page("mge_xe"), "embedded")
         self.assertEqual(opened, [(mp.PAGES["mge_xe"]["page"], None, True)])
 
         def broken(_url, download_dir=None, *, consented=False, parent=None):
             raise RuntimeError("no webview")
-        with mock.patch.dict(sys.modules, {"mwnexus_browser": types.SimpleNamespace(
-                ask_to_show_browser=lambda parent=None: True, open_page=broken)}), \
+        with mock.patch.dict(sys.modules, {"mwnexus_browser": gate(lambda parent=None: True, broken)}), \
                 mock.patch("webbrowser.open") as system:
             self.assertEqual(mp.open_download_page("mwse"), "system")
         system.assert_called_once_with(mp.PAGES["mwse"]["page"])
 
-        declined = types.SimpleNamespace(ask_to_show_browser=lambda parent=None: False,
-                                         DECLINED_STATUS="declined-status")
-        with mock.patch.dict(sys.modules, {"mwnexus_browser": declined}), \
+        with mock.patch.dict(sys.modules, {"mwnexus_browser": gate(lambda parent=None: False)}), \
                 mock.patch("webbrowser.open") as system:
             self.assertEqual(mp.open_download_page("mge_xe"), "declined")
         system.assert_not_called()

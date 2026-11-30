@@ -134,26 +134,29 @@ class BatchPlanTests(unittest.TestCase):
                 "03 TD": {"label": "TD Patch", "needs": ["Tamriel_Data.esm"], "status": "waiting"},
                 "04 Skip": {"label": "Unchosen", "needs": ["Other.esp"], "status": "not chosen"}}}), encoding="utf-8")
             lines = []
+            missing = []
             with mock.patch.object(needed_mods, "search_on_nexus") as searched:
                 items = mwmanager_gui.plan_needed_archives("OAAB_Data", out, dl, Path(tmp), set(),
-                                                           ["Tamriel_Data.esm"], lines.append)
+                                                           ["Tamriel_Data.esm"], lines.append,
+                                                           missing=missing)
             self.assertEqual([(Path(i["archive"]).name, i["plugins"], i["needed_by"]) for i in items],
                              [("Epic Plants-1-0.zip", ["Epic Plants.esp"], "OAAB_Data")])
-            self.assertEqual([c.args[0] for c in searched.call_args_list], ["Knife Ears.esp"])
+            searched.assert_not_called()
+            self.assertEqual([c["need"] for c in missing], ["Knife Ears.esp"])
             text = " ".join(lines)
             self.assertIn("needs Epic Plants.esp; staging Epic Plants-1-0.zip first", text)
             self.assertIn("needs the major master Tamriel_Data.esm; stage it from Major masters", text)
+            self.assertIn("needs Knife Ears.esp, which isn't in your downloads", text)
+            self.assertNotIn("opening a Nexus search", text)
             self.assertNotIn("Other.esp", text)                                  # not chosen: not fetched
-            with mock.patch.object(needed_mods, "search_on_nexus") as quiet:
-                quiet_lines = []
-                items = mwmanager_gui.plan_needed_archives(
+            with mock.patch.object(needed_mods, "search_on_nexus") as forced:
+                # search_missing=True used to auto-open; it must not, even if a caller still passes it
+                forced_lines = []
+                mwmanager_gui.plan_needed_archives(
                     "OAAB_Data", out, dl, Path(tmp), set(),
-                    ["Tamriel_Data.esm"], quiet_lines.append, search_missing=False)
-                quiet.assert_not_called()
-            self.assertEqual([Path(i["archive"]).name for i in items], ["Epic Plants-1-0.zip"])
-            quiet_text = " ".join(quiet_lines)
-            self.assertIn("needs Knife Ears.esp, which isn't in your downloads", quiet_text)
-            self.assertNotIn("opening a Nexus search", quiet_text)
+                    ["Tamriel_Data.esm"], forced_lines.append, search_missing=True)
+                forced.assert_not_called()
+            self.assertNotIn("opening a Nexus search", " ".join(forced_lines))
 
             queued = {str((dl / "Epic Plants-1-0.zip").resolve()).casefold()}
             with mock.patch.object(needed_mods, "search_on_nexus"):

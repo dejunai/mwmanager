@@ -432,12 +432,7 @@ def open_download_page(key: str, download_dir=None) -> str:
     """Open the official page for an interactive download; return "embedded", "system", or "declined"."""
     url = PAGES[key]["page"]
     import mwnexus_browser
-    if not mwnexus_browser.ask_to_show_browser():
-        return "declined"
     try:
-        mwnexus_browser.open_page(url, download_dir=download_dir, consented=True)
-        return "embedded"
-    except Exception:
-        import webbrowser
-        webbrowser.open(url)
-        return "system"
+        return mwnexus_browser.open_visible(url, download_dir=download_dir)
+    except mwnexus_browser.NexusBrowserDeclined:
+        return "declined"

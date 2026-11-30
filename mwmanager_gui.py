@@ -203,11 +203,12 @@ def waiting_option_gaps(staging: Path, outputs: Path, downloads, manager_dir: Pa
 
 
 def plan_needed_archives(package_name: str, outputs: Path, downloads, manager_dir: Path, queued: set[str],
-                         major_masters=(), progress=print, *, search_missing: bool = True) -> list[dict]:
+                         major_masters=(), progress=print, *, search_missing: bool = False, missing=None) -> list[dict]:
     """Batch step 3: batch items for the download archives that hold what this package's held options need
     (the "waiting" entries of mock_fomod's pending file), not already queued. A need that isn't in the
-    downloads opens a Nexus search when search_missing is true (the GUI follow-up); pass false to only
-    describe the gap so a prompt can offer to fetch it. A need that is a major master is left to the
+    downloads is described (and recorded on `missing` when provided) so a later prompt can offer to
+    fetch it. search_missing is accepted for compatibility and never opens a window; visible Nexus
+    searches go through the consent gate after planning. A need that is a major master is left to the
     major-master install."""
     import mock_fomod
     import needed_mods
@@ -232,15 +233,11 @@ def plan_needed_archives(package_name: str, outputs: Path, downloads, manager_di
             progress(f"{package_name}: option {users} needs the major master {need}; stage it from Major masters")
             continue
         if archive is None:
-            if search_missing:
-                progress(f"{package_name}: option {users} needs {need}, which isn't in your downloads; "
-                         f"opening a Nexus search for it")
-                try:
-                    needed_mods.search_on_nexus(need, Path(downloads))
-                except Exception as exc:              # the batch goes on; the option stays held
-                    progress(f"  (could not open the Nexus search: {exc})")
-            else:
-                progress(f"{package_name}: option {users} needs {need}, which isn't in your downloads")
+            if missing is not None:
+                missing.append({"package": package_name, "need": need, "users": users})
+            # search_missing used to open a Nexus search here; that bypassed the
+            # main-thread permission prompt. Visible opens happen after planning.
+            progress(f"{package_name}: option {users} needs {need}, which isn't in your downloads")
             continue
         key = str(Path(archive).resolve()).casefold()
         if key in queued:
@@ -3194,6 +3191,7 @@ class ManagerGUI(tk.Tk):
         data_dir = game_dir / "Data Files"
         manager_script = APP_DIR / "mwmanager.py"
         option_enabled = []                 # option-choice plugins put into the load order (enable_plugins)
+        missing_needs = []                  # held-option needs not in the downloads: offer a search after the job
         merged_now = list(self.merge_inputs)
         py = self._console_python()
         quiet = {}
@@ -3508,7 +3506,8 @@ class ManagerGUI(tk.Tk):
                         queued = {str(Path(i["archive"]).resolve()).casefold() for i in items}
                         first = plan_needed_archives(item["_stage"][0].name, APP_DIR / "outputs",
                                                      self.settings.get("archive_downloads_dir"), APP_DIR, queued,
-                                                     self.major_masters, progress)
+                                                     self.major_masters, progress,
+                                                     search_missing=False, missing=missing_needs)
                         if first:
                             items[index - 1:index - 1] = first
                             index -= 1
@@ -3585,7 +3584,8 @@ class ManagerGUI(tk.Tk):
                     queued = {str(Path(i["archive"]).resolve()).casefold() for i in items}
                     first = plan_needed_archives(package.name, APP_DIR / "outputs",
                                                  self.settings.get("archive_downloads_dir"), APP_DIR, queued,
-                                                 self.major_masters, progress)
+                                                 self.major_masters, progress,
+                                                 search_missing=False, missing=missing_needs)
                     if first:
                         items[index:index] = first + [item]
                         continue
@@ -3654,6 +3654,17 @@ class ManagerGUI(tk.Tk):
                     "\n".join(lines[:8]),
                     parent=self,
                 )
+            if missing_needs:
+                import needed_mods
+                import mwnexus_browser
+                downloads = self.settings.get("archive_downloads_dir")
+                names = ", ".join(dict.fromkeys(gap["need"] for gap in missing_needs))
+                if needed_mods.search_gaps_on_nexus(missing_needs, downloads, parent=self):
+                    self.status.set(
+                        f"The Nexus browser is open so you can search, download or log in for {names}. "
+                        "Download them, then install again once they are in your archive folder.")
+                else:
+                    self.status.set(mwnexus_browser.DECLINED_STATUS)
             if then:                                   # e.g. put in the master options these plugins were for
                 self.after(100, then)
 
@@ -5252,10 +5263,8 @@ class ManagerGUI(tk.Tk):
                     gaps = waiting_option_gaps(APP_DIR / "staging" / "major_masters", APP_DIR / "outputs",
                                                downloads, APP_DIR, self.major_masters)
                     if gaps:
-                        if mwnexus_browser.ask_to_show_browser(parent=self):
-                            import needed_mods
-                            for gap in gaps:
-                                needed_mods.search_on_nexus(gap["need"], Path(downloads), consented=True)
+                        import needed_mods
+                        if needed_mods.search_gaps_on_nexus(gaps, downloads, parent=self):
                             names = ", ".join(gap["need"] for gap in gaps)
                             self.status.set(
                                 f"{', '.join(masters)}: the Nexus browser is open so you can search, download or "

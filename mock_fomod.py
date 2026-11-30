@@ -18,7 +18,6 @@ import zipfile
 import configparser
 import urllib.request
 import urllib.parse
-import webbrowser
 import threading
 import hashlib
 from tk_lifetime import after_while_open, run_in_background
@@ -2845,16 +2844,19 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
 
         def open_web_search():
             try:
+                import mwnexus_browser
                 if page_url:
-                    import mwnexus_browser
-                    mwnexus_browser.open_page(page_url)
+                    target = page_url
+                else:
+                    target = "https://www.google.com/search?" + urllib.parse.urlencode({"q": query})
+                where = mwnexus_browser.open_visible(target)
+                if page_url and where == "embedded":
                     info_state["status"][key] = (
                         "Nexus opened in the MWManager browser. Complete any verification, "
                         "then click Read page from browser."
                     )
                 else:
-                    url = "https://www.google.com/search?" + urllib.parse.urlencode({"q": query})
-                    webbrowser.open(url)
+                    info_state["status"][key] = "A search opened in your browser."
             except Exception as exc:
                 import mwnexus_browser
                 info_state["status"][key] = (mwnexus_browser.DECLINED_STATUS

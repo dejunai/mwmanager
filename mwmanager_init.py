@@ -231,19 +231,24 @@ def show_download_interface(items, title="MWManager prerequisites"):
     """Offer browser links in a small Tk window; fall back to printable URLs without a desktop."""
     try:
         import tkinter as tk
-        import webbrowser
         from tkinter import ttk
         from mwmanager_theme import apply_theme, center
+        import mwnexus_browser
         root = tk.Tk()
         apply_theme(root)
         root.title(title)
         root.resizable(False, False)
         frame = ttk.Frame(root, padding=(18, 14))
         frame.pack(fill="both", expand=True)
+
+        def open_download_link(url):
+            # The labelled button is the user's request, same as Tools > Open Nexus browser.
+            mwnexus_browser.open_visible(url, consented=True)
+
         for heading, detail, url in items:
             ttk.Label(frame, text=heading, style="H3.TLabel", anchor="w").pack(fill="x", pady=(4, 0))
             ttk.Label(frame, text=detail, justify="left", anchor="w", wraplength=540).pack(fill="x", pady=(1, 2))
-            ttk.Button(frame, text="Open download page", command=lambda u=url: webbrowser.open(u)).pack(anchor="e", pady=(0, 5))
+            ttk.Button(frame, text="Open download page", command=lambda u=url: open_download_link(u)).pack(anchor="e", pady=(0, 5))
         ttk.Button(frame, text="Close", command=root.destroy).pack(anchor="e", pady=(6, 0))
         center(root)
         root.mainloop()

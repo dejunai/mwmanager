@@ -589,3 +589,31 @@ def search_on_nexus(plugin: str, downloads: Path, *, consented: bool = False) ->
     the archive downloads folder, where the next lookup finds it. The window is shown only after consent."""
     import mwnexus_browser
     mwnexus_browser.open_page(nexus_search_url(plugin), download_dir=downloads, consented=consented)
+
+
+def search_gaps_on_nexus(gaps, downloads, *, parent=None, consented: bool = False) -> bool:
+    """Ask once (unless already consented), then open a Nexus search for each unique need.
+
+    Returns True if the browser was opened. Every missing need is treated the same; there is
+    no per-mod special case. Visible opens go through the consent gate.
+    """
+    unique = []
+    seen = set()
+    for gap in gaps or ():
+        need = gap.get("need") if isinstance(gap, dict) else gap
+        if not need:
+            continue
+        key = str(need).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(str(need))
+    if not unique:
+        return False
+    import mwnexus_browser
+    if not consented and not mwnexus_browser.ask_to_show_browser(parent=parent):
+        return False
+    folder = Path(downloads) if downloads else Path()
+    for need in unique:
+        search_on_nexus(need, folder, consented=True)
+    return True

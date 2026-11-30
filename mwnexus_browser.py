@@ -532,6 +532,32 @@ def open_page(url: str, download_dir=None, *, consented: bool = False, parent=No
         _launch_if_needed(url, command)
 
 
+def _open_system_browser(url: str) -> None:
+    """Show a page in the system browser. Called only from open_visible after consent."""
+    import webbrowser
+    webbrowser.open(url)
+
+
+def open_visible(url: str, download_dir=None, *, consented: bool = False, parent=None) -> str:
+    """Show a page only after consent. Approved HTTPS pages use the embedded browser;
+    anything else (or a failed embedded open) uses the system browser.
+
+    Returns "embedded" or "system". Raises NexusBrowserDeclined when the user says No.
+    """
+    if not consented and not ask_to_show_browser(parent=parent):
+        raise NexusBrowserDeclined(DECLINED_STATUS)
+    if _valid_browser_url(url):
+        try:
+            open_page(url, download_dir=download_dir, consented=True, parent=parent)
+            return "embedded"
+        except NexusBrowserDeclined:
+            raise
+        except Exception:
+            pass
+    _open_system_browser(url)
+    return "system"
+
+
 def _challenge_page(title: str, text: str) -> bool:
     from mwnexus_parse import is_challenge
     return is_challenge(title, text)
