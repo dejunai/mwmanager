@@ -23,7 +23,7 @@ REASONS = (
                "a stand-in took its place"),
     ("orphaned animations", "animation files whose model exists nowhere"),
     ("unused assets", "textures and sounds nothing refers to, and empty files"),
-    ("ascii", "a file whose name has non-standard (non-ASCII) characters; the original under its old name"),
+    ("ascii", "a file or folder whose name has non-standard (non-ASCII) characters; the original under its old name"),
     ("shortened paths", "the original of a file whose too-long path was shortened (or that was edited to name "
                         "the short path)"),
     ("converted sounds", "the original of a sound that was converted or repaired"),

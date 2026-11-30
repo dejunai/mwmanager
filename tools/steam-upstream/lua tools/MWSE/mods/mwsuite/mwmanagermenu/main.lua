@@ -24,6 +24,7 @@ local tabLabels = {
     mwsoundfix = "Sound Repairs", mwguard = "Guard & Watch", mwexitguard = "Exit Guard",
     mwquicktoggle = "Quick Keys", mwcustomclasspersistence = "Custom Classes",
     mwcriminal = "Crime & Locks", mwcompanions = "Companions",
+    mwdialogtrace = "Dialogue Trace",
 }
 
 local function styleComponent(component)
@@ -67,7 +68,7 @@ local SUITE = {
     "mwconsole", "mwpluginpatches", "mwfloatfix", "mwcollide", "mwstranded",
     "mwperformers", "mwinfoloop", "mwsoundguard", "mwsoundfix", "mwguard",
     "mwexitguard", "mwquicktoggle", "mwcustomclasspersistence",
-    "mwcriminal", "mwcompanions",
+    "mwcriminal", "mwcompanions", "mwdialogtrace",
 }
 local isSuite = {}
 for _, mod in ipairs(SUITE) do isSuite[mod] = true end

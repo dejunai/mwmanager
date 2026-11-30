@@ -8,6 +8,7 @@ local friendsAndFrensLore = require("mwpluginpatches.patches.friendsAndFrensLore
 local lostHeirDelay = require("mwpluginpatches.patches.lostHeirDelay")
 local mabrDist = require("mwpluginpatches.patches.mabrDist")
 local talesHandwritingFix = require("mwpluginpatches.patches.talesHandwritingFix")
+local bitterAndBlightedTopicFix = require("mwpluginpatches.patches.bitterAndBlightedTopicFix")
 local trainerLogUnlock = require("mwpluginpatches.patches.trainerLogUnlock")
 local coastGuardContraband = require("mwpluginpatches.patches.coastGuardContraband")
 local graphicHerbalismRespawn = require("mwpluginpatches.patches.graphicHerbalismRespawn")
@@ -27,6 +28,17 @@ local attendMeRecruitLabel = require("mwpluginpatches.patches.attendMeRecruitLab
 local g7ContainersLinkCache = require("mwpluginpatches.patches.g7ContainersLinkCache")
 local ruinesRelicsJournal = require("mwpluginpatches.patches.ruinesRelicsJournal")
 local hudCompanionMirror = require("mwpluginpatches.patches.hudCompanionMirror")
+local keepThisSale = require("mwpluginpatches.patches.keepThisSale")
+local gitdWindowLights = require("mwpluginpatches.patches.gitdWindowLights")
+local mapFastTravel = require("mwpluginpatches.patches.mapFastTravel")
+local storeEntranceChimesExit = require("mwpluginpatches.patches.storeEntranceChimesExit")
+local affreshShippingLog = require("mwpluginpatches.patches.affreshShippingLog")
+local killMertaFix = require("mwpluginpatches.patches.killMertaFix")
+local immersiveTravelAutosave = require("mwpluginpatches.patches.immersiveTravelAutosave")
+local immersiveTravelHours = require("mwpluginpatches.patches.immersiveTravelHours")
+local mcaSitters = require("mwpluginpatches.patches.mcaSitters")
+local potionDrinkSound = require("mwpluginpatches.patches.potionDrinkSound")
+local emptyBarterHide = require("mwpluginpatches.patches.emptyBarterHide")
 
 -- OAAB and Garden of Dreams call include("MWCA.interop") at file scope when their
 -- main.lua is loaded. That is after this file (load-priority 4500) and before
@@ -40,9 +52,16 @@ end
 -- damage handler and Magican't its enterFrame handler on initialized. Attend Me registers its command-wheel
 -- simulate handler at file scope and its recruit one when recruiting starts; MWSE Containers Extended registers
 -- its handlers at file scope. Ruins'n'Relics registers its loaded handler (the Old Journal hand-out) at file scope
--- too. All of that happens after this file loads, so the intercepts go in now and see every one.
+-- too. Keep This registers its own barterOffer and inventory tile-click hooks here, so they are in place when
+-- a barter menu opens. Glow in the Dahrk registers its reference and simulate handlers at file scope; the
+-- window-light intercept wraps its interop table at start and registers before and after those events.
+-- Immersive Travel registers its save block when a trip starts; the wrap and the priority-100
+-- autosave silence are in place from the start so they see that register.
+-- Potion drinking registers playItemSound and addSound at priority 1000 so they
+-- run before Character Sound Overhaul and Impact Sounds (default priority 0).
+-- All of that happens after this file loads, so the intercepts go in now and see every one.
 for _, patch in ipairs({ wtsMetadataLog, partyAlchemyModuleBox, kegDripCadence, essentialAttackerFilter, magicantMenuGuard,
-    attendMeRays, attendMeRecruitLabel, g7ContainersLinkCache, ruinesRelicsJournal }) do
+    attendMeRays, attendMeRecruitLabel, g7ContainersLinkCache, ruinesRelicsJournal, keepThisSale, gitdWindowLights, immersiveTravelAutosave, potionDrinkSound }) do
     local ok, err = pcall(patch.init)
     if not ok then
         mwse.log("[mwpluginpatches] An intercept failed to start: %s", tostring(err))
@@ -97,6 +116,11 @@ local function onInitialized()
         talesHandwritingFix.init()
     end
 
+    -- 10b. Bitter and Blighted: Abaesen-Pulu Egg Mine topic filter
+    if config.bitterAndBlightedTopicFixEnabled and config.isBitterAndBlightedActive() then
+        bitterAndBlightedTopicFix.init()
+    end
+
     -- 11. Trainer Log: Auto-Unlock Training Topics
     if config.trainerLogUnlockEnabled and config.isTrainerLogActive() then
         trainerLogUnlock.init()
@@ -127,6 +151,40 @@ local function onInitialized()
     if config.hudCompanionMirrorEnabled and config.isHudCompanionInstalled() then
         local ok, err = pcall(hudCompanionMirror.init)
         if not ok then mwse.log("[mwpluginpatches] HUD Companion Health Bar mirror failed to start: %s", tostring(err)) end
+    end
+    if config.storeEntranceChimesExitEnabled and config.isStoreEntranceChimesActive() then
+        storeEntranceChimesExit.init()
+    end
+    if config.affreshShippingLogEnabled and config.isAFFreshActive() then
+        affreshShippingLog.init()
+    end
+    if config.killMertaFixEnabled and config.isGuildOfVampireHuntersActive() then
+        killMertaFix.init()
+    end
+    -- Immersive Travel creates its Take me to... button in a default-priority
+    -- MenuDialog hook; this registers afterward at priority -100 so the button exists.
+    if config.immersiveTravelHoursEnabled and config.isImmersiveTravelInstalled() then
+        local ok, err = pcall(immersiveTravelHours.init)
+        if not ok then mwse.log("[mwpluginpatches] Immersive Travel hours intercept failed to start: %s", tostring(err)) end
+    end
+
+    if (config.mrMapTravelVisitedEnabled and config.isMechanicsRemasteredInstalled())
+        or (config.igmmIconTravelEnabled and config.isImprovedGlobalMapMarkersInstalled()) then
+        local ok, err = pcall(mapFastTravel.init)
+        if not ok then mwse.log("[mwpluginpatches] Map fast travel intercept failed to start: %s", tostring(err)) end
+    end
+
+    -- Ungated: hide Barter when the speaker has no gold and no current stock.
+    if config.emptyBarterHideEnabled then
+        local ok, err = pcall(emptyBarterHide.init)
+        if not ok then mwse.log("[mwpluginpatches] Empty barter hide failed to start: %s", tostring(err)) end
+    end
+
+    -- Morrowind Comes Alive sitters: facing kept around Small QoL's activate turn
+    -- (priority 10000 / -10000) and MCA eaters lifted onto their seat once per actor.
+    if (config.mcaSitterFacingEnabled or config.mcaSitterSeatEnabled) and config.isMcaActive() then
+        local ok, err = pcall(mcaSitters.init)
+        if not ok then mwse.log("[mwpluginpatches] MCA sitters intercept failed to start: %s", tostring(err)) end
     end
 
     mwse.log("[mwpluginpatches] Unified plugin compatibility patches initialized.")

@@ -228,7 +228,7 @@ def _stamp(path):
 
 def _load_facts(game_dir):
     global _FACTS
-    disk = _load_json(MP.state_path(game_dir, FACTS_FILE)) or {}
+    disk = _load_json(MP.cache_path(game_dir, FACTS_FILE)) or {}
     ok = isinstance(disk, dict) and disk.get("version") == FACTS_VERSION
     _FACTS = {"facts": disk.get("facts", {}) if ok else {}, "profiles": disk.get("profiles", {}) if ok else {},
               "used": set(), "root": os.path.normcase(os.path.abspath(game_dir))}
@@ -244,7 +244,7 @@ def _save_facts(game_dir):
            "facts": {k: v for k, v in _FACTS["facts"].items() if k in keep},
            "profiles": {k: v for k, v in _FACTS["profiles"].items() if k in keep}}
     try:
-        with T.atomic_open(MP.state_path(game_dir, FACTS_FILE), encoding="utf-8") as f:
+        with T.atomic_open(MP.cache_path(game_dir, FACTS_FILE), encoding="utf-8") as f:
             json.dump(out, f, separators=(",", ":"))
     except OSError as e:
         print(f"  ({FACTS_FILE} not saved: {e})", file=sys.stderr)
@@ -756,7 +756,7 @@ def check(world, mw, args=None, only_plugins=None):
     vortex_root = getattr(getattr(world, "vortex", None), "root", None) or getattr(args, "vortex_dir", None)
     dl = None if getattr(args, "no_archive_lookup", False) else downloads_dir(args, required=False)
     bases = MP.path_bases(game_dir, staging=vortex_root, downloads=dl or getattr(args, "vortex_downloads", None))
-    cache_path = MP.state_path(game_dir, CACHE_FILE)
+    cache_path = MP.cache_path(game_dir, CACHE_FILE)
     cache = load_cache(cache_path, bases)
     _load_facts(game_dir)
     fix_log = getattr(args, "fix_log", None)

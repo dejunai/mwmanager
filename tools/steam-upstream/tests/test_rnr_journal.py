@@ -468,7 +468,8 @@ def test_wired_into_main_mcm_and_metadata():
         with open(os.path.join(*parts), encoding="utf-8") as f:
             return f.read()
     main = read(MOD, "main.lua")
-    assert 'require("mwpluginpatches.patches.ruinesRelicsJournal")' in main and "ruinesRelicsJournal }" in main
+    assert 'require("mwpluginpatches.patches.ruinesRelicsJournal")' in main
+    assert 'ruinesRelicsJournal,' in main or 'ruinesRelicsJournal }' in main
     assert 'id = "ruinesRelicsJournalEnabled"' in read(MOD, "mcm.lua")
     assert "Old Journal" in read(ROOT, "lua tools", "mwpluginpatches-metadata.toml")
 

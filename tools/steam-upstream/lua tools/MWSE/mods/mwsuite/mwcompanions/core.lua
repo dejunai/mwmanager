@@ -262,4 +262,62 @@ function core.warpSpot(i, n, playerPos, facing)
         playerPos.y - fy * dist * 0.6 - fx * dist * s, playerPos.z + 8)
 end
 
+-- companion combat controls (dej (dejunai), MWS-33): when a follower may start a fight of its own --------------------
+local function safe(fn)
+    local ok, v = pcall(fn)
+    return ok and v or nil
+end
+
+local function aimsAt(mob, whom)
+    return safe(function() return mob.actionData and mob.actionData.target == whom end) == true
+end
+
+local function listed(list, mob)
+    local ok, found = pcall(function()
+        for _, a in ipairs(list or {}) do
+            if a == mob then return true end
+        end
+        return false
+    end)
+    return ok and found
+end
+
+--- the target is in a fight with the player's side: aiming at the player or a follower, or on the player's list of
+--- hostile actors, or the player's own target
+function core.isOnParty(target)
+    local me = tes3.mobilePlayer
+    if not me or not target then return false end
+    if aimsAt(target, me) or aimsAt(me, target) or listed(me.hostileActors, target) then return true end
+    local victim = safe(function() return target.actionData and target.actionData.target end)
+    return victim ~= nil and victim ~= target and core.isFollower(victim)
+end
+
+--- distance between two actors in the same cell; math.huge when apart or unreadable
+function core.distanceBetween(a, b)
+    local d = safe(function()
+        local ra, rb = a.reference, b.reference
+        if ra.cell ~= rb.cell then return math.huge end
+        return ra.position:distance(rb.position)
+    end)
+    return d or math.huge
+end
+
+--- whether follower `mob` may start a fight with `target`. opts: range (number, nil = no limit), ignorePassive,
+--- waitForPlayer, partyFight (the target is known to be in the player's fight). Self-defense is always allowed.
+--- Returns allowed, reason.
+function core.mayEngage(mob, target, opts)
+    opts = opts or {}
+    if aimsAt(target, mob) or listed(mob.hostileActors, target) then return true, "self-defense" end
+    local onParty = opts.partyFight or core.isOnParty(target)
+    if opts.ignorePassive and not onParty then return false, "not hostile to the player or a follower" end
+    if opts.waitForPlayer and not onParty and not (tes3.mobilePlayer and tes3.mobilePlayer.inCombat) then
+        return false, "the player is not in combat"
+    end
+    if opts.range then
+        local d = core.distanceBetween(mob, target)
+        if d > opts.range then return false, string.format("out of detection range (%.0f > %.0f)", d, opts.range) end
+    end
+    return true, onParty and "defending the party" or "allowed"
+end
+
 return core

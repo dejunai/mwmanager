@@ -222,7 +222,7 @@ def test_repairs_found_after_the_moves_are_queued_and_made(tmp_path, monkeypatch
         package_asset_bug_lines = staticmethod(ah.package_asset_bug_lines)
 
         @staticmethod
-        def apply_folder(r, fixes, m, game_dir, plug):
+        def apply_folder(r, fixes, m, game_dir, plug, **_kw):
             calls.append([f[2] for f in fixes])
             return len(fixes), []
     monkeypatch.setattr(vt, "assets_check_mod", lambda *a: dict(after))

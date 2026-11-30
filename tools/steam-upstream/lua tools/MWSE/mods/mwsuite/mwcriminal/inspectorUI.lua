@@ -231,14 +231,15 @@ buildInspector = function()
             if tIsBl then
                 interop.unblacklistEntity(tBaseId)
                 tes3.messageBox("Unblacklisted '%s' (%s).", tName, tBaseId)
-            else
-                interop.blacklistEntity(tBaseId)
+            elseif interop.blacklistEntity(tBaseId) then
                 if lookTarget.mobile then
                     lookTarget.mobile.isPlayerDetected = false
                     lookTarget.mobile.isPlayerHidden = true
                 end
                 interop.clearSuspicion(lookTarget)
                 tes3.messageBox("Blacklisted '%s' (%s) from stealth detection.", tName, tBaseId)
+            else
+                tes3.messageBox("Hostile creatures cannot be added to the detection blacklist.")
             end
             inspectorUI.refresh()
         end)
@@ -257,12 +258,17 @@ buildInspector = function()
                 local isComp = interop.isCompanion(mob)
                 local isBl = interop.isBlacklisted(mob)
                 local isDet = mob.isPlayerDetected == true
+                -- Stealth Overhaul's sneak crosshair closes on the highest suspicion of any actor, not only on
+                -- full detection, so a partly suspicious actor is listed too
+                local suspicion = (not mob.isDead) and interop.getSuspicion(ref) or 0
 
                 -- Filter out blacklisted entities and companions: ONLY list active detectors!
-                if isDet and not isBl and not isComp then
+                if (isDet or suspicion > 0) and not isBl and not isComp then
                     table.insert(activeDetectors, {
                         ref = ref,
                         mob = mob,
+                        detected = isDet,
+                        suspicion = suspicion,
                         dist = ref.position:distance(tes3.player.position),
                     })
                 end
@@ -275,7 +281,7 @@ buildInspector = function()
     end)
 
     local actHeader = mainBlock:createLabel({
-        text = string.format("Actively Detecting You (%d):", #activeDetectors)
+        text = string.format("Detecting or Suspicious of You (%d):", #activeDetectors)
     })
     actHeader.color = (#activeDetectors > 0)
         and tes3ui.getPalette("health_color")
@@ -331,8 +337,10 @@ buildInspector = function()
             })
             nameLabel.color = tes3ui.getPalette("health_color")
 
+            local status = item.detected and "ALERTED / DETECTING"
+                or string.format("SUSPICIOUS (%d%%)", math.floor(item.suspicion * 100 + 0.5))
             local detLabel = infoCol:createLabel({
-                text = string.format("Status: ALERTED / DETECTING | Distance: %d units", math.floor(item.dist))
+                text = string.format("Status: %s | Distance: %d units", status, math.floor(item.dist))
             })
             detLabel.color = tes3ui.getPalette("journal_finished_quest_color")
 
@@ -343,12 +351,16 @@ buildInspector = function()
 
             local bBtn = btnCol:createButton({ text = "Blacklist" })
             bBtn:register("mouseClick", function()
-                interop.blacklistEntity(baseId)
-                mob.isPlayerDetected = false
-                mob.isPlayerHidden = true
-                interop.clearSuspicion(ref)
-                tes3.messageBox("Blacklisted '%s' (%s).", name, baseId)
-                inspectorUI.refresh()
+                if interop.blacklistEntity(baseId) then
+                    mob.isPlayerDetected = false
+                    mob.isPlayerHidden = true
+                    interop.clearSuspicion(ref)
+                    tes3.messageBox("Blacklisted '%s' (%s).", name, baseId)
+                    inspectorUI.refresh()
+                else
+                    tes3.messageBox("Hostile creatures (fight 50 or more) cannot be added one by one. A creature mod "
+                        .. "can be listed whole on the Detection Plugins tab of mwcriminal's Mod Config menu.")
+                end
             end)
         end
     end
@@ -373,7 +385,7 @@ buildInspector = function()
     end)
 
     local summaryLbl = footer:createLabel({
-        text = string.format("(Custom Blacklisted: %d | Creature Auto-Blacklist: %s)",
+        text = string.format("(Custom Blacklisted: %d | Creature protection: %s)",
             blCount, config.blacklistAllCreatures and "ON" or "OFF")
     })
     summaryLbl.childAlignY = 0.5
@@ -423,7 +435,7 @@ buildBlacklist = function()
     addHeader(mainBlock, "STEALTH DETECTION BLACKLIST")
 
     local sub = mainBlock:createLabel({
-        text = "Entities in this blacklist are completely ignored by stealth detection and cannot reveal you."
+        text = "Entities in this blacklist are ignored by stealth detection and cannot reveal you. Hostile creatures (fight 50 or more) are never ignored, even if listed."
     })
     sub.wrapText = true
     sub.borderBottom = 8
@@ -441,7 +453,7 @@ buildBlacklist = function()
     filterRow.flowDirection = "left_to_right"
 
     local filterBtn = filterRow:createButton({
-        text = string.format("Blacklist All Creatures: [%s]", config.blacklistAllCreatures and "ENABLED" or "DISABLED")
+        text = string.format("Protect Passive Creatures: [%s]", config.blacklistAllCreatures and "ENABLED" or "DISABLED")
     })
     filterBtn.autoWidth = true
     filterBtn.autoHeight = true
@@ -449,17 +461,17 @@ buildBlacklist = function()
         config.blacklistAllCreatures = not config.blacklistAllCreatures
         mwse.saveConfig("mwcriminal", config)
         if config.blacklistAllCreatures then
-            tes3.messageBox("All creatures are now blacklisted from stealth detection.")
+            tes3.messageBox("Creature followers and passive creatures (fight 30 or less) are now sneak-witness protected. Hostile creatures still detect you.")
         else
-            tes3.messageBox("Creatures will now detect sneaking normally.")
+            tes3.messageBox("Only listed actors and included followers are protected. Hostile creatures still detect you.")
         end
         inspectorUI.refreshBlacklist()
     end)
 
     local filterLbl = filterRow:createLabel({
         text = config.blacklistAllCreatures
-            and "  (All animals, monsters, roosters, and ambient critters are ignored)"
-            or "  (Creatures detect sneaking normally. Click to ignore all creatures.)"
+            and "  (Creature followers and passive creatures (fight 30 or less) are sneak-witness protected; hostile creatures still detect you.)"
+            or "  (Click to protect creature followers and passive creatures (fight 30 or less) as sneak witnesses. Hostile creatures still detect you.)"
     })
     filterLbl.childAlignY = 0.5
     filterLbl.color = config.blacklistAllCreatures
@@ -502,10 +514,13 @@ buildBlacklist = function()
     addBtn:register("mouseClick", function()
         local raw = manualInputText:match("^%s*(.-)%s*$")
         if raw and raw ~= "" then
-            interop.blacklistEntity(raw)
-            tes3.messageBox("Added '%s' to detection blacklist.", raw:lower())
-            manualInputText = ""
-            inspectorUI.refreshBlacklist()
+            if interop.blacklistEntity(raw) then
+                tes3.messageBox("Added '%s' to detection blacklist.", raw:lower())
+                manualInputText = ""
+                inspectorUI.refreshBlacklist()
+            else
+                tes3.messageBox("Hostile creatures cannot be added to the detection blacklist.")
+            end
         end
     end)
 

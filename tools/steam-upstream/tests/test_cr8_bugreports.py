@@ -100,6 +100,7 @@ def test_pluginless_mesh_replacer_texture_is_attributed_to_the_mod(tmp_path):
         mesh_exists=lambda v: True,
         missing_textures=lambda v: [r"oaab\water\tr_water11.dds"],
         find_orphaned=lambda *a, **k: None,
+        same_name_texture=lambda v: None,
         norm=m.ModelAssets.norm,
         mesh_loose={r"f\furn_well00.nif": str(dst)},
         mesh_bsa={},

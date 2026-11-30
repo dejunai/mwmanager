@@ -17,6 +17,7 @@
     lowered. Work happens only in a cell a list names, as you enter it; once every listed item found there is
     handled the cell is marked done in the save and never checked again in that playthrough. Without the list (or
     with one made before a patch was rebuilt) no item is checked: one line in MWSE.log says so.
+    The Mod Config menu's Listed Items page shows that list by plugin and cell (read only when it is opened).
 
     With MWSE\config\mwfloatfix_rescue.json (written by mwdialog_check --fix) each person it lists who is
     under water near that spot in this save is put back on their footing, once per save: a save keeps where
@@ -1009,8 +1010,8 @@ event.register(tes3.event.modConfigReady, function()
     template:createExclusionsPage({
         label = "Moved / Never move",
         description = "Items this mod has lowered are listed on the right.\n\n"
-            .. "• Click an item on the right to put it on the Never move list: it is left alone from now on, and put back where its mod placed it if it was lowered.\n"
-            .. "• Click an item on the left to allow it to be moved again.",
+            .. "- Click an item on the right to put it on the Never move list: it is left alone from now on, and put back where its mod placed it if it was lowered.\n"
+            .. "- Click an item on the left to allow it to be moved again.",
         leftListLabel = "Never move",
         rightListLabel = "Moved before (allowed)",
         showAllBlocked = true,
@@ -1050,5 +1051,33 @@ event.register(tes3.event.modConfigReady, function()
         tes3.messageBox(e and ("Back in every game: " .. e.id .. " (" .. e.cell .. ")") or "The list is empty.")
         pcall(refreshList)
     end })
+
+    -- the items the list names, by plugin and cell (read from the file only when the page is opened)
+    local okList, listPages = pcall(require, "suitelistpages")
+    if okList then
+        listPages.createListPage(template, {
+            label = "Listed Items",
+            configName = "mwfloatfix_data",
+            noun = "items",
+            describe = function(e)
+                local why = (type(e.why) == "string" and e.why ~= "") and ("  -  " .. e.why) or ""
+                return listPages.objectName(e.id) .. why .. listPages.position(e)
+            end,
+            summary = function(data, total, nMods, nCells)
+                return string.format("%d item(s) in %d cell(s), from %d plugin(s), listed %s. These loose items could "
+                    .. "float because something under them moved or changed; each one is checked once, the first "
+                    .. "time you visit its place. Each plugin below placed the items under it. %s", total, nCells,
+                    nMods, tostring(data.generated or "?"), floatList
+                        and "The fix is using this list."
+                        or "The fix is NOT using this list right now: it doesn't match your current patches (the "
+                            .. "reason is in MWSE.log). Run mwdialog_check --fix or --cell-conflicts again.")
+            end,
+            missing = "There is no MWSE\\config\\mwfloatfix_data.json yet. mwdialog_check --fix (or --cell-conflicts) "
+                .. "writes it, and this page lists the items in it.",
+            empty = "mwfloatfix_data.json lists no items: nothing is checked.",
+        })
+    else
+        mwse.log("[mwfloatfix] the list page is unavailable: %s", tostring(listPages))
+    end
     template:register()
 end)

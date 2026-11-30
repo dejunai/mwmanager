@@ -92,7 +92,10 @@ def test_textures_are_found_the_way_the_game_finds_them(tmp_path):
     assert w._texture_found_by_game("sub\\root.tga") and w._texture_found_by_game("sub\\swap.tga")
     assert w._texture_found_by_game("sub\\bsa.dds") and not w._texture_found_by_game("sub\\deep.dds")
     w._deployed_mesh_textures()
-    assert set(_gen(w)) == {"textures\\sub\\deep.dds"}
+    g = _gen(w)
+    assert set(g) == {"textures\\sub\\deep.dds"}
+    src = g["textures\\sub\\deep.dds"][2].replace("/", "\\").lower()
+    assert src.endswith("textures\\other\\deep.dds")
 
 
 def test_models_inside_a_bsa_are_read_too(tmp_path):
@@ -137,3 +140,111 @@ def test_nothing_missing_means_nothing_planned(tmp_path):
     w = _world(df)
     w._deployed_mesh_textures()
     assert w.generated == [] and not [i for i in w.r.issues if "tex not found" in i[-1]]
+
+
+def test_a_same_name_loose_texture_is_copied_instead_of_a_placeholder(tmp_path):
+    df = tmp_path / "Data Files"
+    _put(df, "Meshes\\o\\contain_ropesphere_01.nif", _nif("tx_rope_net_01.tga"))
+    _put(df, "Textures\\wl\\tx_rope_net_01.dds", b"DDS real net")
+    w = _world(df)
+    w._deployed_mesh_textures()
+    g = _gen(w)
+    assert set(g) == {"textures\\tx_rope_net_01.dds"}
+    src = g["textures\\tx_rope_net_01.dds"][2].replace("/", "\\").lower()
+    assert src.endswith("textures\\wl\\tx_rope_net_01.dds")
+    assert w._texture_found_by_game("wl\\tx_rope_net_01.dds")
+    assert not w._texture_found_by_game("tx_rope_net_01.tga")
+
+
+def test_a_genuinely_missing_texture_still_gets_a_placeholder(tmp_path):
+    df = tmp_path / "Data Files"
+    _put(df, "Meshes\\a.nif", _nif("tx_gone.dds", "tx_gone_nm.dds"))
+    w = _world(df)
+    w._deployed_mesh_textures()
+    g = _gen(w)
+    assert set(g) == {"textures\\tx_gone.dds", "textures\\tx_gone_nm.dds"}
+    assert all(x[2] is None for x in g.values())
+
+
+def test_a_same_name_normal_map_is_copied_not_flattened(tmp_path):
+    df = tmp_path / "Data Files"
+    _put(df, "Meshes\\a.nif", _nif("tx_wood_nm.dds"))
+    _put(df, "Textures\\sub\\tx_wood_nm.dds", b"DDS nrm")
+    w = _world(df)
+    w._deployed_mesh_textures()
+    g = _gen(w)
+    src = g["textures\\tx_wood_nm.dds"][2].replace("/", "\\").lower()
+    assert src.endswith("textures\\sub\\tx_wood_nm.dds")
+
+
+def test_a_same_name_in_a_vortex_folder_is_used(tmp_path):
+    df = tmp_path / "Data Files"
+    _put(df, "Meshes\\a.nif", _nif("tx_rope_net_01.tga"))
+    st = tmp_path / "staging"
+    _put(st, "Sheogorad\\textures\\wl\\tx_rope_net_01.dds", b"DDS staged")
+    w = _world(df, vortex=m.VortexRepo(str(st)))
+    w._deployed_mesh_textures()
+    g = _gen(w)
+    src = g["textures\\tx_rope_net_01.dds"][2]
+    assert src.endswith("tx_rope_net_01.dds") and "Sheogorad" in src
+
+
+def test_a_same_name_in_a_bsa_is_used(tmp_path):
+    df = tmp_path / "Data Files"
+    _put(df, "Meshes\\a.nif", _nif("tx_rope_net_01.tga"))
+    b = df / "Mod.bsa"
+    b.write_bytes(_bsa([("textures\\wl\\tx_rope_net_01.dds", b"DDS bsa net")]))
+    w = _world(df, bsas=[b])
+    w._deployed_mesh_textures()
+    g = _gen(w)
+    src = g["textures\\tx_rope_net_01.dds"][2]
+    assert isinstance(src, tuple) and src[0] == "bsa" and src[4].replace("/", "\\") == "wl\\tx_rope_net_01.dds"
+    log = []
+    item = g["textures\\tx_rope_net_01.dds"]
+    made = m.write_generated(str(df), str(tmp_path), [item], log)
+    assert [x.replace("/", "\\").lower() for x in made] == ["textures\\tx_rope_net_01.dds"]
+    assert (df / "Textures" / "tx_rope_net_01.dds").read_bytes() == b"DDS bsa net"
+
+
+def test_a_generated_stand_in_is_not_used_as_the_same_name_source(tmp_path):
+    # the game doesn't find foo\tx_unique (no root file either); other\tx_unique is only a stand-in
+    df = tmp_path / "Data Files"
+    _put(df, "Meshes\\a.nif", _nif("foo\\tx_unique.dds"))
+    _put(df, "Textures\\other\\tx_unique.dds", b"DDS grey stand-in")
+    w = _world(df)
+    w.assets.generated = {"textures\\other\\tx_unique.dds"}
+    w._deployed_mesh_textures()
+    g = _gen(w)
+    assert set(g) == {"textures\\foo\\tx_unique.dds"}
+    assert g["textures\\foo\\tx_unique.dds"][2] is None
+
+
+def test_loose_same_name_beats_a_bsa_copy(tmp_path):
+    df = tmp_path / "Data Files"
+    _put(df, "Meshes\\a.nif", _nif("tx_x.tga"))
+    _put(df, "Textures\\wl\\tx_x.dds", b"DDS loose")
+    b = df / "Mod.bsa"
+    b.write_bytes(_bsa([("textures\\other\\tx_x.dds", b"DDS bsa")]))
+    w = _world(df, bsas=[b])
+    w._deployed_mesh_textures()
+    src = _gen(w)["textures\\tx_x.dds"][2]
+    assert isinstance(src, str) and src.replace("/", "\\").lower().endswith("textures\\wl\\tx_x.dds")
+
+
+def test_write_generated_upgrades_a_recorded_placeholder_from_a_same_name_source(tmp_path):
+    df = tmp_path / "Data Files"
+    rel = os.path.join("Textures", "tx_rope_net_01.dds")
+    log = []
+    made = m.write_generated(str(df), str(tmp_path), [(rel, "model 'a.nif'", None, "A.esp")], log)
+    assert made == [rel]
+    ph = (df / rel).read_bytes()
+    assert len(ph) == 192
+    src = tmp_path / "wl_tx_rope_net_01.dds"
+    src.write_bytes(b"DDS real net data!!")
+    made2 = m.write_generated(str(df), str(tmp_path), [(rel, "model 'a.nif'", str(src), "A.esp")], log)
+    assert made2 == [rel]
+    assert (df / rel).read_bytes() == b"DDS real net data!!"
+    (df / rel).write_bytes(b"not our stand-in")
+    made3 = m.write_generated(str(df), str(tmp_path), [(rel, "model 'a.nif'", str(src), "A.esp")], log)
+    assert made3 == []
+    assert (df / rel).read_bytes() == b"not our stand-in"

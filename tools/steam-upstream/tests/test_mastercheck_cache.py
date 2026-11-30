@@ -7,7 +7,7 @@ import re
 import zipfile
 
 from conftest import m, plugin
-from test_mastercheck import cont, game  # noqa: F401  (fixture)
+from test_mastercheck import cache_file, cont, game  # noqa: F401  (fixture)
 
 mc = m.mastercheck_module()
 DRIVE_OR_ABS = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]")
@@ -35,7 +35,7 @@ def _run(g, df, staging, dl, *extra):
     m.main([str(df), "--plugins", "Morrowind.esm", "Fooland.esp", "Fooland Patch.esp", "--no-vortex",
             "--vortex-dir", str(staging), "--vortex-downloads", str(dl), "--fix-log", str(g / "mwdialog_fixes.log"),
             *extra])
-    return (g / mc.CACHE_FILE).read_text(encoding="utf-8")
+    return cache_file(g).read_text(encoding="utf-8")
 
 
 def test_cache_is_written_with_tagged_paths_and_read_back(game, tmp_path, monkeypatch):
@@ -57,9 +57,9 @@ def test_old_absolute_entries_still_load_and_are_stored_tagged(game, tmp_path, m
     staging, dl, arc = _setup(g, df, tmp_path)
     tagged = json.loads(_run(g, df, staging, dl))
     bases = {"game": str(g), "staging": str(staging), "downloads": str(dl)}
-    old = mc.load_cache(str(g / mc.CACHE_FILE), bases)          # the paths as an older version wrote them
+    old = mc.load_cache(str(cache_file(g)), bases)          # the paths as an older version wrote them
     assert all(os.path.isabs(k.rsplit("|", 3)[0]) for k in old["archives"])
-    (g / mc.CACHE_FILE).write_text(json.dumps(old), encoding="utf-8")
+    cache_file(g).write_text(json.dumps(old), encoding="utf-8")
     monkeypatch.setattr(mc, "plugins_in_archive", lambda *a, **k: (_ for _ in ()).throw(AssertionError("re-read")))
     again = json.loads(_run(g, df, staging, dl))
     assert again["archives"] == tagged["archives"] and again["logs"].keys() == tagged["logs"].keys()
@@ -75,7 +75,7 @@ def test_paths_outside_every_folder_are_kept_and_named(game, tmp_path, capsys):
     capsys.readouterr()
     m.main([str(df), "--plugins", "Morrowind.esm", "Fooland.esp", "Fooland Patch.esp", "--no-vortex",
             "--vortex-dir", str(staging), "--vortex-downloads", str(dl), "--fix-log", str(log)])
-    cache = json.loads((g / mc.CACHE_FILE).read_text(encoding="utf-8"))
+    cache = json.loads(cache_file(g).read_text(encoding="utf-8"))
     assert os.path.normcase(str(log)) in cache["logs"]
     assert "path(s) under none of the game, staging and download folders" in " ".join(capsys.readouterr().err.split())
 
@@ -86,7 +86,7 @@ def test_a_tag_with_no_folder_this_run_is_left_alone(game, tmp_path):
     before = json.loads(_run(g, df, staging, dl))
     m.main([str(df), "--plugins", "Morrowind.esm", "Fooland.esp", "Fooland Patch.esp", "--no-vortex",
             "--no-archive-lookup", "--fix-log", str(g / "mwdialog_fixes.log")])
-    after = json.loads((g / mc.CACHE_FILE).read_text(encoding="utf-8"))
+    after = json.loads(cache_file(g).read_text(encoding="utf-8"))
     assert after["archives"] == before["archives"]               # still downloads:..., not lost or broken
 
 

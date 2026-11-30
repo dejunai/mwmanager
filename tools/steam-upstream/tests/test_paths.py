@@ -2,6 +2,7 @@
 import os
 import re
 import stat
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -43,13 +44,29 @@ def _in_repo():
     return (SCAN_ROOT / ".git").exists()
 
 
+def _git_files():
+    """Files git tracks or would add (not gitignored), relative and lower-cased; None when git can't say.
+    Scratch output the tools or a session leave in an ignored folder (reports\\, generated\\, diag\\) is
+    this machine's, not repo code."""
+    try:
+        out = subprocess.run(["git", "-C", str(SCAN_ROOT), "ls-files", "-z", "--cached", "--others",
+                              "--exclude-standard"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=60, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {os.path.normcase(os.path.normpath(f)) for f in out.decode("utf-8", "replace").split("\0") if f}
+
+
 def _iter_code_files():
     repo = _in_repo()
+    known = _git_files() if repo else None
     for root, dirs, files in os.walk(SCAN_ROOT):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for fn in files:
             p = Path(root) / fn
             rel = p.relative_to(SCAN_ROOT).parts
+            if known is not None and os.path.normcase(os.path.join(*rel)) not in known:
+                continue
             if p.suffix.lower() not in CODE_SUFFIXES and p.name not in {".gitignore"}:
                 continue
             if not repo and not ((len(rel) == 1 and SHIPPED.match(p.name)) or (len(rel) == 2 and rel[0] in SHIPPED_DIRS)):

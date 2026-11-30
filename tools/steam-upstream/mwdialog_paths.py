@@ -68,6 +68,34 @@ def state_path(base, name):
     if not os.path.exists(new) and os.path.exists(old):
         os.replace(old, new)
     return new
+
+
+def game_key(game_dir):
+    """A short name for one game folder, the same on every run: its folder name and a hash of its full path."""
+    game = os.path.abspath(game_dir)
+    tag = re.sub(r"[^A-Za-z0-9_-]+", "_", os.path.basename(game.rstrip("\\/")) or "game").strip("_")[:32] or "game"
+    return f"{tag}-{hashlib.sha1(os.path.normcase(game).encode('utf-8')).hexdigest()[:8]}"
+
+
+CACHE_DIR_ENV = "MWDIALOG_CACHE_DIR"     # a caller's folder for the caches of a game the tools are not installed in
+
+
+def cache_path(base, name):
+    """Where the tools keep `name` when it is a cache (or a dry run's report) they can always rebuild: never the
+    game folder itself. state_path(base, name) when that is somewhere else (installed in the game:
+    conflict-tools\\generated\\; MWManager: its outputs folder), else, for a game folder the tools are not
+    installed in, <folder>\\game-<game_key>\\<name>, where <folder> is $MWDIALOG_CACHE_DIR (a caller's choice, as
+    $MWDIALOG_PLAY_HASHES_DIR and $MWDIALOG_DUMMY_DIR are for their files) or else <tools>\\generated\\ (the folder
+    is made here). A copy an older version left in the game folder is no longer read or written there (delete it
+    when you like)."""
+    routed = state_path(base, name)
+    if os.path.isabs(name) or not is_game_dir(base):
+        return routed
+    if os.path.normcase(os.path.dirname(os.path.abspath(routed))) != os.path.normcase(os.path.abspath(base)):
+        return routed
+    folder = os.path.join(os.environ.get(CACHE_DIR_ENV) or GENERATED_DIR, "game-" + game_key(base))
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, name)
 LUA_TOOLS_DIR = os.path.join(TOOL_DIR, "lua tools")        # the suite's MWSE Lua mods, laid out as in Data Files
 
 

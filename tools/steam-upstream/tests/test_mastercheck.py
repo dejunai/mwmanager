@@ -11,6 +11,12 @@ from conftest import m, plugin, rec, sub, z, misc
 mc = m.mastercheck_module()
 
 
+def cache_file(g):
+    """mwdialog_mastercheck_cache.json: where the tools keep their caches, never in the game folder itself."""
+    import pathlib
+    return pathlib.Path(mc.MP.cache_path(str(g), mc.CACHE_FILE))
+
+
 def cont(id_, items, script=None):
     b = sub("NAME", z(id_)) + sub("MODL", z("m\\box.nif")) + sub("CNDT", struct.pack("<f", 10.0))
     b += sub("FLAG", struct.pack("<I", 8))
@@ -43,7 +49,7 @@ def header(path):
 
 
 def verdicts(g):
-    return json.load(open(g / mc.CACHE_FILE))["verdicts"]
+    return json.load(open(cache_file(g)))["verdicts"]
 
 
 def test_different_mod_is_not_synced_or_stripped_and_can_be_disabled(game, capsys):
@@ -211,7 +217,7 @@ def test_rewritten_header_original_from_the_download_archive(game, tmp_path):
         zf.writestr("00 Core/Fooland Patch.esp", orig)
     m.main([str(df), "--plugins", "Morrowind.esm", "Fooland.esp", "Fooland Patch.esp", "--no-vortex",
             "--vortex-dir", str(staging), "--vortex-downloads", str(dl), "--fix-log", str(g / "mwdialog_fixes.log")])
-    cache = json.load(open(g / mc.CACHE_FILE))
+    cache = json.load(open(cache_file(g)))
     assert any(c["masters"][1] == ["Fooland.esp", 999] for v in cache["archives"].values() for c in v)
     v = cache["verdicts"].get("fooland patch.esp|fooland.esp")
     # all its references line up: a matching master (just another size) is not reported as a mismatch
@@ -323,7 +329,7 @@ def test_archive_cache_round_trips_tagged_and_versioned(tmp_path):
              "archives": {f"{os.path.normcase(arc)}|10|1700000000123456789|fooland.esp":
                           [{"archive": arc, "entry": "Fooland.esp", "masters": [], "refs": [], "defs": [],
                             "links": []}]}}
-    path = str(g / mc.CACHE_FILE)
+    path = str(cache_file(g))
     assert mc.save_cache(path, cache, bases) == []
     raw = open(path, encoding="utf-8").read()
     assert str(dl) not in raw and "downloads:" in raw and '"archives_version": 2' in raw

@@ -58,6 +58,25 @@ yesNo(fight, "escortSelfDefense", "Escorted NPCs only defend themselves",
 yesNo(fight, "escortProtection", "Escorted NPCs can't die",
     "An NPC you are escorting can't be killed: a killing blow knocks them down instead, and they get up once the fight is over.")
 
+-- companion combat controls (dej (dejunai), MWS-33)
+local picky = page:createCategory("Companion Aggression")
+slider(picky, "detectionPercent", "Companion enemy detection: %s%%",
+    "How far away your companions and other followers will pick a fight on their own, as a share of the game's AI "
+        .. "Distance option. 100 leaves it as it is. Lower it and they only go after enemies that come closer; with "
+        .. "'Companions defend the player' on, they join your fight once the enemy is within range. Anyone who attacks "
+        .. "a follower is always fought back.", 10, 100, 5)
+yesNo(picky, "ignorePassive", "Companions leave passive creatures and NPCs alone",
+    "Your companions and other followers don't attack anyone who isn't fighting you or one of them, such as "
+        .. "harmless wildlife walking by. Anything that attacks you or a follower, or that you attack yourself, is "
+        .. "still fair game.")
+yesNo(picky, "waitForPlayer", "Companions wait for you to fight first",
+    "Your companions and other followers don't start a fight until you are in combat. If something attacks you or "
+        .. "them, they still fight back. Attack orders you give through Attend Me always go through.")
+yesNo(picky, "debugLog", "Log companion aggression decisions",
+    "Writes a line to MWSE.log each time one of the three settings above stops a follower from starting a fight "
+        .. "(at most once every 5 seconds for the same pair), and when a follower joins your fight once an enemy is in "
+        .. "range. For troubleshooting; leave it off otherwise.")
+
 local function getFollowers()
     local list = {}
     local seen = {}

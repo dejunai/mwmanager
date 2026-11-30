@@ -153,7 +153,7 @@ MARK = "localpatch"            # what is written into a mod never carries this t
 # missing or unreadable, and a warning is printed.
 OWN_MODS_REL = "mods/mwsuite/ownmods.json"          # under Data Files\\MWSE
 OWN_MODS_FALLBACK = frozenset({
-    "mwcollide", "mwcompanions", "mwconsole", "mwcriminal", "mwcustomclasspersistence",
+    "mwcollide", "mwcompanions", "mwconsole", "mwcriminal", "mwcustomclasspersistence", "mwdialogtrace",
     "mwexitguard", "mwfloatfix", "mwguard", "mwhangwatch", "mwinfoloop",
     "mwmouseguard", "mwperformers", "mwpersonaleffects", "mwplainpaperfix", "mwpluginpatches",
     "mwquicktoggle", "mwsaveguard", "mwsoundfix", "mwsoundguard", "mwstranded", "mwteleportguard",
@@ -406,7 +406,7 @@ REF_FIELDS = {"reference", "target", "mobile", "attacker", "attackerReference", 
               "targetReference", "targetMobile", "actor", "current", "previous"}
 NON_ACTOR_TYPES = {"activator", "alchemy", "ammunition", "apparatus", "armor", "book", "clothing", "container",
                    "door", "ingredient", "light", "lockpick", "miscItem", "probe", "repairItem", "static", "weapon"}
-RULES_REV = 7                  # bump when a rule changes, so cached findings are worked out again
+RULES_REV = 8                  # bump when a rule changes, so cached findings are worked out again
                                # (6: the I1 image-path rule is gone: icons and textures stay as the mod ships them)
 # console-only commands; replacement suggestions follow the guide's table where it has one
 CONSOLE_ONLY = {"togglepov": "tes3.togglePOV() (or tes3.force1stPerson() / tes3.force3rdPerson())",
@@ -465,6 +465,7 @@ def load_config(game_dir=HERE, data_dir=None):
 def cfg_hash(cfg):
     keep = {k: v for k, v in cfg.items() if not k.startswith("_")}
     keep["_known_bugs"] = globals().get("KNOWN_BUGS", [])
+    keep["_known_upgrades"] = globals().get("KNOWN_BUG_UPGRADES", [])
     keep["_rules"] = RULES_REV
     keep["_shim"] = hashlib.sha1(f"{SHIM_V}:{LOG_SHIM_LUA}".encode("latin-1", "replace"), usedforsecurity=False).hexdigest()[:8]
     return hashlib.sha1(json.dumps(keep, sort_keys=True).encode(), usedforsecurity=False).hexdigest()[:12] + f"v{VERSION}"
@@ -1228,6 +1229,7 @@ class FileAnalysis:
                     rule=rule, line=1, what=f"{plugin}: {what}. Only {n} of its {len(got)} parts match: this file "
                     "is neither the version the fix was written for nor the fixed one, so it is left as it is",
                     fix="", conf="report", edits=[], needs=set()))
+        self.findings += known_upgrade_findings(self.src, rel, skip)
 
     def r_sound_query(self):
         """S1: tes3.getSoundPlaying asked about a reference that is not the player. For a loop on a non-actor
@@ -3529,32 +3531,35 @@ KNOWN_BUGS += [
      "\t\tend)", KB13),
 ]
 
-KB14 = ("util.playSound starts a looped R0_moths_fluttering without tes3.getSoundPlaying, and EffectManager:reset() "
+KB14 = ("util.playSound starts a looped R0_moths_fluttering however often it is called, and EffectManager:reset() "
         "(added by KB11) drops activeEffects without tes3.removeSound, so a load or in-game new game plus later "
         "uncull/cellChanged stacks another copy on each lantern (mwsoundguard.log 2026-11-24: dozens of duplicate "
-        "R0_moths_fluttering starts)")
+        "R0_moths_fluttering starts). The mod keeps its own record of the loops it started: tes3.getSoundPlaying "
+        "says a playing loop on a light isn't (mwsoundguard.log 2026-11-29: RUNAWAY on light_com_lantern_02)")
+NM_SOUND_TAIL = ("\ttes3.playSound({\n"
+                 "\t\treference = reference,\n"
+                 "\t\tsound = sound,\n"
+                 "\t\tloop = true,\n"
+                 "\t\tvolume = config.soundVolume,\n"
+                 "\t})\n"
+                 "end\n\n"
+                 "---@param reference tes3reference\n"
+                 "function util.stopSound(reference)\n")
+NM_SOUND_HEAD = ("---@param reference tes3reference\n"
+                 "function util.playSound(reference)\n"
+                 "\tif not config.enableSound then return end\n")
+# the mod's own state: the engine answers "not playing" for a playing loop on a light (mwsoundguard.log 2026-11-29)
+NM_SOUND_FIXED = ("-- local fix: lanterns whose moth loop this mod started; tes3.getSoundPlaying says a playing loop isn't\n"
+                  "local mothLoops = setmetatable({}, { __mode = \"k\" })\n\n"
+                  + NM_SOUND_HEAD
+                  + "\tif not reference or reference.disabled or reference.deleted then return end\n"
+                  "\tif mothLoops[reference] then return end -- local fix: don't stack moth loops\n"
+                  "\tmothLoops[reference] = true\n"
+                  + NM_SOUND_TAIL
+                  + "\tmothLoops[reference] = nil -- local fix: stopped, so it may start again\n")
 KNOWN_BUGS += [
     ("KB14", "Nocturnal Moths", "nocturnal moths/util/init.lua",
-     "function util.playSound(reference)\n"
-     "\tif not config.enableSound then return end\n"
-     "\ttes3.playSound({\n"
-     "\t\treference = reference,\n"
-     "\t\tsound = sound,\n"
-     "\t\tloop = true,\n"
-     "\t\tvolume = config.soundVolume,\n"
-     "\t})\n"
-     "end",
-     "function util.playSound(reference)\n"
-     "\tif not config.enableSound then return end\n"
-     "\tif not reference or reference.disabled or reference.deleted then return end\n"
-     "\tif tes3.getSoundPlaying({ reference = reference, sound = sound }) then return end -- local fix: don't stack moth loops\n"
-     "\ttes3.playSound({\n"
-     "\t\treference = reference,\n"
-     "\t\tsound = sound,\n"
-     "\t\tloop = true,\n"
-     "\t\tvolume = config.soundVolume,\n"
-     "\t})\n"
-     "end", KB14),
+     NM_SOUND_HEAD + NM_SOUND_TAIL, NM_SOUND_FIXED, KB14),
     ("KB14", "Nocturnal Moths", "nocturnal moths/effectmanager.lua",
      "function EffectManager:reset()\n"
      "\tself.activeEffects = {}\n"
@@ -3767,6 +3772,232 @@ KNOWN_BUGS += [
 ]
 KNOWN_BUGS_WHOLE |= {"KB52"}
 
+
+KB53 = ("Animated Dialogue's particle pass (particleController.onRender, every tes3.event.render while "
+        "dialogue is open) caches niParticleSystemController pointers at dialogue start and calls "
+        "controller.target:update on them each frame so particles keep moving while the world is paused. "
+        "A pointer the engine has freed access-violates in matrix33::multiplyMatrix "
+        "(MWSE.log 2026-11-29: crash in particleanimator.lua:12 / particlecontroller.lua:134, "
+        "NiRotatingParticles and NiParticleSystemController Unable to dereference, talking to "
+        "KJS_tomb_guard). The render handler is registered only while dialogue is open, entries whose "
+        "tes3reference is gone or has no sceneNode are dropped, and controllers are re-resolved from the "
+        "live reference.sceneNode only when that sceneNode identity changes; a cached Ni pointer is never "
+        "read to test liveness. Cleanup also runs on MenuDialog close, tes3.event.loaded and cellChanged "
+        "(no rule can express this: the handler must run every render frame while dialogue pauses the "
+        "world, so a general per-frame rule would throttle or wrap it rather than stop it caching "
+        "niParticleSystemController pointers, and reading those pointers to test liveness can itself "
+        "access-violate; only this module can re-resolve from the live tes3reference.sceneNode and "
+        "unregister on dialogue end, MenuDialog close, load and cell change; mwpluginpatches cannot "
+        "see the entry list)")
+# MenuDialog close: MWSE has no uiUnactivated event (core/lib/tes3/event.lua), so tes3.event.uiUnactivated is nil and
+# the first KB53 (2026-11-29) made Animated Dialogue's particle service fail to initialize ("table index is nil",
+# particlecontroller.lua:60). The mod's own dialogueController does it this way: uiActivated filtered on MenuDialog,
+# then registerAfter(tes3.uiEvent.destroy) on the new element. Event-driven: one registration per created MenuDialog.
+_KB53_MENU_HANDLER_OLD = "            [tes3.event.uiUnactivated] = this.onMenuDialogClosed,\n"
+_KB53_MENU_HANDLER_NEW = ("            [tes3.event.uiActivated] = { this.onMenuDialogActivated, { filter = \"MenuDialog\" } },"
+                          " -- local fix (KB53): MenuDialog close\n")
+_KB53_MENU_FUNC_OLD = ("function this.onMenuDialogClosed(e)\n"
+                       "    if e and e.element and e.element.name == \"MenuDialog\" then\n"
+                       "        this.stopDialogueParticles()\n"
+                       "    end\n"
+                       "end\n")
+_KB53_MENU_FUNC_NEW = ("function this.onMenuDialogActivated(e)\n"
+                       "    -- local fix (KB53): watch this MenuDialog's destroy (MWSE has no uiUnactivated event)\n"
+                       "    if e and e.newlyCreated and e.element then\n"
+                       "        e.element:registerAfter(tes3.uiEvent.destroy, this.onMenuDialogClosed)\n"
+                       "    end\n"
+                       "end\n"
+                       "\n"
+                       "function this.onMenuDialogClosed(_)\n"
+                       "    this.stopDialogueParticles()\n"
+                       "end\n")
+KNOWN_BUGS += [
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     "        lifetime = {\n"
+     "            [events.dialogueStarted] = this.onDialogueStarted,\n"
+     "            [events.dialogueEnded]   = this.onDialogueEnded,\n"
+     "        },\n",
+     "        lifetime = {\n"
+     "            [events.dialogueStarted] = this.onDialogueStarted,\n"
+     "            [events.dialogueEnded]   = this.onDialogueEnded,\n"
+     "            [tes3.event.loaded] = this.stopDialogueParticles, -- local fix (KB53): drop cached particle controllers on load\n"
+     "            [tes3.event.cellChanged] = this.stopDialogueParticles,\n"
+     + _KB53_MENU_HANDLER_NEW +
+     "        },\n", KB53),
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     "function this.uninitialize()\n"
+     "    this.eventRegistrar.unregister(this.eventHandlers.lifetime)\n"
+     "end\n",
+     "function this.uninitialize()\n"
+     "    this.stopDialogueParticles() -- local fix (KB53): do not leave a render handler registered\n"
+     "    this.eventRegistrar.unregister(this.eventHandlers.lifetime)\n"
+     "end\n", KB53),
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     "function this.onDialogueStarted(e)\n"
+     "    if not this.settings.particlesEnabled then\n"
+     "        return\n"
+     "    end\n"
+     "\n"
+     "    this.entries = {}\n"
+     "    this.dialogueState = e.dialogueState\n",
+     "function this.onDialogueStarted(e)\n"
+     "    this.stopDialogueParticles() -- local fix (KB53): idempotent start; no leftover render handler\n"
+     "    if not this.settings.particlesEnabled then\n"
+     "        return\n"
+     "    end\n"
+     "\n"
+     "    this.entries = {}\n"
+     "    this.dialogueState = e.dialogueState\n", KB53),
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     "function this.onDialogueEnded()\n"
+     "    this.eventRegistrar.unregister(this.eventHandlers.dialogue)\n"
+     "    this.entries = {}\n"
+     "    this.dialogueState = nil\n"
+     "end\n",
+     "function this.stopDialogueParticles()\n"
+     "    -- local fix (KB53): one stop path for dialogue end, MenuDialog close, load, cell change, and an empty list\n"
+     "    if this.eventRegistrar and this.eventHandlers and this.eventHandlers.dialogue then\n"
+     "        this.eventRegistrar.unregister(this.eventHandlers.dialogue)\n"
+     "    end\n"
+     "    this.entries = {}\n"
+     "    this.dialogueState = nil\n"
+     "end\n"
+     "\n"
+     + _KB53_MENU_FUNC_NEW +
+     "\n"
+     "function this.liveSceneNode(reference)\n"
+     "    -- Never probe cached Ni controllers: a freed pointer access-violates (MWSE.log 2026-11-29).\n"
+     "    -- pcall the tes3reference property reads; a freed reference can raise the same way.\n"
+     "    if not reference then\n"
+     "        return nil\n"
+     "    end\n"
+     "    local ok, node = pcall(function()\n"
+     "        if reference.deleted or reference.disabled then\n"
+     "            return nil\n"
+     "        end\n"
+     "        return reference.sceneNode\n"
+     "    end)\n"
+     "    if not ok then\n"
+     "        return nil\n"
+     "    end\n"
+     "    return node\n"
+     "end\n"
+     "\n"
+     "function this.onDialogueEnded()\n"
+     "    this.stopDialogueParticles()\n"
+     "end\n", KB53),
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     "function this.onReferenceInvalidated(e)\n"
+     "    for i = #this.entries, 1, -1 do\n"
+     "        if this.entries[i].reference == e.reference then\n"
+     "            table.remove(this.entries, i)\n"
+     "        end\n"
+     "    end\n"
+     "end\n",
+     "function this.onReferenceInvalidated(e)\n"
+     "    for i = #this.entries, 1, -1 do\n"
+     "        if this.entries[i].reference == e.reference then\n"
+     "            table.remove(this.entries, i)\n"
+     "        end\n"
+     "    end\n"
+     "    if #this.entries == 0 then\n"
+     "        this.stopDialogueParticles() -- local fix (KB53)\n"
+     "    end\n"
+     "end\n", KB53),
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     "function this.onRender()\n"
+     "    if this.dialogueState.paused then\n"
+     "        return\n"
+     "    end\n"
+     "\n"
+     "    local delta = tes3.worldController.deltaTime\n"
+     "\n"
+     "    for i = 1, #this.entries do\n"
+     "        local entry = this.entries[i]\n"
+     "        if entry.reference.sceneNode then\n"
+     "            this.particleAnimator.update(entry.controllers, delta)\n"
+     "        end\n"
+     "    end\n"
+     "end\n",
+     "function this.onRender()\n"
+     "    -- local fix (KB53): must run every render frame while dialogue pauses the world, but never\n"
+     "    -- dereference a cached Ni controller to test liveness (that itself access-violates).\n"
+     "    if not this.dialogueState or this.dialogueState.paused then\n"
+     "        return\n"
+     "    end\n"
+     "\n"
+     "    local delta = tes3.worldController.deltaTime\n"
+     "\n"
+     "    for i = #this.entries, 1, -1 do\n"
+     "        local entry = this.entries[i]\n"
+     "        local sceneNode = this.liveSceneNode(entry.reference)\n"
+     "        if not sceneNode then\n"
+     "            table.remove(this.entries, i)\n"
+     "        else\n"
+     "            if sceneNode ~= entry.sceneNode then\n"
+     "                local controllers = this.particleResolver.resolve(sceneNode)\n"
+     "                if #controllers == 0 then\n"
+     "                    table.remove(this.entries, i)\n"
+     "                else\n"
+     "                    entry.sceneNode = sceneNode\n"
+     "                    entry.controllers = controllers\n"
+     "                    this.particleAnimator.update(controllers, delta)\n"
+     "                end\n"
+     "            else\n"
+     "                this.particleAnimator.update(entry.controllers, delta)\n"
+     "            end\n"
+     "        end\n"
+     "    end\n"
+     "\n"
+     "    if #this.entries == 0 then\n"
+     "        this.stopDialogueParticles()\n"
+     "    end\n"
+     "end\n", KB53),
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     "function this.addEntry(reference)\n"
+     "    local controllers = this.particleResolver.resolve(reference.sceneNode --[[@as niNode]])\n"
+     "    if #controllers == 0 then\n"
+     "        return\n"
+     "    end\n"
+     "\n"
+     "    this.entries[#this.entries + 1] = {\n"
+     "        reference = reference,\n"
+     "        controllers = controllers\n"
+     "    }\n"
+     "end\n",
+     "function this.addEntry(reference)\n"
+     "    local sceneNode = this.liveSceneNode(reference) -- local fix (KB53): resolve from the live sceneNode only\n"
+     "    if not sceneNode then\n"
+     "        return\n"
+     "    end\n"
+     "    local controllers = this.particleResolver.resolve(sceneNode)\n"
+     "    if #controllers == 0 then\n"
+     "        return\n"
+     "    end\n"
+     "\n"
+     "    this.entries[#this.entries + 1] = {\n"
+     "        reference = reference,\n"
+     "        sceneNode = sceneNode,\n"
+     "        controllers = controllers\n"
+     "    }\n"
+     "end\n", KB53),
+]
+KNOWN_BUGS_WHOLE |= {"KB53"}
+
+# Our own earlier Known Bugs output that was wrong and is already on disk (luafix patches in place, so a file it
+# patched before no longer holds the original text a rule looks for). (rule, owner, path, exact earlier output,
+# current output, why). Every part of a rule must match or none is applied; the rule keeps its name, so the
+# localpatch header is unchanged. The current output never contains the earlier text, so a second run does nothing.
+KB53_UPGRADE = ("an earlier KB53 registered tes3.event.uiUnactivated, which MWSE does not have: the nil key made "
+                "Animated Dialogue's particle service fail to initialize ('table index is nil', "
+                "particlecontroller.lua:60, MWSE.log 2026-11-29); MenuDialog close now comes from uiActivated "
+                "(filter MenuDialog) and that element's destroy event")
+KNOWN_BUG_UPGRADES = [
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     _KB53_MENU_HANDLER_OLD, _KB53_MENU_HANDLER_NEW, KB53_UPGRADE),
+    ("KB53", "Animated Dialogue", "tauer/animated-dialogue/services/particles/particlecontroller.lua",
+     _KB53_MENU_FUNC_OLD, _KB53_MENU_FUNC_NEW, KB53_UPGRADE),
+]
 
 # ---- Timer safe handles (KR), asked for site by site (2026-11-25). skipKnown (mwguard.json "luafix") turns one off.
 # (KP1-KP4, the frame-drain patches, were removed on 2026-11-26: not bugs; mwpluginpatches has intercepts for KP1, KP2 and KP4.)
@@ -4439,14 +4670,12 @@ def sha(b):
 
 
 def write_in_place(path, data):
-    """Rewrite the file through the same handle (r+b, then truncate): the file keeps its identity (deploy-time use,
-    --core-only). Before deploy (a staged run, mwdialog_staged) a staged file is replaced by a new one instead, so
-    a Vortex hard link into Data Files is broken, never written through, and a write into Data Files is refused."""
+    """Rewrite the file through the same handle (r+b, then truncate): the file keeps its identity, so a Vortex
+    hard link between staging and Data Files stays shared and both copies receive the patch. During a staged run
+    a write whose path is under Data Files is still refused (check_write). Replacing the staged file used to
+    break the link, leave the live copy unpatched, and a later Vortex repair put the old staged file back."""
     if MS.active():
         MS.check_write(path)
-        if MS.must_replace(path):
-            MS.replace_bytes(path, data)               # writes, reads back, then replaces
-            return
     with open(path, "r+b") as f:
         f.seek(0)
         f.write(data)
@@ -4474,6 +4703,29 @@ def _cache(game_dir):
         return None, None
 
 
+def known_upgrade_findings(src, rel, skip=()):
+    """Findings that replace our own earlier, wrong Known Bugs output (KNOWN_BUG_UPGRADES) on a file luafix already
+    patched. A rule's parts apply together or not at all; skipKnown rules are reported, not applied."""
+    groups = {}
+    for rule, plugin, path, old, new, what in KNOWN_BUG_UPGRADES:
+        if rel != path:
+            continue
+        if "\r\n" in src:
+            old, new = old.replace("\n", "\r\n"), new.replace("\n", "\r\n")
+        groups.setdefault(rule, []).append((plugin, old, new, what, src.find(old)))
+    out = []
+    for rule, got in groups.items():
+        if not all(i >= 0 for *_x, i in got):
+            continue
+        off = rule in skip
+        for plugin, old, new, what, i in got:
+            out.append(Finding(rule=rule, line=src.count("\n", 0, i) + 1,
+                               what=f"{plugin}: {what}" + (" (skipKnown: not applied)" if off else ""),
+                               fix="" if off else new, conf="report" if off else "high",
+                               edits=[] if off else [(i, i + len(old), new)], needs=set()))
+    return out
+
+
 def known_text_repair(src, rel, cfg=None):
     """(text, findings): src with the Known Bugs rules for rel applied as plain text, for a file this tool's
     parser rejects (a rule can be what repairs the syntax). Rules in KNOWN_BUGS_WHOLE apply only when every part
@@ -4498,6 +4750,12 @@ def known_text_repair(src, rel, cfg=None):
                                      what=f"{plugin}: {what}", fix=new, conf="high", edits=[(0, 0, "")],
                                      needs=set()))
                 out = out.replace(old, new)
+    ups = [f for f in known_upgrade_findings(out, rel, skip) if f["edits"]]
+    for f in sorted(ups, key=lambda f: f["edits"][0][0], reverse=True):    # from the end: offsets stay valid
+        s, e, t = f["edits"][0]
+        out = out[:s] + t + out[e:]
+        found.append(Finding(rule=f["rule"], line=f["line"], what=f["what"], fix=f["fix"], conf="high",
+                             edits=[(0, 0, "")], needs=set()))
     return out, found
 
 
@@ -5528,8 +5786,8 @@ def _core_only_main(args, ap):
     return doc["exit_code"]
 
 # ---------------------------------------------------------------------------------------------- CLI
-def main(argv=None):
-    MT.install()
+def luafix_parser():
+    """The mwdialog_luafix CLI parser (also read by conflict_tools_gui)."""
     ap = MT.parser(description="Check MWSE Lua mods for bad habits and patch the safe ones.")
     ap.add_argument("--version", action="version", version=mwdialog_version.version_label("mwdialog_luafix"))
     ap.add_argument("paths", nargs="*", help="staged mod folders or files (default: every staged mod with an MWSE "
@@ -5560,6 +5818,12 @@ def main(argv=None):
                          "applied / already patched / nothing matches; 1: another tool holds the lock; 2: a file "
                          "was refused; 3: partial match, nothing written; 4: no such folder")
     ap.add_argument("--dry-run", action="store_true", help="with --core-only: only check, write nothing")
+    return ap
+
+
+def main(argv=None):
+    MT.install()
+    ap = luafix_parser()
     args = ap.parse_args(argv)
     # --json - prints the result on stdout; the run header goes to stderr
     label = mwdialog_version.version_label("mwdialog_luafix")

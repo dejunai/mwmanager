@@ -40,6 +40,7 @@ vortex_tidy_journal.jsonl
 vortex_tidy_journal_intent.json
 vortex_tidy_journal_intent.json.tmp
 mwdialog_luafix_journal.jsonl
+mwdialog_ascii_journal.jsonl
 mwdialog_luafix_known_bugs.txt
 .mwdialog*.tmp
 .*.tmp

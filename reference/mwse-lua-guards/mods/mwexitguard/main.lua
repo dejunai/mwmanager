@@ -3,25 +3,18 @@
     Part of the mwsuite.
 
     Eliminates Morrowind's notorious on-exit freeze and d3d8.dll / MGE XE renderer unloading crash.
-    Intercepts MenuOptions exit, MenuMessage exit confirmation, and Alt+F4 to terminate the process
-    immediately via Win32 ExitProcess(0), allowing Windows to reclaim all heap and GPU resources in 0 ms.
+    Intercepts MenuOptions exit, MenuMessage exit confirmation, and Alt+F4 to end the process immediately
+    (exit.lua: TerminateProcess, so no DLL's shutdown code runs; ExitProcess still ran MGE XE's and crashed).
 
     newgame.lua (own switch, blockNewGameInSession, independent of enabled): once a game has been loaded in this
     session, New Game is blocked until Morrowind is restarted, because MGE XE does not reset in-session.
 ]]--
 
 local config = require("mwexitguard.config")
-
-local ffi = require("ffi")
-ffi.cdef[[
-    void ExitProcess(unsigned int uExitCode);
-]]
+local exit = require("mwexitguard.exit")
 
 local function fastExit()
-    if config.logToMWSE then
-        mwse.log("[mwexitguard] Terminating process cleanly via ExitProcess(0).")
-    end
-    ffi.C.ExitProcess(0)
+    exit.now("Exit Guard")
 end
 
 local function promptExit()

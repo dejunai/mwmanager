@@ -88,10 +88,25 @@ def test_the_real_manifest_ships_no_test_or_dev_file():
     assert not any("/mwse/core/" in d.lower() for _r, d in files)
     dests = {d for _r, d in files}
     assert {"vortex_tidy.py", "mwdialog_check.py", "README.md", "LICENSE", "docs/MORE_INFO.md"} <= dests
+    assert {"gui/conflict_tools_gui.py", "gui/Conflict Tools GUI.bat"} <= dests
+    assert not any(d.lower().startswith("gui/tests/") for d in dests)
     assert "docs/CHANGES.md" not in dests and "docs/OFF-LAYOUT.md" not in dests and "docs/LUA-DEBUGGING.md" not in dests
     assert {"docs/dev/OFF-LAYOUT.md", "docs/dev/LUA-DEBUGGING.md", "docs/dev/LUA_MOD_BUGS.md"} <= dests
     assert "vortex_tidy_blacklist.txt" not in dests
     assert "mwdialog_auto-merge.blacklist.txt" not in dests
+
+
+def test_release_zip_excludes_the_untested_gui():
+    # The checkbox GUI deploys with deploy.py but stays out of the player zip until tested.
+    release = pytest.importorskip("release")
+    dep = load()
+    ship = dep.ship_list(dep.tracked_files(SRC), dep.read_manifest(os.path.join(SRC, "deploy_manifest.txt")))
+    dests = {d for _r, d in ship}
+    assert {"gui/conflict_tools_gui.py", "gui/Conflict Tools GUI.bat"} <= dests
+    files = release.release_files(ship)
+    assert files and "mwdialog_check.py" in files
+    assert not any(f.replace("\\", "/").startswith("gui/") for f in files)
+    assert "gui/**" in release.RELEASE_EXCLUDE
 
 
 def test_rules_in_the_manifest_cannot_ship_a_never_file(tmp_path):

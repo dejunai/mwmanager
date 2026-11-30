@@ -14,6 +14,7 @@
     --cell-conflicts: each interior with performers placed in it, and who); anywhere else it does nothing. A listed
     performer not found in the place is logged once a session. Without the list it handles no one, and one line in
     MWSE.log says so. The Mod Config menu can pick again for the place you're in. Off: everyone performs again.
+    Its Listed Performers page shows that list by place (read only when it is opened).
     Performers that an older version hid (disabled) are shown again when their place is next visited.
     Decisions are written to Data Files\MWSE\logs\mwperformers.log.
 
@@ -672,5 +673,32 @@ event.register(tes3.event.modConfigReady, function()
             .. "log file.",
         variable = mwse.mcm.createTableVariable({ id = "log", table = config }),
     })
+    -- the performers the list names, by plugin and place (read from the file only when the page is opened)
+    local okList, listPages = pcall(require, "suitelistpages")
+    if okList then
+        listPages.createListPage(template, {
+            label = "Listed Performers",
+            configName = "mwperformers_data",
+            noun = "performers",
+            byCell = true,                 -- each place is the header, its performers under it with their plugin
+            describe = function(e)
+                local from = (type(e.from) == "string" and e.from ~= "") and e.from or "(unknown plugin)"
+                return listPages.objectName(e.id) .. " - " .. from
+            end,
+            note = "In any place with more than one bard, one of them is picked at random to perform, once for each "
+                .. "playthrough: it stays the same on every visit in that game, and a new game picks again.",
+            summary = function(data, total, nMods, nCells)
+                return string.format("%d performer(s) in %d place(s), from %d plugin(s), listed %s. Each place below "
+                    .. "lists its performers, each with the plugin that placed them (or made them perform). One "
+                    .. "performer per place is %s (Settings page).", total, nCells, nMods,
+                    tostring(data.generated or "?"), config.enabled and "on" or "off")
+            end,
+            missing = "There is no MWSE\\config\\mwperformers_data.json yet. mwdialog_check --fix (or --cell-conflicts) "
+                .. "writes it, and this page lists the performers in it.",
+            empty = "mwperformers_data.json lists no performers: no one is handled.",
+        })
+    else
+        mwse.log("[mwperformers] the list page is unavailable: %s", tostring(listPages))
+    end
     template:register()
 end)

@@ -1,7 +1,8 @@
 """mwsuite.mwsoundfix: bumps MWSF_Epoch on every load, zeroes a patched script's loop flags when its reference
 becomes active again (skipping a reference with no script context yet), and stays idle without the patch.
 Its MCM lists repaired scripts 100 per page, with Previous/Next and a Page X of Y label.
-Plugin names are MCM Category headers (headerColor + font 1); sound lines are indented Info text."""
+Plugin names are MCM Category headers (headerColor + font 1); sound lines are Info text indented by a left border,
+with an ASCII bullet (no UTF-8 no-break spaces: the game's fonts draw their lead byte as a letter)."""
 import os
 import subprocess
 
@@ -20,7 +21,7 @@ tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }), fi
 local m = assert(loadfile("MAIN"))()
 assert(m.PAGE_SIZE == 100)
 assert(m.HEADER_FONT == 1)
-assert(m.SOUND_INDENT == "\194\160\194\160\194\160\194\160- ")
+assert(m.SOUND_INDENT == "- ", "ASCII bullet; the indent is the label border")
 local function check(total, page, want)
   local n = m.paginate(total, page)
   for k, v in pairs(want) do
@@ -38,7 +39,7 @@ check(201, 3, { page = 3, pages = 3, first = 201, last = 201, hasPrev = true, ha
 print("ok")
 """
 
-# formatPageText / pageGroups: headers, NBSP indent + bullet, blank line between mods, (cont.)
+# formatPageText / pageGroups: headers, ASCII bullet (the indent is a label border), blank line between mods, (cont.)
 FORMATTING = r"""
 event = { register = function() end }
 mwse = { log = function() end, mcm = { createTemplate = function() return { createPage = function() end, register = function() end } end },

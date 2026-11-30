@@ -1,4 +1,5 @@
 local config = require("mwpluginpatches.config")
+local potionDrinkSound = require("mwpluginpatches.patches.potionDrinkSound")
 
 local template = mwse.mcm.createTemplate("Plugin Compatibility Patches")
 template.onClose = function() config.save() end   -- not saveOnClose: config holds functions
@@ -91,7 +92,7 @@ local psCategory = interface:createCategory(string.format("Privileges & Services
 
 psCategory:createYesNoButton({
     label = "Enable Privileges & Services Fixes",
-    description = "Fixes the screen getting stuck black when Privileges & Services' guards act inside interiors added by other mods, and hides the stray '°(target)' topic on ordinary NPCs. Needs a restart.",
+    description = "Fixes the screen getting stuck black when Privileges & Services' guards act inside interiors added by other mods, and hides the stray '(target)' topic on ordinary NPCs. Needs a restart.",
     variable = mwse.mcm.createTableVariable({ id = "pAndSFixesEnabled", table = config }),
 })
 
@@ -178,6 +179,38 @@ mcaCategory:createDropdown({
     variable = mwse.mcm.createTableVariable({ id = "mcaPartySize", table = config }),
 })
 
+-- Morrowind Comes Alive: bar sitters (patches/mcaSitters)
+local mcaSittersCategory = behavior:createCategory(string.format("Morrowind Comes Alive: Bar Sitters%s",
+    getStatusText(config.isMcaActive())))
+
+mcaSittersCategory:createYesNoButton({
+    label = "Seated NPCs Keep Their Facing When Clicked",
+    description = "Small QoL Improvements turns any NPC you click to face you. A seated NPC's pose is "
+        .. "set off from its centre, so the turn swings it off its stool, and the new facing stays. "
+        .. "With this on, the facing is put back right after the click (and again when a menu "
+        .. "closes) for MCA's bar sitters and any NPC with its own animation that stays in place "
+        .. "(Wander distance 0). Others still turn. The click itself is not blocked, so "
+        .. "pickpocketing still works. Neither mod's files are edited. Off unless MCA is active. "
+        .. "Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "mcaSitterFacingEnabled", table = config }),
+})
+
+mcaSittersCategory:createYesNoButton({
+    label = "Lift MCA Eaters onto Their Stool",
+    description = "Eaters (AM\\AM_Eater.nif: MCA's, and Animated Morrowind - Danae's Edits' own, such "
+        .. "as Farys in Pelagiad) are placed on the floor next to a stool or bench, for the original "
+        .. "Animated Morrowind eating pose, which raises the body onto the seat. Danae's Edits and "
+        .. "Repopulated Morrowind also ship another xAM_Eater.kf under the same name that sits at the "
+        .. "actor's own height, so when it wins those eaters sit on the floor with the stool through "
+        .. "them. Which file is deployed is read from the file itself. With this on and that version "
+        .. "deployed, an eater is moved up onto the top of the nearest stool or bench within 16 units, "
+        .. "once, and plays only its seated idle; Repopulated's own eaters are left alone. If MCA's own "
+        .. "eater animation is deployed, nothing changes. MCA's bar drinkers, whose animation has no "
+        .. "resting pose and so stand up between drinks, keep their seated drink as their resting pose "
+        .. "until a fight starts. No mod's files are edited. Off unless MCA is active. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "mcaSitterSeatEnabled", table = config }),
+})
+
 -- SECTION 6: EBONHEART UNDERWORKS
 local euCategory = setups:createCategory(string.format("Ebonheart Underworks: AutoStartup%s", getStatusText(config.isEbonheartUnderworksActive())))
 
@@ -218,6 +251,34 @@ talesCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "talesHandwritingFixEnabled", table = config }),
 })
 
+-- SECTION 11b: BITTER AND BLIGHTED
+local bitterCategory = quests:createCategory(string.format("Bitter and Blighted: Dialogue Fix%s",
+    getStatusText(config.isBitterAndBlightedActive())))
+
+bitterCategory:createYesNoButton({
+    label = "Hide 'Abaesen-Pulu Egg Mine' Topic After the Quest",
+    description = "Once you have finished Bitter and Blighted (cured the queen, killed her, or turned Arrille down), people in Seyda Neen stop offering the 'Abaesen-Pulu Egg Mine' topic. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "bitterAndBlightedTopicFixEnabled", table = config }),
+})
+
+-- SECTION 11c: GUILD OF VAMPIRE HUNTERS
+local mertaCategory = quests:createCategory(string.format("Guild of Vampire Hunters: Kill Merta%s",
+    getStatusText(config.isGuildOfVampireHuntersActive())))
+
+mertaCategory:createYesNoButton({
+    label = "Don't Complete 'Kill Merta' From the Rumor, and Hide It From Ordinators and NoLore Speakers",
+    description = "Guild of Vampire Hunters flags the rumor stage of Vampire Hunters: Kill Merta as "
+        .. "Finished, so hearing that a hunter guild is opening in Vivec completes the quest. With this "
+        .. "on, the rumor's Journal VH_Merta 1 is run as SetJournalIndex VH_Merta 1: the quest moves on "
+        .. "so the rumor is not repeated, but no journal entry is added and nothing announces the quest "
+        .. "as started or finished. The quest starts properly when Daydrasi gives it. The same rumor is "
+        .. "also hidden from Ordinators (the plugin only checks class Ordinator, so YAGD's Guard-class "
+        .. "ordinators such as SP_ordinator wan could tell it; speakers are matched by name and by id) "
+        .. "and from speakers whose script has a NoLore local, as vanilla rumors are. Guild of Vampire "
+        .. "Hunters' files are not edited. Off unless that plugin is installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "killMertaFixEnabled", table = config }),
+})
+
 -- SECTION 12: TRAINER LOG
 local trainerCategory = quests:createCategory(string.format("Trainer Log: Auto-Unlock Topics%s",
     getStatusText(config.isTrainerLogActive())))
@@ -253,6 +314,123 @@ graphicHerbalismCategory:createSlider({
     step = 1,
     jump = 5,
     variable = mwse.mcm.createTableVariable({ id = "herbRespawnDays", table = config }),
+})
+
+-- Glow in the Dahrk: window lights
+local gitdLightsCategory = behavior:createCategory(string.format("Glow in the Dahrk: Window Lights%s",
+    getStatusText(config.isGlowInTheDahrkInstalled())))
+
+gitdLightsCategory:createYesNoButton({
+    label = "Keep Interior Window Lights from Stacking",
+    description = "Glow in the Dahrk adds a light to interior windows. If you leave a building and come back while "
+        .. "it is still in memory, that light can be added again on top of the last one, so the window (and its "
+        .. "sunrays) get brighter on each visit. With this on, each window keeps a single light: an existing light "
+        .. "is reused, extras are removed, and the light is taken off the window when you leave. The look of a single "
+        .. "window light is unchanged. Glow in the Dahrk's files are not edited. Off unless Glow in the Dahrk is "
+        .. "installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "gitdWindowLightsEnabled", table = config }),
+})
+
+-- Store Entrance Chimes: ring on exit
+local chimesCategory = behavior:createCategory(string.format("Store Entrance Chimes: Exit Ring%s",
+    getStatusText(config.isStoreEntranceChimesActive())))
+
+chimesCategory:createYesNoButton({
+    label = "Ring Store Entrance Chimes When Leaving",
+    description = "Store Entrance Chimes (R-Zero) rings a shop bell when you walk into a tradehouse or tavern, "
+        .. "and when you activate the chime by hand. The Alternative version no longer rings when you leave. "
+        .. "With this on, walking out through a door near a chime plays one of the same four chime sounds once, "
+        .. "at the door you came out of or beside you. Loads, recall, intervention, and fast travel do not ring it, "
+        .. "and walking in still uses the original chime. Store Entrance Chimes' files are not edited. Off unless "
+        .. "that mod is installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "storeEntranceChimesExitEnabled", table = config }),
+})
+
+-- AFFresh: Warehouse Shipping Log aliases
+local affreshLogCategory = behavior:createCategory(string.format("AFFresh: Warehouse Shipping Log%s",
+    getStatusText(config.isAFFreshActive())))
+
+affreshLogCategory:createYesNoButton({
+    label = "Any Warehouse Shipping Log Counts for Raflod's Book Fetch",
+    description = "AFFresh's fetch-a-book quest from Raflod the Braggart only accepts the vanilla "
+        .. "Warehouse Shipping Log (bk_Warehouse_log). Other mods put a book of the same name in the "
+        .. "Census and Excise Office or the warehouse under a different id, so that copy does not count. "
+        .. "With this on, any book named exactly Warehouse Shipping Log is accepted: the turn-in line is "
+        .. "offered at journal stage 10, and those copies are treated as bk_Warehouse_log so RemoveItem "
+        .. "and the two-copy bonus use the combined count. AFFresh's files are not edited. Off unless "
+        .. "AFFresh is installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "affreshShippingLogEnabled", table = config }),
+})
+
+-- Immersive Travel: hide mid-travel save warning for autosaves
+local itSaveCategory = behavior:createCategory(string.format("Immersive Travel: Saving While Travelling%s",
+    getStatusText(config.isImmersiveTravelInstalled())))
+
+itSaveCategory:createYesNoButton({
+    label = "Hide the Travel Save Warning for Autosaves",
+    description = "Immersive Travel (rfuzzo) blocks saving while you are on a gondola, silt strider, or other "
+        .. "mount, and shows 'You cannot save the game while travelling'. An autosave from Sophisticated Save "
+        .. "System, or the engine autosave, can fire mid-trip and bring that box up on its own. With this on, "
+        .. "an autosave during a trip is still blocked, but the message is hidden. A save from the menu or a "
+        .. "quicksave still shows it. Immersive Travel's files are not edited. Off unless Immersive Travel is "
+        .. "installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "immersiveTravelAutosaveEnabled", table = config }),
+})
+
+-- Immersive Travel: Take me to... refuses like vanilla Travel when a Service Refusal applies
+local itHoursCategory = behavior:createCategory(string.format("Immersive Travel: Service Refusal%s",
+    getStatusText(config.isImmersiveTravelInstalled())))
+
+itHoursCategory:createYesNoButton({
+    label = "Take me to... Refuses When Travel is Refused",
+    description = "Immersive Travel (rfuzzo) adds a Take me to... option whenever the speaker has "
+        .. "travel destinations, even when a Service Refusal line would block vanilla travel: Sorry "
+        .. "We're Closed night hours, or vanilla cases such as Blatta Hateria before the Holamayan trip. "
+        .. "With this on, both Travel and Take me to... always stay in the menu. Clicking Take me to... "
+        .. "asks the engine's own Travel service check (the one the vanilla Travel button makes, Service "
+        .. "Refusal lines from any plugin included). If it refuses, Immersive Travel is not started and "
+        .. "the NPC gives the same refusal reply in the dialogue that the vanilla Travel button gives. "
+        .. "With no vanilla Travel button, a short generic refusal is shown in the dialogue instead. "
+        .. "Nothing is checked when the menu opens, and this patch never reads a refusal's text itself, "
+        .. "so Hide the Skooma reacts only as it does to a vanilla Travel click. "
+        .. "Vanilla Travel, mid-trip saving, and the Saving While Travelling option above are left "
+        .. "alone. Immersive Travel's files are not edited. Off unless Immersive Travel is "
+        .. "installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "immersiveTravelHoursEnabled", table = config }),
+})
+
+-- Potion drinking sound: gulp samples, or the game's Drink sound
+local potionDrinkStatus = potionDrinkSound.hasGulpSamples() and " [Gulp samples detected]" or " [Vanilla Drink]"
+local potionDrinkCategory = behavior:createCategory("Potion Drinking Sound" .. potionDrinkStatus)
+
+potionDrinkCategory:createYesNoButton({
+    label = "Play a Gulp When Drinking a Potion",
+    description = "Drinking a potion from the inventory paper doll, by using it in the inventory, or with a "
+        .. "quick key should play a gulp, not the same glass clink used when you pick the bottle up. "
+        .. "Character Sound Overhaul and Impact Sounds already include gulp samples, but they play the "
+        .. "pickup or put-down clink on that path and stop the game's Drink sound. With this on, that "
+        .. "consume is claimed first and a random gulp is played from Sound\\4NM\\PotionDrink or "
+        .. "Sound\\CSO\\items\\potions\\us when those files are present. If they are not, the "
+        .. "game's Drink sound is used instead. Ingredients, pickup, and drop are left alone. Works "
+        .. "with Character Sound Overhaul, Impact Sounds, both, or neither. Those mods' files are not "
+        .. "edited. On by default. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "potionDrinkSoundEnabled", table = config }),
+})
+
+-- Hide Barter when the speaker has no gold and nothing to sell
+local emptyBarterCategory = behavior:createCategory("Empty Merchant Barter")
+
+emptyBarterCategory:createYesNoButton({
+    label = "Hide Barter When the Merchant Has Nothing to Trade",
+    description = "Some NPCs offer Barter with no gold and nothing the game would put in the buy "
+        .. "list, so the menu opens empty. With this on, Barter is hidden when the speaker's "
+        .. "barter gold is 0 and they have no items the engine would currently sell: unequipped "
+        .. "items in their inventory, and items in containers they own in the same cell, of types "
+        .. "they trade. Equipped items, gold coins, bound items, and sold-out restock slots do "
+        .. "not count. A merchant with gold but no stock, or stock but no gold, still offers "
+        .. "Barter. Rechecked when the dialogue menu opens or its service list is rebuilt, not "
+        .. "every frame. On by default. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "emptyBarterHideEnabled", table = config }),
 })
 
 -- SECTION 14: SEYDA NEEN COAST GUARD: CONTRABAND
@@ -490,6 +668,56 @@ hudCategory:createYesNoButton({
         .. "put on or taken off HUD Companion Health Bar's blacklist. They sync when a game loads and when you leave the "
         .. "menus. Its files are not edited. Off unless HUD Companion Health Bar is installed. Needs a restart.",
     variable = mwse.mcm.createTableVariable({ id = "hudCompanionMirrorEnabled", table = config }),
+})
+
+local keepThisCategory = interface:createCategory(string.format("Keep This: Marked Sales%s",
+    getStatusText(config.isKeepThisInstalled())))
+
+keepThisCategory:createYesNoButton({
+    label = "Block Selling Marked Items",
+    description = "Keep This marks items so you don't drop or sell them, but its own sale block often misses an item "
+        .. "once it is in the offer, because it looks for an exact charge and condition. With this on, a marked item "
+        .. "cannot be put into a barter offer, and an offer that already includes one is refused. Marks are Keep This's "
+        .. "own (the star and the mark key). Buying from a merchant is untouched, and so is dropping. Keep This's files "
+        .. "are not edited. Off unless Keep This is installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "keepThisSaleEnabled", table = config }),
+})
+
+-- Mechanics Remastered and Improved Global Map Markers: world-map fast travel
+local mrTravelCategory = interface:createCategory(string.format("Mechanics Remastered: Map Fast Travel%s",
+    getStatusText(config.isMechanicsRemasteredInstalled())))
+
+mrTravelCategory:createYesNoButton({
+    label = "Fast Travel Only to Places You Have Visited",
+    description = "Mechanics Remastered lets you click a place on the world map to fast travel there. Its 'Require "
+        .. "Visited' check also passes for places you only heard about or saw revealed on the map, so it offers travel to "
+        .. "places you have never been. With this on, every outdoor place you walk into is remembered (and the places "
+        .. "Improved Global Map Markers already lists as visited), and travel is only offered to those. Anywhere else gets "
+        .. "'You have not visited this location yet.' Turning off Require Visited in Mechanics Remastered still lets you "
+        .. "travel anywhere. Its files are not edited. Off unless Mechanics Remastered is installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "mrMapTravelVisitedEnabled", table = config }),
+})
+
+local igmmTravelCategory = interface:createCategory(string.format("Improved Global Map Markers: Fast Travel from Icons%s",
+    getStatusText(config.isImprovedGlobalMapMarkersInstalled())))
+
+igmmTravelCategory:createYesNoButton({
+    label = "Clicking a Map Icon Fast Travels",
+    description = "Improved Global Map Markers puts an icon over each place you have visited on the world map. The icon "
+        .. "takes the mouse click, so a map fast-travel mod such as Mechanics Remastered never sees it and the place "
+        .. "cannot be travelled to. With this on, a click on the icon (not a drag) is passed on to the map, as if the "
+        .. "place under it had been clicked. The icons look the same and keep their own tooltip. If Improved Global Map "
+        .. "Markers' own 'Fast travel' option is on, its icon asks instead, and places you have not visited are refused. "
+        .. "Its files are not edited. Off unless Improved Global Map Markers is installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "igmmIconTravelEnabled", table = config }),
+})
+
+igmmTravelCategory:createYesNoButton({
+    label = "Only Fast Travel to Places with a Map Icon",
+    description = "With both Mechanics Remastered and Improved Global Map Markers, fast travel is allowed exactly where "
+        .. "an icon is shown: a visited place that has one. Off: any place you have visited, icon or not (a region you "
+        .. "have walked through, for example). Used only while the icon option above is on. Default: on.",
+    variable = mwse.mcm.createTableVariable({ id = "mapTravelIconOnlyEnabled", table = config }),
 })
 
 local voicesCategory = interface:createCategory(string.format("Voices of Vvardenfell: Console%s",

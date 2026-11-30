@@ -462,7 +462,7 @@ FLOAT_REST = 0.5                                # left this far over the floor, 
 
 
 def find_float_drops(world, grids, patched, tag_of, model_of, shapes, ours_name, esm_only=frozenset(),
-                     tol=FLOAT_TOLERANCE, max_drop=FLOAT_MAX_DROP):
+                     tol=FLOAT_TOLERANCE, max_drop=FLOAT_MAX_DROP, settled=None):
     """(drops, left) for the loose items in the exterior cells `grids` left hanging over what a plugin their own
     plugin doesn't know took away (float_items, with the patch's versions as the last word): each is put down on
     the highest surface under it, the land or a placed model's collision, when that is between tol and max_drop
@@ -470,6 +470,8 @@ def find_float_drops(world, grids, patched, tag_of, model_of, shapes, ours_name,
     the game, made once in the patch, so it holds in every save and needs no ray test.
       drops: (ref key, cell key, group, block) to write in the patch, with the new height
       left:  what was found and not moved, as text
+    settled: if a list, filled with (cell "#x,y", id, x, y, z) of each item put down (where it is now) or found resting
+    after all, so write_float_data leaves them out of mwfloatfix's list (only `left` is still for the game to check).
     patched: what the patch already changes, cell key -> {ref key: (group, block)}; ours_name: the patch (lower).
     Interiors aren't looked at: Placements reads only the exterior cells."""
     n = len(world.names)
@@ -501,7 +503,7 @@ def find_float_drops(world, grids, patched, tag_of, model_of, shapes, ours_name,
         if len(lv) > 1:
             land_v[g] = [(pi, world.names[pi], first_sub(world._record(pi, off), b"VHGT")) for pi, _d, off in lv]
     found = float_items(ref_hist, land_v, world.knows, tag_of, tol=tol, ours=frozenset({ours_name}),
-                        esm_only=frozenset(esm_only))
+                        esm_only=frozenset(esm_only), model_of=model_of)
     surfaces = surfaces_of(world, patched, tag_of, model_of, shapes)
     drops, left = [], []
     for ck, hits in sorted(found.items()):
@@ -524,6 +526,8 @@ def find_float_drops(world, grids, patched, tag_of, model_of, shapes, ours_name,
             h, what, _tag = max((now.floor(px, py, bottom + tol) for px, py in probes), key=lambda f: f[0])
             gap = bottom - h
             if gap <= tol:
+                if settled is not None:
+                    settled.append((ck,) + k)
                 continue                                  # resting on something after all
             cant_tell = now.unreadable(x, y)
             if cant_tell:
@@ -536,12 +540,100 @@ def find_float_drops(world, grids, patched, tag_of, model_of, shapes, ours_name,
                 left.append(f"{where}: what is under it ({what}) is under water")
                 continue
             new_z = z - gap + FLOAT_REST
+            if settled is not None:
+                settled.append((ck, k[0], k[1], k[2], int(math.floor(new_z + 0.5))))
             data = next(d for s_, d in blk if s_ == "DATA" and len(d) >= 24)
             data = data[:8] + struct.pack("<f", new_z) + data[12:]
             new = [[s_, data if s_ == "DATA" and len(d) >= 24 else d] for s_, d in blk]
             drops.append((bk, ("e",) + tuple(g), grp, new, f"{where}: down {gap - FLOAT_REST:.0f} onto {what} "
                                                           f"(z {z:.1f} -> {new_z:.1f})"))
     return drops, left
+
+
+# The model's lowest point this far over what is under it: adrift, deleted. A full cell up is never a hanging rope
+# or Baar Dau over Vivec (those float on purpose, 2000-5000 up); between ADRIFT_NOTE and ADRIFT_GAP it is only listed.
+ADRIFT_GAP = 8192.0
+ADRIFT_NOTE = 2048.0
+ADRIFT_STASH = 4                                # this many of one plugin's objects at one height: a stash, on purpose
+ADRIFT_TAGS = frozenset(("STAT", "ACTI", "CONT", "DOOR", "LIGH") + tuple(FLOAT_ITEM_TAGS))
+
+
+def ref_history(world, patched=None):
+    """ref key -> [(plugin index, grid, group, block)] in load order, for every exterior reference of every plugin;
+    the patch's versions (patched: cell key -> {ref key: (group, block)}) last, as plugin index len(world.names).
+    Shared by find_adrift and mwdialog_crosscell."""
+    n = len(world.names)
+    hist = defaultdict(list)
+    for g in list(world.ext_recs):
+        for pi, bk, cell, grp, blk in world.cell(g):
+            hist[bk].append((pi, cell, grp, blk))
+    for ck, refs in (patched or {}).items():
+        if ck[0] == "e":
+            for bk, (grp, blk) in refs.items():
+                hist[bk].append((n, tuple(ck[1:]), grp, blk))
+    for vs in hist.values():
+        vs.sort(key=lambda v: v[0])
+    return hist
+
+
+def find_adrift(world, patched, tag_of, model_of, scripted, named, shapes, gap=ADRIFT_GAP, note=ADRIFT_NOTE):
+    """(gone, left) for the exterior objects left hanging in the sky: the model's lowest point more than `gap` over
+    the highest thing under it (the land, the sea at 0, or another object's collision), in every exterior cell;
+    more than `note` over it is listed in `left`, not deleted.
+    Left alone on purpose: markers and objects without a model, objects with a script or that any script or
+    dialogue names (named(), called only when something is found), actors, objects moved between cells, and
+    stashes (ADRIFT_STASH or more of one plugin's objects at one height, out of sight until a script brings them).
+      gone: (ref key, cell key, group, object id, line) to delete in the patch
+      left: what looks adrift and is not deleted, as text
+    patched: what the patch already changes, cell key -> {ref key: (group, block)}."""
+    land = world.land()
+    hist = ref_history(world, patched)
+    high = []
+    for bk, vs in hist.items():
+        if any(v[3][0][0] == "MVRF" for v in vs):
+            continue                               # moved between cells: left to the game
+        pos, scale, oid, dele = _state([v[3] for v in vs])
+        model = (model_of.get(oid) or "").lower()
+        if dele or not pos or tag_of.get(oid) not in ADRIFT_TAGS or not model or "marker" in model \
+                or "marker" in oid or oid in scripted:
+            continue
+        if pos[2] - max(land(pos[0], pos[1]), 0.0) > note:     # the cheap test first: its origin over the land
+            high.append((bk, vs[-1], pos, scale, oid))
+    if not high:
+        return [], []
+    height = defaultdict(int)
+    for bk, _v, pos, _s, _o in high:
+        height[(bk[0], round(pos[2] / 256))] += 1
+    names = named()
+    surfaces = surfaces_of(world, patched, tag_of, model_of, shapes)
+    gone, left = [], []
+    for bk, (_pi, cell, grp, _blk), pos, scale, oid in sorted(high, key=lambda h: (str(h[0][0]), h[0][1])):
+        if height[(bk[0], round(pos[2] / 256))] >= ADRIFT_STASH or oid in names:
+            continue
+        x, y, z = pos[:3]
+        where = f"{oid} at ({x:.0f}, {y:.0f}, {z:.0f}), placed by {bk[0]}"
+        if shapes.triangles(model_of[oid]) is None:
+            left.append(f"{where}: its model can't be read")
+            continue
+        box = shapes.placed(tuple(pos), scale, model_of[oid])     # None: a model with nothing solid (an effect)
+        x1, x2, y1, y2, bottom = box[1][:5] if box else (x, x, y, y, z)
+        now = surfaces((math.floor(x / 8192), math.floor(y / 8192)))
+        probes = [(x, y)] + [(x + (cx - x) * 0.7, y + (cy - y) * 0.7) for cx in (x1, x2) for cy in (y1, y2)]
+        # strictly under its lowest point: at it, the floor found would be its own model
+        h, what, _tag = max((now.floor(px, py, bottom - 1.0) for px, py in probes), key=lambda f: f[0])
+        if h < 0:
+            h, what = 0.0, "the sea"
+        if bottom - h <= note:
+            continue                               # something under it after all (a tower, a cliff)
+        if bottom - h <= gap:
+            left.append(f"{where}: {bottom - h:.0f} over {what} (may hang there on purpose)")
+            continue
+        cant_tell = now.unreadable(x, y)
+        if cant_tell:
+            left.append(f"{where}: {cant_tell}'s model can't be read, so it may be standing on it")
+            continue
+        gone.append((bk, ("e",) + tuple(cell), grp, oid, f"{where}: {bottom - h:.0f} over {what}"))
+    return gone, left
 
 
 def find_footing(world, npcs, patched, kept_dry, tag_of, model_of, shapes):

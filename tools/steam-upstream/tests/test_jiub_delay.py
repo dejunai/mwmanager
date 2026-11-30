@@ -43,12 +43,36 @@ table.insert(package.loaders, 2, function(name)
   if name == "mwpluginpatches.config" then return function() return config end end
   if name == "mwpluginpatches.intercept" then return assert(loadfile("MOD/intercept.lua")) end
 end)
+local timers = {}
+timer = {
+  simulate = "simulate",
+  real = "real",
+  start = function(opts)
+    local t = { opts = opts, cancelled = false, duration = opts and opts.duration }
+    function t:cancel() self.cancelled = true end
+    timers[#timers + 1] = t
+    return t
+  end,
+  delayOneFrame = function(fn) fn() return true end,
+}
+local function liveTimers()
+  local n = 0
+  for _, t in ipairs(timers) do if not t.cancelled then n = n + 1 end end
+  return n
+end
+function tickCount(delta)
+  for _, t in ipairs(timers) do
+    if not t.cancelled and t.opts and t.opts.callback then
+      t.opts.callback({ delta = delta, timer = t })
+    end
+  end
+end
 local patch = assert(loadfile("MOD/patches/jiubDelay.lua"))()
 local function armed()
-  return #(list("simulate")) == 1 and #(list("infoFilter")) == 1 and #(list("mobileActivated")) == 1
+  return liveTimers() == 1 and #(list("infoFilter")) == 1 and #(list("mobileActivated")) == 1 and #(list("simulate")) == 0
 end
 local function unloaded()
-  return #(list("simulate")) == 0 and #(list("infoFilter")) == 0 and #(list("mobileActivated")) == 0 and #(list("loaded")) == 1
+  return liveTimers() == 0 and #(list("simulate")) == 0 and #(list("infoFilter")) == 0 and #(list("mobileActivated")) == 0 and #(list("loaded")) == 1
 end
 local function rumor(ref)
   ref = ref or { object = { id = "some npc" }, cell = { id = "Balmora", editorName = "Balmora" } }
@@ -75,15 +99,15 @@ trigger("loaded")
 assert(armed())
 -- still in chargen: the clock does not run
 charGen.value = 10
-trigger("simulate", { delta = 60 })
+tickCount(60)
 assert((tes3.player.data.mwpluginpatches_jiub.secondsSinceCensus or 0) == 0)
 charGen.value = -1
-trigger("simulate", { delta = 30 })
+tickCount(30)
 assert(tes3.player.data.mwpluginpatches_jiub.secondsSinceCensus == 30)
 assert(armed())
 local e = rumor()
 assert(e.passes == false, "held back during the delay")
-trigger("simulate", { delta = 30 })
+tickCount(30)
 assert(tes3.player.data.mwpluginpatches_jiub.unlockedLogged == true)
 assert(unloaded(), "every working handler comes off; loaded stays")
 -- a later rumor no longer goes through our filter (the delay is over)
@@ -128,10 +152,10 @@ tes3.player.data = {}
 charGen.value = -1
 trigger("loaded")
 assert(armed())
-trigger("simulate", { delta = 10 })
+tickCount(10)
 assert(tes3.player.data.mwpluginpatches_jiub.secondsSinceCensus == 10)
 assert(rumor().passes == false)
-trigger("simulate", { delta = 50 })
+tickCount(50)
 assert(unloaded())
 print("ok")
 """)

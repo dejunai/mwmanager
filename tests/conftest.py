@@ -32,6 +32,12 @@ def _private_temp(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
     import mwdialog_paths as paths               # the copy this test sees (the root conftest may switch copies)
     monkeypatch.setattr(paths, "GAME_LOCK_DIR", str(temp / "mwmanager-locks"))
+    # the caches of a test game the tools are not installed in (mwdialog_paths.cache_path) go to the test's
+    # folder, not to generated\ beside MWManager; through the environment, so both module copies see it
+    monkeypatch.setenv("MWDIALOG_CACHE_DIR", str(tmp_path / "game-caches"))
+    # and the checkout's generated\ (the ASCII rename journal, vortex_paths.json) is this machine's, as the
+    # vendored conftest says: a test gets its own, not yet created
+    monkeypatch.setattr(paths, "GENERATED_DIR", str(tmp_path / "generated"))
 
 
 _REAL_LOCAL_APPDATA = os.path.normcase(os.path.abspath(

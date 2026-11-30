@@ -11,7 +11,7 @@ MODS = os.path.join(ROOT, "lua tools", "MWSE", "mods", "mwsuite")
 pytestmark = pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not available")
 
 HARNESS = r'''
-handlers, sounds, soundAt, notices, boxes, added, crimes, timers, logs = {}, {}, {}, {}, {}, {}, {}, {}, {}
+handlers, sounds, soundAt, notices, boxes, added, crimes, timers, logs, createdSounds = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 legacyConfigs, installed = {}, {}
 local shift = false
 local saved
@@ -44,15 +44,17 @@ tes3 = {
   aiPackage = { follow = 3, escort = 2 },
   crimeType = { theft = 5 },
   event = setmetatable({}, { __index = function(_, k) return k end }),
-  player = { object = { inventory = { contains = function(_, id) return inventory[id] end } } },
-  mobilePlayer = { isSneaking = false, friendlyActors = {} },
+  player = { object = { inventory = { contains = function(_, id) return inventory[id] end }, reputation = 0 }, position = vec(10, 10, 0) },
+  mobilePlayer = { isSneaking = false, friendlyActors = {}, speechcraft = { current = 0 },
+    personality = { current = 0 }, bounty = 0 },
   iterate = function(list)
     local index = 0
     return function() index = index + 1; return list[index] end
   end,
   menuMode = function() return false end,
   findActorsInProximity = function() return {} end,
-  worldController = { hour = { value = 12 }, inputController = { isShiftDown = function() return shift end } },
+  worldController = { hour = { value = 12 }, daysPassed = 1,
+    inputController = { isShiftDown = function() return shift end } },
   refs = {},
   getLocked = function(p) return p.reference.locked == true end,
   lock = function(p)
@@ -64,14 +66,39 @@ tes3 = {
   unlock = function(p) p.reference.locked = false end,
   getOwner = function(p) return p.reference.owner end,
   hasOwnershipAccess = function(p) return not p.target.owner or p.target.access == true end,
+  objects = {},
   getReference = function(id) return tes3.refs[id] end,
-  playSound = function(p) sounds[#sounds + 1] = p.sound; soundAt[#soundAt + 1] = p.reference end,
+  getObject = function(id)
+    if not id then return nil end
+    return tes3.objects[id] or tes3.objects[tostring(id):lower()]
+  end,
+  playSound = function(p)
+    local s = p.sound
+    sounds[#sounds + 1] = (type(s) == "table" and s.id) or s
+    soundAt[#soundAt + 1] = p.reference
+  end,
   addItem = function(p) added[#added + 1] = p end,
   setItemIsStolen = function() end,
   triggerCrime = function(p) crimes[#crimes + 1] = p end,
   makeSafeObjectHandle = function(r) return { valid = function() return true end, getObject = function() return r end } end,
-  getSound = function() return nil end,
-  getFileExists = function() return false end,
+  getSound = function(id) return createdSounds[id] end,
+  getFileExists = function(path)
+    path = path:gsub("/", "\\"):lower()
+    return path == "sound\\mwcriminal\\knock.wav"
+  end,
+  createObject = function(p)
+    local obj = { id = p.id, filename = p.filename }
+    createdSounds[p.id] = obj
+    return obj
+  end,
+  positionCell = function(p)
+    p.reference.position = p.position
+    if p.cell then p.reference.cell = p.cell end
+    if p.orientation then
+      local z = p.orientation[3] or p.orientation.z
+      if z then p.reference.facing = z end
+    end
+  end,
   messageBox = function(fmt, ...) boxes[#boxes + 1] = string.format(fmt, ...) end,
 }
 timer = {
@@ -123,6 +150,7 @@ function npc(id, opts)
   return r
 end
 local town = cell("Balmora", false, {}, "Balmora")
+tes3.player.cell = town
 function door(dest, opts)
   opts = opts or {}
   return { object = { id = "door", objectType = tes3.objectType.door, script = opts.script }, cell = opts.from or town,
@@ -139,6 +167,9 @@ end
 function activate(target) return handlers.activate({ target = target, activator = tes3.player }) end
 function hour(h) tes3.worldController.hour.value = h end
 function sneak(on) tes3.mobilePlayer.isSneaking = on end
+_rand = 0
+math.random = function() return _rand end
+function setRand(v) _rand = v end
 function setShift(on) shift = on end
 function check(ok, message) if not ok then error(message, 2) end end
 function reset() sounds, soundAt, notices, boxes, added, crimes = {}, {}, {}, {}, {}, {} end
@@ -327,6 +358,97 @@ check(activate(wild) == nil and not wild.locked, "wilderness interiors aren't an
 ''')
 
 
+def test_evening_locks_interior_to_interior():
+    run(r'''
+local keeper = npc("jobasha")
+local shop = cell("Vivec, Jobasha's Rare Books", true, { keeper })
+local hall = cell("Vivec, Foreign Quarter Lower Waistworks", true)
+local shopDoor = door(shop, { from = hall })
+hour(21)
+check(activate(shopDoor) == false and shopDoor.locked, "a waistworks shop door locks after hours")
+fireKnock()
+hour(8)
+check(activate(shopDoor) == nil and not shopDoor.locked, "the same door unlocks in the morning")
+
+local saved = config.publicNames
+config.publicNames = { "tavern", "inn" }
+local canal = cell("Vivec, St. Delyn Canalworks", true)
+local canalDoor = door(cell("Vivec, St. Delyn Trader", true, { npc("trader") }), { from = canal })
+hour(21)
+check(activate(canalDoor) == false and canalDoor.locked, "a canalworks shop door locks even if the word is missing from publicNames")
+fireKnock()
+config.publicNames = saved
+
+local exitDoor = door(hall, { from = shop })
+hour(21)
+check(activate(exitDoor) == nil and not exitDoor.locked, "the door back to the waistworks is not locked")
+
+local unseen = cell("Vivec, Unvisited Shop", true)
+local unseenDoor = door(unseen, { from = hall })
+tes3.getActiveCells = function() return { hall } end
+tes3.player.cell = hall
+hour(21)
+check(activate(unseenDoor) == false and unseenDoor.locked, "an unowned shop whose NPCs are not loaded still locks after hours")
+fireKnock()
+tes3.getActiveCells = nil
+tes3.player.cell = town
+
+local keeper2 = npc("simine")
+local scanShop = cell("Vivec, Simine Fralinie: Bookeller", true, { keeper2 })
+local scanDoor = door(scanShop, { from = hall })
+hall.actors = { scanDoor }
+tes3.player.cell = hall
+hour(21)
+handlers.cellChanged({ cell = hall })
+check(scanDoor.locked and scanDoor.data.mwcriminalLocked, "entering the waistworks locks shop doors without activating them")
+
+local back = door(hall, { from = scanShop })
+scanShop.actors = { back }
+tes3.player.cell = scanShop
+handlers.cellChanged({ cell = scanShop })
+check(not back.locked, "entering the shop does not lock the door back to the hall")
+tes3.player.cell = town
+
+local under = cell("Vivec, Telvanni Underworks", true)
+local canalHall = cell("Vivec, Telvanni Canalworks", true, { npc("beggar") })
+local trap = door(canalHall, { from = under })
+trap.object.id = "Velothi_Sewer_Door"
+trap.object.name = "Trapdoor"
+trap.object.mesh = "f\\Velothi_Sewer_Door.NIF"
+hour(21)
+check(activate(trap) == nil and not trap.locked, "underworks trapdoors to the canalworks stay unlocked")
+
+local hallDoor = door(canalHall, { from = under })
+hallDoor.object.id = "in_velothismall_ndoor_01"
+hallDoor.object.name = "Wooden Door"
+check(activate(hallDoor) == nil and not hallDoor.locked, "a plain door into a canalworks is not evening-locked")
+
+local leftover = door(canalHall, { from = under, locked = true })
+leftover.object.id = "Velothi_Sewer_Door"
+leftover.object.name = "Trapdoor"
+leftover.data.mwcriminalLocked = true
+under.actors = { leftover }
+tes3.player.cell = under
+handlers.cellChanged({ cell = under })
+check(not leftover.locked and not leftover.data.mwcriminalLocked, "mwcriminal releases its own lock on a trapdoor it no longer manages")
+
+local pluginTrap = door(canalHall, { from = under, locked = true })
+pluginTrap.object.id = "Velothi_Sewer_Door"
+pluginTrap.object.name = "Trapdoor"
+under.actors = { pluginTrap }
+handlers.cellChanged({ cell = under })
+check(pluginTrap.locked and not pluginTrap.data.mwcriminalLocked, "a plugin lock on a trapdoor is left alone")
+
+local homeDest = cell("Vivec, Some House", true, { npc("resident") })
+local ladder = door(homeDest, { from = hall })
+ladder.object.id = "in_redoran_ladder_01"
+ladder.object.name = "Ladder"
+ladder.object.mesh = "i\\In_redoran_ladder_01.NIF"
+check(activate(ladder) == nil and not ladder.locked, "a ladder is never evening-locked, even into a home")
+tes3.player.cell = town
+''')
+
+
 def test_knocking_moves_the_opener():
     run(r'''
 local host = npc("host", { name = "Host" })
@@ -334,30 +456,36 @@ local house = door(cell("Balmora, Host House", true, { host }))
 host.object.disposition = 50
 hour(20)
 check(activate(house) == false and house.locked, "the knock waits before anyone opens")
-check(sounds[1] == "LockedDoor" and soundAt[1] == house, "LockedDoor plays at the door at once")
+check(sounds[1] == "mwcKnock" and soundAt[1] == house, "the mwcriminal knock plays at the door at once")
 check(#notices == 0 and #boxes == 0, "no answer yet")
 check(timers[#timers].duration == 3 and timers[#timers].type == timer.simulate, "the wait is 3 s of game time")
 fireKnock()
 check(not house.locked, "a willing resident opens the door")
 check(notices[1] == "Host opens the door.", "the opener is named")
-check(host.position.y == 72 and math.abs(host.facing) > 3, "the opener waits at the door, facing the player")
+check(host.position.y == 192 and math.abs(host.facing) > 3, "the opener stands back from the door, facing the player")
+check(tes3.player.cell == house.destination.cell, "a successful knock takes the player inside")
+check(tes3.player.position.x == 0 and tes3.player.position.y == 0, "the player arrives at the destination marker")
 handlers.cellChanged({ previousCell = house.destination.cell })
+tes3.player.cell = town
+tes3.player.position = vec(10, 10, 0)
 check(host.position.x == 100 and host.position.y == 0, "the opener goes back when the player leaves")
 house.locked = true; reset()
 hour(23)
-check(activate(house) == false and sounds[1] == "LockedDoor", "the knock still plays late at night")
+check(activate(house) == false and sounds[1] == "mwcKnock", "the knock still plays late at night")
 check(house.locked and #boxes == 0, "no response yet")
 local waiting = #timers
 activate(house)
 check(#timers == waiting and #sounds == 1, "a second knock is ignored while one is waiting")
 fireKnock()
 check(house.locked and boxes[1] == "There is no response.", "after 3 s, nobody answers late at night")
+check(tes3.player.cell == town, "a refused knock does not take the player inside")
 local rude = npc("rude", { disposition = 10 })
 local cold = door(cell("Balmora, Rude House", true, { rude }), { locked = true })
 hour(20); reset()
 check(activate(cold) == false and #notices == 0, "an unfriendly resident does not open at once")
 fireKnock()
 check(cold.locked and #notices == 0 and boxes[1] == "There is no response.", "an unfriendly resident does not open")
+check(tes3.player.cell == town, "an unfriendly refusal also leaves the player outside")
 house.locked = true; reset()
 hour(20)
 activate(house)
@@ -368,6 +496,93 @@ activate(house)
 handlers.cellChanged({ previousCell = house.cell })
 check(house.locked and #notices == 0 and #boxes == 0, "leaving the cell cancels a waiting knock")
 ''')
+
+
+def test_knock_answer_chance_uses_disposition_and_respects_the_cap():
+    run(r'''
+core = require("mwcriminal.core")
+local host = npc("host", { name = "Host", disposition = 50 })
+hour(12)
+local chance, p = core.knockChance(host, 12)
+check(math.abs(chance - 0.50) < 1e-9, "disp 50, no bonuses, no lateness: mid-range 50%")
+check(p.disposition == 50 and p.late == 0, "parts record disposition and lateness")
+tes3.mobilePlayer.speechcraft.current = 100
+tes3.mobilePlayer.personality.current = 100
+tes3.player.object.reputation = 100
+host.object.faction = { playerJoined = true }
+host.object.disposition = 100
+chance = core.knockChance(host, 12)
+check(chance == 0.80, "high disposition and skills are capped at 80%")
+config.knockAnswerCap = 70
+chance = core.knockChance(host, 12)
+check(chance == 0.70, "the MCM cap is applied")
+config.knockAnswerCap = 80
+host.object.disposition = 0
+tes3.mobilePlayer.speechcraft.current = 0
+tes3.mobilePlayer.personality.current = 0
+tes3.player.object.reputation = 0
+tes3.mobilePlayer.bounty = 1000
+chance, p = core.knockChance(host, 23)
+check(chance == 0.20 and p.late == 1, "a poor, late, bounty-heavy roll is floored at 20%")
+config.knockAnswerFloor = 10
+chance = core.knockChance(host, 23)
+check(chance == 0.10, "the MCM floor is applied")
+''')
+
+
+def test_knock_failed_roll_is_no_response_and_reused_in_the_same_hour():
+    run(r'''
+local host = npc("host", { name = "Host", disposition = 80 })
+local house = door(cell("Balmora, Host House", true, { host }), { locked = true })
+hour(20)
+setRand(0.99)
+check(activate(house) == false, "the knock starts")
+fireKnock()
+check(house.locked and boxes[1] == "There is no response.", "a failed roll does not open")
+check(#notices == 0, "the opener is not named")
+check(tes3.player.cell == town, "a failed roll does not take the player inside")
+reset()
+setRand(0)
+check(activate(house) == false, "a second knock in the same hour starts")
+fireKnock()
+check(house.locked and boxes[1] == "There is no response.", "the same hour reuses the refusal")
+check(tes3.player.cell == town, "a reused refusal still leaves the player outside")
+hour(21); reset()
+check(activate(house) == false, "the next hour knocks again")
+fireKnock()
+check(not house.locked and notices[1] == "Host opens the door.", "a new hour may roll again")
+check(tes3.player.cell == house.destination.cell, "a later successful roll also takes the player inside")
+''')
+
+
+def test_knock_opener_stands_back_from_a_blocked_doorway():
+    run(r"""
+local host = npc("host", { name = "Host", disposition = 80 })
+local house = door(cell("Balmora, Host House", true, { host }))
+-- a wall 120 units inward of the marker; the opener should stop short of it
+local wallY = 120
+tes3.rayTest = function(p)
+  local dir, pos = p.direction, p.position
+  if dir.z and dir.z < -0.9 then
+    return { intersection = vec(pos.x, pos.y, 0), normal = vec(0, 0, 1), distance = pos.z }
+  end
+  if dir.z and dir.z > 0.9 then return nil end
+  if dir.y and dir.y > 0.5 then
+    local dist = wallY - pos.y
+    if dist > 0 and dist <= (p.maxDistance or 1e9) then
+      return { intersection = vec(pos.x, wallY, pos.z), distance = dist, normal = vec(0, -1, 0) }
+    end
+  end
+  return nil
+end
+hour(20)
+activate(house)
+fireKnock()
+check(not house.locked, "the door still opens")
+check(tes3.player.cell == house.destination.cell, "the player still goes in")
+check(math.abs(host.position.y - 80) < 1e-9, "a wall 120 units in leaves the opener at 80 (40-unit pad)")
+check(math.abs(host.facing) > 3, "they still face the arriving player")
+""")
 
 
 def test_theft_books_and_paper():
@@ -432,36 +647,75 @@ check(activate(other) == nil, "nothing happens while the master switch is off")
 
 def test_detection():
     run(r'''
+check(config.blacklistAllCreatures == true, "blacklistAllCreatures defaults on")
 local function mobile(opts)
   -- as in MWSE: isGuard is on the actor's instance, never on the base record
-  local base = { id = opts.id or "x", objectType = tes3.objectType.npc }
+  local objectType = opts.creature and tes3.objectType.creature or tes3.objectType.npc
+  local base = { id = opts.id or "x", objectType = objectType, aiConfig = { fight = opts.fight or 30 } }
   local ref = { baseObject = base, object = setmetatable({ isGuard = opts.guard }, { __index = base }), data = {} }
   return { reference = ref, actorType = opts.creature and tes3.actorType.creature or tes3.actorType.npc,
+    fight = opts.fight or 30,
+    isPlayerDetected = true, isPlayerHidden = false,
     hostileActors = opts.hostile and { { reference = tes3.player } } or {},
     inCombat = opts.hostile,
     aiPlanner = opts.follow and { getActivePackage = function() return { type = tes3.aiPackage.follow, targetActor = tes3.mobilePlayer } end } or nil }
 end
 local function detect(m)
+  m.isPlayerDetected, m.isPlayerHidden = true, false
   local e = { target = tes3.mobilePlayer, detector = m, isDetected = true }
   return handlers.detectSneak(e), e
 end
-local r, e = detect(mobile({ creature = true }))
-check(r == false and e.isDetected == false and e.detector.isPlayerHidden, "creatures don't detect")
+local function unsullied(m, e)
+  return e.isDetected == true and m.isPlayerDetected == true and m.isPlayerHidden == false
+end
+local r, e = detect(mobile({ creature = true, fight = 90, id = "centurion_steam" }))
+check(r == nil and unsullied(e.detector, e), "a wild hostile creature still detects")
 r, e = detect(mobile({ follow = true }))
 check(r == false and e.isDetected == false, "followers don't detect")
-r, e = detect(mobile({ creature = true, hostile = true }))
-check(r == nil and e.isDetected, "an attacker still detects")
+r, e = detect(mobile({ creature = true, hostile = true, fight = 90 }))
+check(r == nil and unsullied(e.detector, e), "an attacker still detects")
 r, e = detect(mobile({ guard = true, follow = true }))
 check(r == nil and e.isDetected, "guards still detect")
 r, e = detect(mobile({}))
 check(r == nil and e.isDetected, "ordinary NPCs still detect")
 
-config.blacklistAllCreatures = false
+-- default blacklistAllCreatures=true covers farm animals and other passive creatures (fight 30 or less), never hostiles
+local core = require("mwcriminal.core")
+check(core.PASSIVE_FIGHT == 30 and core.HOSTILE_FIGHT == 50, "passive cutoff 30, hostile cutoff 50")
+r, e = detect(mobile({ creature = true, fight = 20, id = "_goat" }))
+check(r == false and e.isDetected == false, "a wild goat is sneak-witness protected")
+r, e = detect(mobile({ creature = true, fight = 31, id = "wild31" }))
+check(r == nil and unsullied(e.detector, e), "a wild creature just above the passive cutoff still detects")
+r, e = detect(mobile({ creature = true, fight = 40, id = "wild40" }))
+check(r == nil and unsullied(e.detector, e), "a wild fight-40 creature still detects")
+r, e = detect(mobile({ creature = true, follow = true, fight = 40, id = "guar40" }))
+check(r == false and e.isDetected == false, "a fight-40 creature follower stays protected")
+r, e = detect(mobile({ creature = true, fight = 10, id = "_pig_stationary" }))
+check(r == false and e.isDetected == false, "a wild farm animal is sneak-witness protected")
+r, e = detect(mobile({ creature = true, fight = 30, id = "_chicken2" }))
+check(r == false and e.isDetected == false, "a wild chicken is sneak-witness protected")
+r, e = detect(mobile({ creature = true, fight = 0, id = "scrib" }))
+check(r == false and e.isDetected == false, "a wild low-fight creature is sneak-witness protected")
+r, e = detect(mobile({ creature = true, fight = 10, hostile = true, id = "_pig_stationary" }))
+check(r == nil and unsullied(e.detector, e), "a farm animal already in combat with the player still detects")
+local steam = mobile({ creature = true, fight = 90, id = "centurion_steam" })
+r, e = detect(steam)
+check(r == nil and unsullied(steam, e), "blacklistAllCreatures still lets a wild steam centurion detect")
+r, e = detect(mobile({ creature = true, follow = true, fight = 90 }))
+check(r == nil and unsullied(e.detector, e), "a hostile creature follower still detects")
+
 config.includeCreatures = false
-r, e = detect(mobile({ creature = true, follow = true }))
-check(r == nil and e.isDetected, "creature followers can be excluded from companion handling")
+r, e = detect(mobile({ creature = true, follow = true, fight = 30 }))
+check(r == false and e.isDetected == false, "blacklistAllCreatures protects creature followers when includeCreatures is off")
+r, e = detect(mobile({ creature = true, follow = true, fight = 45 }))
+check(r == false and e.isDetected == false, "blacklistAllCreatures protects a fight-45 creature follower when includeCreatures is off")
+config.blacklistAllCreatures = false
+r, e = detect(mobile({ creature = true, fight = 10, id = "_pig_stationary" }))
+check(r == nil and unsullied(e.detector, e), "a wild farm animal detects when the switch is off")
+r, e = detect(mobile({ creature = true, follow = true, fight = 30 }))
+check(r == nil and unsullied(e.detector, e), "creature followers can be excluded from companion handling")
 config.includeCreatures = true
-r, e = detect(mobile({ creature = true, follow = true }))
+r, e = detect(mobile({ creature = true, follow = true, fight = 30 }))
 check(r == false and not e.isDetected, "creature followers can be included")
 
 config.includeEscorts = false
@@ -483,14 +737,128 @@ config.companionBlacklist["custom_npc"] = true
 r, e = detect(mobile({ id = "CUSTOM_NPC" }))
 check(r == false and not e.isDetected, "custom blacklist IDs are case-insensitive")
 
+config.companionBlacklist["_pig_stationary"] = true
+r, e = detect(mobile({ creature = true, fight = 10, id = "_pig_stationary" }))
+check(r == false and not e.isDetected, "a listed farm animal is still protected when the switch is off")
+config.companionBlacklist["wild40"] = true
+r, e = detect(mobile({ creature = true, fight = 40, id = "wild40" }))
+check(r == false and not e.isDetected, "a listed fight-40 creature is protected")
+config.companionBlacklist["centurion_steam"] = true
+r, e = detect(mobile({ creature = true, fight = 90, id = "centurion_steam" }))
+check(r == nil and unsullied(e.detector, e), "a listed hostile creature still detects")
+
 local follower = mobile({ follow = true })
 tes3.mobilePlayer.isSneaking = true
 tes3.mobilePlayer.friendlyActors = { follower }
 handlers.loaded()
-check(timers[1] and timers[1].duration == 0.35 and timers[1].iterations == -1, "sweep repeats every 0.35 seconds")
-timers[1].callback()
+local sweep
+for _, t in ipairs(timers) do
+  if t.duration == 0.35 and t.iterations == -1 then sweep = t end
+end
+check(sweep, "sweep repeats every 0.35 seconds")
+sweep.callback()
 check(follower.isPlayerHidden and not follower.isPlayerDetected, "sweep keeps followers hidden while sneaking")
 ''')
+
+
+def _plugin_bytes(creatures):
+    """a minimal plugin: TES3 header, one STAT (skipped) and one CREA per id"""
+    import struct
+
+    def sub(tag, data):
+        return tag + struct.pack("<I", len(data)) + data
+
+    def rec(tag, body):
+        return tag + struct.pack("<I", len(body)) + b"\0" * 8 + body
+
+    out = rec(b"TES3", sub(b"HEDR", b"\0" * 300))
+    out += rec(b"STAT", sub(b"NAME", b"ab01rock\0") + sub(b"MODL", b"x.nif\0"))
+    for cid in creatures:
+        out += rec(b"CREA", sub(b"NAME", cid.encode() + b"\0") + sub(b"FNAM", b"Critter\0"))
+    return out
+
+
+def test_detection_plugins_cover_whole_mods(tmp_path):
+    """MWS-43 follow-up (2026-11-29): abot's water life crabs (fight 40, 60 after a failed catch) and parrotfish
+    (fight 50) spotted a sneaking player. A listed plugin covers every creature it defines, spawned ones by their
+    base id, up to pluginFightCap; combat with the player and fight above the cap still detect."""
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    (data / "abotWaterLife.esm").write_bytes(_plugin_bytes(["ab01hermitcrab", "AB01RedParrot", "ab01shark"]))
+    run(r'''
+tes3.installDirectory = [[INSTALL]]
+local active = { ["abotWaterLife.esm"] = true }
+tes3.isModActive = function(name) return active[name] == true end
+local cleared = {}
+package.loaded["StormAtronach.SO.interop"] = {
+  isEnabled = function() return true end,
+  clearSuspicion = function(ref) cleared[#cleared + 1] = ref end,
+  getSuspicion = function(ref) return ref.suspicion or 0 end,
+}
+local core = require("mwcriminal.core")
+check(config.pluginFightCap == 70 and core.pluginFightCap() == 70, "plugin fight cap defaults to 70")
+for _, name in ipairs({ "abotWaterLife.esm", "abotWaterLifeTRaddon.esp", "abotWhereAreAllBirdsGoing.esp",
+    "Clean_Waterfowl_Of_Morrowind_Expanded.esp", "Cait's Critters Unleashed 2.0.esp" }) do
+  check(config.detectionPlugins[name] == true, name .. " is listed to begin with")
+end
+check(config.detectionPlugins["Creatures and Critters.ESP"] == nil, "Creatures and Critters is not preset")
+local ids = core.creatureIdsOf([[INSTALL]] .. "\\Data Files\\abotWaterLife.esm")
+check(ids and #ids == 3 and ids[2] == "ab01redparrot", "CREA ids read from the plugin file, other records skipped")
+logs = {}
+check(core.rebuildDetectionPlugins() == 3, "three creatures from one listed plugin")
+check(logs[1]:find("3 creature", 1, true), "MWSE.log says how many")
+
+local function creature(id, fight, opts)
+  opts = opts or {}
+  local base = { id = id, objectType = tes3.objectType.creature, aiConfig = { fight = opts.baseFight or fight } }
+  -- created in game: its own reference id, a creature instance whose id is the base id
+  local ref = { id = id .. "00000005", baseObject = base, object = setmetatable({}, { __index = base }), data = {},
+    suspicion = opts.suspicion }
+  return { reference = ref, actorType = tes3.actorType.creature, fight = fight,
+    isPlayerDetected = true, isPlayerHidden = false, isDead = opts.dead,
+    hostileActors = opts.hostile and { { reference = tes3.player } } or {}, inCombat = opts.hostile }
+end
+local function detect(m)
+  m.isPlayerDetected, m.isPlayerHidden = true, false
+  local e = { target = tes3.mobilePlayer, detector = m, isDetected = true }
+  return handlers.detectSneak(e), e
+end
+local r, e = detect(creature("ab01hermitcrab", 60, { baseFight = 40 }))
+check(r == false and e.isDetected == false, "a spawned hermit crab at fight 60 is ignored")
+r, e = detect(creature("ab01redparrot", 50))
+check(r == false and e.isDetected == false, "a red parrotfish (fight 50, id case differs) is ignored")
+r, e = detect(creature("ab01shark", 83))
+check(r == nil and e.isDetected == true, "a shark above the cap still detects")
+r, e = detect(creature("ab01hermitcrab", 60, { hostile = true }))
+check(r == nil and e.isDetected == true, "a listed crab fighting the player still detects")
+r, e = detect(creature("mudcrab", 60))
+check(r == nil and e.isDetected == true, "an unlisted fight-60 creature still detects")
+config.pluginFightCap = 50
+r, e = detect(creature("ab01hermitcrab", 60))
+check(r == nil and e.isDetected == true, "the cap is read from the config")
+config.pluginFightCap = 70
+local interop = require("mwcriminal.interop")
+check(interop.isBlacklisted(creature("ab01redparrot", 50)) == true, "interop sees the plugin creature as listed")
+
+active["abotWaterLife.esm"] = nil
+core.rebuildDetectionPlugins()
+r, e = detect(creature("ab01redparrot", 50))
+check(r == nil and e.isDetected == true, "an inactive plugin covers nothing")
+active["abotWaterLife.esm"] = true
+config.detectionPlugins["abotWaterLife.esm"] = false
+core.rebuildDetectionPlugins()
+r, e = detect(creature("ab01redparrot", 50))
+check(r == nil and e.isDetected == true, "a plugin moved off the list covers nothing")
+
+-- a dead detector never detects, and its Stealth Overhaul suspicion is cleared (stale sneak crosshair)
+cleared = {}
+local corpse = creature("ab01hermitcrab", 60, { dead = true })
+r, e = detect(corpse)
+check(r == false and e.isDetected == false and corpse.isPlayerHidden == true, "a dead detector does not detect")
+check(cleared[1] == corpse.reference, "a dead detector's suspicion is cleared")
+check(interop.getSuspicion(creature("ab01shark", 83, { suspicion = 0.4 }).reference) == 0.4,
+  "the inspector reads Stealth Overhaul's suspicion")
+'''.replace("INSTALL", str(tmp_path)))
 
 
 def test_companion_sweep_does_not_allocate_proximity_lists():
@@ -503,20 +871,18 @@ local follower = { reference = { object = { id = "f" }, data = {} }, actorType =
 tes3.mobilePlayer.isSneaking = true
 tes3.mobilePlayer.friendlyActors = { follower }
 handlers.loaded()
-local sweep = timers[#timers].callback
+local sweep
+for _, t in ipairs(timers) do
+  if t.duration == 0.35 and t.iterations == -1 then sweep = t.callback end
+end
+check(sweep, "sweep repeats every 0.35 seconds")
 for _ = 1, 1000 do sweep() end
 check(proximityCalls == 0, "sweep called findActorsInProximity " .. proximityCalls .. " times")
 check(follower.isPlayerHidden and not follower.isPlayerDetected, "followers are still kept hidden")
 
--- a blacklisted stranger (not a friendly actor) is still suppressed through the detectSneak event
-local chicken = { reference = { id = "chick00", object = { id = "chicken", objectType = tes3.objectType.creature }, data = {} },
-  actorType = tes3.actorType.creature, hostileActors = {} }
-local e = { target = tes3.mobilePlayer, detector = chicken, isDetected = true }
-check(handlers.detectSneak(e) == false and not e.isDetected and chicken.isPlayerHidden,
-  "blacklisted strangers are suppressed per detection event")
-
 -- cost guard: a sweep while standing returns before touching any actor list and allocates nothing
 tes3.mobilePlayer.isSneaking = false
+collectgarbage("collect")
 collectgarbage("collect")
 collectgarbage("stop")
 local before = collectgarbage("count")
@@ -525,6 +891,78 @@ local grown = collectgarbage("count") - before
 collectgarbage("restart")
 check(grown < 1, string.format("10000 standing sweeps allocated %.1f KB", grown))
 check(proximityCalls == 0, "no proximity scan at all")
+
+-- an explicitly listed NPC stranger (not a friendly actor) is still suppressed through detectSneak
+config.companionBlacklist["listed_npc"] = true
+local stranger = { reference = { id = "listed00", object = { id = "listed_npc", objectType = tes3.objectType.npc }, data = {} },
+  actorType = tes3.actorType.npc, fight = 30, hostileActors = {}, isPlayerDetected = true, isPlayerHidden = false }
+local e = { target = tes3.mobilePlayer, detector = stranger, isDetected = true }
+check(handlers.detectSneak(e) == false and not e.isDetected and stranger.isPlayerHidden,
+  "listed strangers are suppressed per detection event")
+
+-- a wild farm animal is suppressed when the all-creatures switch is on; a hostile is not
+config.blacklistAllCreatures = true
+local chicken = { reference = { id = "chick00", object = { id = "_chicken2", objectType = tes3.objectType.creature,
+    aiConfig = { fight = 30 } }, data = {} },
+  actorType = tes3.actorType.creature, fight = 30, hostileActors = {}, isPlayerDetected = true, isPlayerHidden = false }
+e = { target = tes3.mobilePlayer, detector = chicken, isDetected = true }
+check(handlers.detectSneak(e) == false and not e.isDetected and chicken.isPlayerHidden,
+  "a wild farm animal is suppressed when the switch is on")
+local kagouti = { reference = { id = "kag00", object = { id = "wild40", objectType = tes3.objectType.creature,
+    aiConfig = { fight = 40 } }, data = {} },
+  actorType = tes3.actorType.creature, fight = 40, hostileActors = {}, isPlayerDetected = true, isPlayerHidden = false }
+e = { target = tes3.mobilePlayer, detector = kagouti, isDetected = true }
+check(handlers.detectSneak(e) == nil and e.isDetected == true and kagouti.isPlayerHidden == false,
+  "an unlisted wild fight-40 creature is not suppressed by the switch")
+-- interop on a bare reference (no mobile) follows the same passive cutoff
+local core = require("mwcriminal.core")
+check(core.isStealthBlacklisted({ object = { id = "_pig_stationary", objectType = tes3.objectType.creature, aiConfig = { fight = 10 } } }) == true,
+  "a bare passive creature reference is blacklisted by the switch")
+check(core.isStealthBlacklisted({ object = { id = "wild40", objectType = tes3.objectType.creature, aiConfig = { fight = 40 } } }) == false,
+  "a bare fight-40 creature reference is not blacklisted by the switch")
+local steam = { reference = { id = "steam00", object = { id = "centurion_steam", objectType = tes3.objectType.creature,
+    aiConfig = { fight = 90 } }, data = {} },
+  actorType = tes3.actorType.creature, fight = 90, hostileActors = {}, isPlayerDetected = true, isPlayerHidden = false }
+e = { target = tes3.mobilePlayer, detector = steam, isDetected = true }
+check(handlers.detectSneak(e) == nil and e.isDetected == true and steam.isPlayerDetected == true
+    and steam.isPlayerHidden == false, "a hostile creature is not suppressed as a listed stranger")
+''')
+
+
+
+def test_hostile_creatures_are_scrubbed_from_the_saved_blacklist():
+    run(r'''
+tes3.objects = {
+  _pig_stationary = { id = "_pig_stationary", objectType = tes3.objectType.creature, aiConfig = { fight = 10 } },
+  centurion_steam = { id = "centurion_steam", objectType = tes3.objectType.creature, aiConfig = { fight = 90 } },
+  custom_npc = { id = "custom_npc", objectType = tes3.objectType.npc, aiConfig = { fight = 80 } },
+}
+config.companionBlacklist["_pig_stationary"] = true
+config.companionBlacklist["centurion_steam"] = true
+config.companionBlacklist["centurion_steam00000000"] = true
+config.companionBlacklist["custom_npc"] = true
+local core = require("mwcriminal.core")
+local n = core.scrubHostileCompanionBlacklist()
+check(n == 2, "hostile creature ids are dropped, including instance suffixes: " .. tostring(n))
+check(config.companionBlacklist["_pig_stationary"] == true, "farm animals stay on the list")
+check(config.companionBlacklist["custom_npc"] == true, "listed NPCs are not scrubbed")
+check(not config.companionBlacklist["centurion_steam"], "base hostile creature id is removed")
+check(not config.companionBlacklist["centurion_steam00000000"], "instance hostile creature id is removed")
+check(saved and saved.companionBlacklist and not saved.companionBlacklist["centurion_steam"], "the scrub is saved")
+''')
+
+
+def test_blacklist_entity_refuses_hostile_creatures():
+    run(r'''
+tes3.objects = {
+  _chicken2 = { id = "_chicken2", objectType = tes3.objectType.creature, aiConfig = { fight = 30 } },
+  centurion_steam = { id = "centurion_steam", objectType = tes3.objectType.creature, aiConfig = { fight = 90 } },
+}
+local interop = require("mwcriminal.interop")
+check(interop.blacklistEntity("_chicken2") == true, "farm animals can be listed")
+check(config.companionBlacklist["_chicken2"] == true, "farm animal id is saved")
+check(interop.blacklistEntity("centurion_steam") == false, "hostile creatures are refused")
+check(not config.companionBlacklist["centurion_steam"], "hostile id is not added")
 ''')
 
 
@@ -711,6 +1149,7 @@ local theirs = door(home, { owner = host.object })
 hour(20); sneak(false); activate(theirs)                               -- locked for the evening, knocked open
 fireKnock()
 check(not theirs.locked, "knocked open")
+check(activate(theirs) == nil and not theirs.locked, "a standing use after a knock does not lock the door again")
 sneak(true); activate(theirs)
 check(theirs.locked, "what mwcriminal opened itself may lock again")
 
@@ -731,10 +1170,11 @@ io.open = function(path)
 end
 config.debugMode = true
 handlers.detectSneak({ target = tes3.mobilePlayer, isDetected = true, detector = {
-  reference = { id = "chicken00", object = { id = "chicken", objectType = tes3.objectType.creature }, data = {} },
-  actorType = tes3.actorType.creature, hostileActors = {} } })
+  reference = { id = "follower00", object = { id = "follower", objectType = tes3.objectType.npc }, data = {} },
+  actorType = tes3.actorType.npc, fight = 30, hostileActors = {},
+  aiPlanner = { getActivePackage = function() return { type = tes3.aiPackage.follow, targetActor = tes3.mobilePlayer } end } } })
 check(#logs == 0, "suppressions must stay out of MWSE.log")
-check(table.concat(written):find("chicken00", 1, true), "the suppression is not in mwcriminal.log")
+check(table.concat(written):find("follower00", 1, true), "the suppression is not in mwcriminal.log")
 ''')
 
 
@@ -851,3 +1291,11 @@ check(config.factionOwnership == false, "a fresh install starts off")
 local config = require("mwcriminal.config")
 check(config.factionOwnership == false, "a choice made in the MCM is kept")
 ''', "{ sneakToSteal = true, factionOwnership = false, imported = true }")
+
+
+def test_luajit_loadfile_mwcriminal():
+    for name in ("config.lua", "core.lua", "main.lua", "mcm.lua", "inspectorUI.lua", "interop.lua"):
+        path = os.path.join(MODS, "mwcriminal", name)
+        out = subprocess.run([LUAJIT, "-e", "assert(loadfile([[%s]]))" % path.replace("\\", "/")],
+                             capture_output=True, text=True, cwd=ROOT)
+        assert out.returncode == 0, name + "\n" + out.stdout + out.stderr

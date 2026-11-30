@@ -9,6 +9,10 @@ local core = require("mwcompanions.core")
 local NAME = "mwcompanions"
 local tick          -- the 1 s timer
 local muteUntil = 0 -- os.clock() until which followers' Attack/Hello lines are muted
+local ordering = false -- true from the player's Attend Me command click/key until the next frame: that fight is let through
+local lastLog = {}     -- "actor>target" -> os.clock() of the last debug line about that pair (bounded, reset on load)
+local logCount = 0
+local amHotkey         -- Attend Me's command key, read when the game starts and when this menu closes
 
 local function followers()
     local list = {}
@@ -44,6 +48,137 @@ local function matchPlayer(mob, attr, flag)
     end
 end
 
+-- companion combat controls (dej (dejunai), MWS-33) -------------------------------------------------------------------
+-- Followers that start fights on their own. MWSE can't change how far the engine lets an actor notice another, so
+-- the fight itself is filtered at combatStart: a follower may only start one with an actor inside the detection range,
+-- that is fighting the player's side (ignorePassive), or while the player fights (waitForPlayer). A follower who is
+-- attacked always fights back. Escorts are left to escortSelfDefense.
+local DEFAULT_AI_DISTANCE = 7168   -- used only when the game's AI distance can't be read
+
+local function controlsOn()
+    return config.enabled == true and ((tonumber(config.detectionPercent) or 100) < 100
+        or config.ignorePassive == true or config.waitForPlayer == true)
+end
+
+--- the detection range in game units (a share of the AI Distance option), or nil while the slider is at 100
+local function detectionRange()
+    local pct = tonumber(config.detectionPercent) or 100
+    if pct >= 100 then return nil end
+    local ok, d = pcall(function() return tes3.worldController.mobManager.processManager.aiDistance end)
+    if not ok or type(d) ~= "number" or d <= 0 then d = DEFAULT_AI_DISTANCE end
+    return d * math.max(pct, 0) / 100
+end
+
+local function idOf(mob)
+    local ok, id = pcall(function() return mob.reference.id end)
+    return ok and tostring(id) or "?"
+end
+
+local function logStopped(mob, target, why)
+    if not config.debugLog then return end
+    local key = idOf(mob) .. ">" .. idOf(target)
+    local now = os.clock()
+    if lastLog[key] and now - lastLog[key] < 5 then return end
+    if not lastLog[key] then
+        logCount = logCount + 1
+        if logCount > 200 then lastLog, logCount = {}, 1 end
+    end
+    lastLog[key] = now
+    mwse.log("[%s] %s does not start a fight with %s: %s", NAME, idOf(mob), idOf(target), why or "?")
+end
+
+--- follower `mob` may start a fight with `target` under the switches (partyFight: target is in the player's fight)
+local function mayEngage(mob, target, partyFight, quiet)
+    if not controlsOn() then return true end
+    local ok, allowed, why = pcall(core.mayEngage, mob, target, { range = detectionRange(),
+        ignorePassive = config.ignorePassive == true, waitForPlayer = config.waitForPlayer == true,
+        partyFight = partyFight })
+    if not ok then return true end   -- an unreadable actor: the engine decides, as before
+    if not allowed and not quiet then logStopped(mob, target, why) end
+    return allowed
+end
+
+--- a fight this mod starts after checking it above: its own combatStart is not checked a second time
+local function startChecked(mob, enemy)
+    local was = ordering
+    ordering = true
+    local ok, err = pcall(mob.startCombat, mob, enemy)
+    ordering = was
+    if not ok then mwse.log("[%s] startCombat failed for %s: %s", NAME, idOf(mob), tostring(err)) end
+end
+
+local function commandedElsewhere(mob)
+    return core.isAttendMeCompanion(mob.reference) and not core.isAttendMeActivelyFollowing(mob)
+end
+
+-- with assist on, a companion kept out of the player's fight by the detection range joins once an enemy of the
+-- player's comes within it (checked each second)
+local function joinPlayersFight(list)
+    local hostile = {}
+    for _, a in ipairs(tes3.mobilePlayer.hostileActors or {}) do
+        if a and not a.isDead and not core.isFollower(a) then hostile[#hostile + 1] = a end
+    end
+    if #hostile == 0 then return end
+    for _, f in ipairs(list) do
+        local mob = f.mobile
+        if f.kind == 2 and not mob.inCombat and not core.isEscort(mob) and not commandedElsewhere(mob) then
+            local best, bestD
+            for _, a in ipairs(hostile) do
+                local d = core.distanceBetween(mob, a)
+                if not bestD or d < bestD then best, bestD = a, d end
+            end
+            if best and mayEngage(mob, best, true, true) then
+                if config.debugLog then
+                    mwse.log("[%s] %s joins the player's fight against %s", NAME, idOf(mob), idOf(best))
+                end
+                startChecked(mob, best)
+            end
+        end
+    end
+end
+
+local function onCombatStart(e)
+    if ordering or not controlsOn() then return end
+    local mob, target, me = e.actor, e.target, tes3.mobilePlayer
+    if not mob or not target or not me or mob == me or target == me then return end
+    if core.isEscort(mob) or not core.isFollower(mob) or core.isFollower(target) then return end
+    if not mayEngage(mob, target, false) then
+        e.block = true
+        return false
+    end
+end
+
+-- Attend Me's Attack orders (its action menu, or its key held and released on a target) are the player's own: the
+-- fight they start in that frame is let through. Attend Me's files are not touched; these run before its handlers.
+local function attendMeActions()
+    local m = package.loaded["AttendMeMWSE.actions"]
+    return type(m) == "table" and m or nil
+end
+
+local function readAttendMeHotkey()
+    local ok, cfg = pcall(mwse.loadConfig, "AttendMeMWSE")
+    amHotkey = (ok and type(cfg) == "table" and type(cfg.attendHotkey) == "table") and cfg.attendHotkey or nil
+end
+
+local function openOrderWindow()
+    ordering = true
+    timer.delayOneFrame(function() ordering = false end)
+end
+
+local function onKeyUp(e)
+    if not controlsOn() or not amHotkey or not attendMeActions() then return end
+    local ok, same = pcall(tes3.isKeyEqual, { expected = amHotkey, actual = e })
+    if ok and same then openOrderWindow() end
+end
+
+local function onMouseButtonDown(e)
+    if not controlsOn() or e.button ~= 0 then return end
+    local am = attendMeActions()
+    if not am or type(am.isOpen) ~= "function" then return end
+    local ok, open = pcall(am.isOpen)
+    if ok and open then openOrderWindow() end
+end
+
 local function sweep()
     if not config.enabled or not tes3.player or tes3.menuMode() then return end
     local list = followers()
@@ -64,6 +199,7 @@ local function sweep()
             far[#far + 1] = mob.reference
         end
     end
+    if config.assist and me.inCombat and controlsOn() then joinPlayersFight(list) end
     local player = tes3.player
     for i, ref in ipairs(far) do
         local pos = core.warpSpot(i, #far, player.position, player.facing)
@@ -77,7 +213,7 @@ local function restartTick()
     if tick then tick:cancel() end
     tick = nil
     if config.enabled and (config.warp or config.levitateWater or config.followerTraits
-            or config.sheatheAfterCombat) then
+            or config.sheatheAfterCombat or (config.assist and controlsOn())) then
         tick = timer.start({ type = timer.simulate, duration = 1, iterations = -1, callback = sweep })
     end
 end
@@ -229,10 +365,9 @@ local function onCombatStarted(e)
     local enemy = (target == tes3.mobilePlayer and actor) or (actor == tes3.mobilePlayer and target) or nil
     if not enemy or core.isFollower(enemy) then return end
     for _, f in ipairs(followers()) do
-        local commandedElsewhere = core.isAttendMeCompanion(f.mobile.reference)
-            and not core.isAttendMeActivelyFollowing(f.mobile)
-        if f.kind == 2 and not f.mobile.inCombat and not core.isEscort(f.mobile) and not commandedElsewhere then
-            f.mobile:startCombat(enemy)
+        if f.kind == 2 and not f.mobile.inCombat and not core.isEscort(f.mobile) and not commandedElsewhere(f.mobile)
+            and mayEngage(f.mobile, enemy, true) then
+            startChecked(f.mobile, enemy)
         end
     end
 end
@@ -320,6 +455,9 @@ event.register(tes3.event.initialized, function()
     event.register(tes3.event.damage, onDamage)
     event.register(tes3.event.spellResist, onSpellResist)
     event.register(tes3.event.combatStarted, onCombatStarted)
+    event.register(tes3.event.combatStart, onCombatStart, { priority = 10 })
+    event.register(tes3.event.keyUp, onKeyUp, { priority = 1000 })
+    event.register(tes3.event.mouseButtonDown, onMouseButtonDown, { priority = 1000 })
     event.register(tes3.event.infoFilter, onInfoFilter)
     event.register(tes3.event.activate, onActivate)
     event.register(QL_PICK, onQuickLootPick, { filter = tes3.objectType.npc, priority = 1000 })
@@ -327,6 +465,7 @@ event.register(tes3.event.initialized, function()
     event.register(QL_REACTIVATE, onQuickLootReactivate, { priority = 1000 })
     event.register(tes3.event.cellChanged, onCellChanged)
     core.rebuildPluginLists()
+    readAttendMeHotkey()
     if config.enabled then warnOverlaps() end
 end)
 event.register(tes3.event.loaded, function()
@@ -334,10 +473,13 @@ event.register(tes3.event.loaded, function()
     downedTimer = nil
     downed = {}
     muteUntil = 0
+    ordering = false
+    lastLog, logCount = {}, 0
     restartTick()
 end)
 event.register("mwcompanions:changed", function()
     core.rebuildPluginLists()            -- the excluded plugins may have changed in the Mod Config menu
+    readAttendMeHotkey()
     restartTick()
 end)
 event.register(tes3.event.modConfigReady, function() require("mwcompanions.mcm") end)

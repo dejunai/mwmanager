@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from conftest import SRC, ah, m
 import mwdialog_pathgrid as PG
@@ -107,7 +108,7 @@ def test_pathgrid_code_version_changes_with_code_the_check_uses(tmp_path):
 
 def test_a_cache_from_another_code_version_is_not_used(tmp_path, capsys):
     pathgrid_run(tmp_path, *STALL, (2000, 2000))
-    path = tmp_path / PG.PATHGRID_CACHE_FILE
+    path = Path(sys.modules["mwdialog_paths"].cache_path(str(tmp_path), PG.PATHGRID_CACHE_FILE))
     data = path.read_text(encoding="utf-8").replace(PG._code_version(), "0" * 40)
     path.write_text(data, encoding="utf-8")
     capsys.readouterr()

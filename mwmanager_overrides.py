@@ -1016,7 +1016,7 @@ def run_full(args):
                  "no_placeholders", "no_merge_objects"):
         if getattr(args, flag, False):
             common.append("--" + flag.replace("_", "-"))
-    if getattr(args, "collide_radius", COLLIDE_ANY_RADIUS) != COLLIDE_ANY_RADIUS:
+    if getattr(args, "collide_radius", COLLIDE_SWAP_RADIUS) != COLLIDE_SWAP_RADIUS:
         common += ["--collide-radius", f"{args.collide_radius:g}"]
     if args.ini:
         common += ["--ini", args.ini]
@@ -1328,10 +1328,11 @@ def _main(argv=None):
     tc.add_argument("--conflict-all-places", action="store_true",
                     help="--cell-conflicts: also list pairs that only place objects near each other "
                          "(left to mwcollide, not asked about)")
-    tc.add_argument("--collide-radius", type=float, default=COLLIDE_ANY_RADIUS, metavar="UNITS",
-                    help="with --cell-conflicts: for the mwcollide MWSE mod, hide anything of the earlier of two "
-                         f"unrelated mods within this many units of something of the later one's (default "
-                         f"{COLLIDE_ANY_RADIUS:g}; 0: only the same object or model, within {COLLIDE_RADIUS:g})")
+    tc.add_argument("--collide-radius", type=float, default=COLLIDE_SWAP_RADIUS, metavar="UNITS",
+                    help="with --cell-conflicts: for the mwcollide MWSE mod, how close another id with the same "
+                         f"model (same record type, turn and scale) of the later of two unrelated mods must be for "
+                         f"the earlier one's to be hidden (default {COLLIDE_SWAP_RADIUS:g}; 0: only the same object, "
+                         f"within {COLLIDE_RADIUS:g})")
     tc.add_argument("--no-interactive", action="store_true",
                     help="with --cell-conflicts: only report, don't ask what to do about each conflict "
                          "(also the case when the output goes to a file)")

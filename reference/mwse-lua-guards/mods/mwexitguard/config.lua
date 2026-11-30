@@ -6,6 +6,7 @@ local defaultConfig = {
     enableAltF4 = true,
     blockNewGameInSession = true,   -- no second New Game in one session (newgame.lua); separate from `enabled`
     logToMWSE = true,
+    skipDllTeardown = true,         -- exit.lua: TerminateProcess (no DLL teardown); false = ExitProcess
 }
 
 local config = mwse.loadConfig(CONFIG_NAME, defaultConfig)

@@ -19,6 +19,7 @@ panel.ID = "mwconsole:SelectionPanel"
 panel.DETAILS_ID = "mwconsole:SelectionDetails"
 
 local collapsed = {}        -- section -> true, for this session
+local variablesOpen = false -- script variable list, collapsed by default, for this session
 
 local function out(line) pcall(tes3ui.log, "%s", line) end
 
@@ -136,6 +137,7 @@ local function build(menu, win, ref, standalone)
             copy(table.concat(collect.asText(collect.rows(ref)), "\n"), "all rows")
         end)
     end)
+    win.copyAllButton = copyAll
     if standalone then
         local close = head:createButton({ text = "Close" })
         close:register("mouseClick", function() win:close("button") end)
@@ -149,10 +151,20 @@ local function build(menu, win, ref, standalone)
     body.flowDirection = "top_to_bottom"
     body.widthProportional = 1.0
 
+    local varCountBySection = {}
+    for _, row in ipairs(rows) do
+        if row.group == "variables" then
+            local sec = row.section
+            varCountBySection[sec] = (varCountBySection[sec] or 0) + 1
+        end
+    end
+
     local lastSection
+    local varHeaderShown = false
     for _, row in ipairs(rows) do
         if row.section ~= lastSection then
             lastSection = row.section
+            varHeaderShown = false
             local sec = row.section
             local header = body:createTextSelect({ text = (collapsed[sec] and "+ " or "- ") .. sec })
             header.borderTop = 4
@@ -162,16 +174,30 @@ local function build(menu, win, ref, standalone)
             end)
         end
         if not collapsed[row.section] then
-            local line = string.format("%s: %s", row.label, row.value)
-            local el
-            if row.action then
-                el = body:createTextSelect({ text = line })
-                el:register("mouseClick", function() guard.run("copy a value", runAction, ref, row) end)
-            else
-                el = body:createLabel({ text = line })
+            if row.group == "variables" and not varHeaderShown then
+                varHeaderShown = true
+                local mark = variablesOpen and "[-]" or "[+]"
+                local vhead = body:createTextSelect({
+                    text = string.format("Variables (%d) %s", varCountBySection[row.section] or 0, mark),
+                })
+                vhead.borderTop = 2
+                vhead:register("mouseClick", function()
+                    variablesOpen = not variablesOpen
+                    guard.run("show the selection details", rebuild)
+                end)
             end
-            el.wrapText = true
-            el.widthProportional = 1.0
+            if not (row.group == "variables" and not variablesOpen) then
+                local line = string.format("%s: %s", row.label, row.value)
+                local el
+                if row.action then
+                    el = body:createTextSelect({ text = line })
+                    el:register("mouseClick", function() guard.run("copy a value", runAction, ref, row) end)
+                else
+                    el = body:createLabel({ text = line })
+                end
+                el.wrapText = true
+                el.widthProportional = 1.0
+            end
         end
     end
 

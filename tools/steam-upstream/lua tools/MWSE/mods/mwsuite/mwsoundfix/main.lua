@@ -17,8 +17,9 @@ local PATCH = "mwdialog_check - MWSoundFix.esp"
 local flagsByScript = {}
 local errors = 0
 local PAGE_SIZE = 100
--- tes3ui Info labels trim ordinary leading spaces; four UTF-8 NBSPs keep a visible indent, then a bullet
-local SOUND_INDENT = "\194\160\194\160\194\160\194\160- "
+-- the bullet only, ASCII: the indent is the label's left border (styleSoundList). The game's fonts draw a UTF-8
+-- no-break space's lead byte as a letter, so no NBSPs.
+local SOUND_INDENT = "- "
 -- tes3ui font 1 is Century Gothic, distinct from font 0 (Magic Cards) used for body Info text
 local HEADER_FONT = 1
 
@@ -203,7 +204,7 @@ end
 local function styleSoundList(self)
     local el = self.elements and self.elements.info
     if not el then return end
-    -- Info labels may still collapse leading spaces: keep a left border as well as the NBSP indent in the text
+    -- the indent: a left border (the text itself is ASCII, bullet only)
     el.borderLeft = 16
     el.wrapText = true
 end

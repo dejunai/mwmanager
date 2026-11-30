@@ -295,39 +295,102 @@ REDUCED_RECORD = "mwdialog_reduced_textures.txt"
 FULLSIZE_DIR = "mwdialog_fullsize_textures"
 
 
+def _bsa_generated_source(source):
+    """(bsa path, offset, size, rel) if source is a BSA stand-in origin, else None."""
+    if isinstance(source, tuple) and len(source) >= 5 and source[0] == "bsa":
+        return source[1], source[2], source[3], source[4]
+    return None
+
+
+def _recorded_stand_in_unchanged(full, rec):
+    """True if `full` is still the stand-in write_generated recorded (same size)."""
+    _rel, size, _plugin = rec
+    if not size or not str(size).isdigit():
+        return False
+    try:
+        return os.path.isfile(full) and os.path.getsize(full) == int(size)
+    except OSError:
+        return False
+
+
+def _copy_generated(full, source, replacing):
+    """Copy source (a path or a BSA tuple) to full. When replacing, write via a temp and os.replace
+    so a hard link is not written through."""
+    def write(dest):
+        bsa = _bsa_generated_source(source)
+        if bsa:
+            path, off, size, rel = bsa
+            with open(path, "rb") as f:
+                f.seek(off)
+                data = f.read(size)
+            with open(dest, "wb") as f:
+                f.write(data)
+            return "copied it from %s (%s)" % (os.path.basename(path), rel)
+        shutil.copy2(source, dest)
+        return "copied it from %s" % source
+
+    if not replacing:
+        return write(full)
+    tmp = full + ".mwdtmp"
+    try:
+        note = write(tmp)
+        os.replace(tmp, full)
+        return note
+    except OSError:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+        raise
+
+
 def write_generated(data_dir, game_dir, items, log):
-    """Create the silent stand-in files (never over an existing file); record them for --remove-generated."""
+    """Create the silent stand-in files (never over an existing file, except a recorded stand-in
+    this tool made, still the same size, when a real source is now available to copy over it)."""
     rec_path = MP.state_path(game_dir, GENERATED_RECORD)
+    entries = read_generated_record(rec_path)
     made = []
     owner = {}
     for item in items:
         rel, why, source = (item + (None,))[:3]
         owner[rel.lower()] = item[3] if len(item) > 3 and item[3] else ""
         full = os.path.join(data_dir, rel)
+        replacing = False
         if os.path.exists(full):
-            continue
+            rec = entries.get(rel.lower())
+            if source and rec and _recorded_stand_in_unchanged(full, rec):
+                replacing = True
+            else:
+                continue
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        if source and os.sep + ".orphaned" + os.sep in source.lower():
+        bsa = _bsa_generated_source(source)
+        if source and not bsa and os.sep + ".orphaned" + os.sep in source.lower():
             os.replace(source, full)                       # a move back, not a new file: not recorded
-            log.append(("Data Files", f"'{rel}' ({why}) had been moved to .Orphaned", "moved it back"))
+            log.append(("Data Files", "'%s' (%s) had been moved to .Orphaned" % (rel, why), "moved it back"))
             continue
-        if source and os.path.basename(source).lower().startswith("mwdialog_dummy"):
-            shutil.copy2(source, full)                     # a stand-in model under the name the record expects
-            log.append(("Data Files", f"'{rel}' is needed by {why} but doesn't exist",
-                        f"put a copy of {os.path.basename(source)} there (the plugin is unchanged)"))
+        if source and not bsa and os.path.basename(source).lower().startswith("mwdialog_dummy"):
+            _copy_generated(full, source, replacing)
+            log.append(("Data Files", "'%s' is needed by %s but doesn't exist" % (rel, why),
+                        "put a copy of %s there (the plugin is unchanged)" % os.path.basename(source)))
         elif source:
-            shutil.copy2(source, full)
-            log.append(("Data Files", f"'{rel}' ({why}) wasn't deployed", f"copied it from {source}"))
+            note = _copy_generated(full, source, replacing)
+            if replacing:
+                log.append(("Data Files", "'%s' (%s) was a placeholder this tool made" % (rel, why), note))
+            else:
+                log.append(("Data Files", "'%s' (%s) wasn't deployed" % (rel, why), note))
         else:
+            if replacing:                                  # never overwrite a file with a grey placeholder
+                continue
             with open(full, "wb") as f:
                 f.write(stand_in_bytes(rel))
             what = ("a placeholder model (coin)" if rel.lower().endswith(".nif") else
                     "a placeholder icon" if rel.lower().replace("/", "\\").startswith("icons\\") else
                     "a placeholder texture" if rel.lower().endswith(".dds") else "a silent stand-in")
-            log.append(("Data Files", f"'{rel}' is needed by {why} but doesn't exist", f"created {what}"))
+            log.append(("Data Files", "'%s' is needed by %s but doesn't exist" % (rel, why),
+                        "created %s" % what))
         made.append(rel)
     if made:
-        entries = read_generated_record(rec_path)          # earlier runs' files, with the plugin each was for
         for rel in made:
             try:
                 size = str(os.path.getsize(os.path.join(data_dir, rel)))

@@ -4,9 +4,11 @@
 -- copy the vanilla chargen Jiub's head and hair onto aa_comp_jiub.
 --
 -- Once the delay has been reached, or on a save load where it already has, every handler this patch
--- registered is removed (simulate, infoFilter, mobileActivated) and nothing of it stays resident
--- for the rest of the session. A thin loaded handler is kept so a new game started later in the
--- same session can re-arm. Appearance is synced once more as the handlers come off. By dej (dejunai).
+-- registered is removed (the 1-second count timer, infoFilter, mobileActivated) and nothing of it
+-- stays resident for the rest of the session. A thin loaded handler is kept so a new game started
+-- later in the same session can re-arm. Appearance is synced once more as the handlers come off.
+-- The post-census clock is a 1-second simulate timer, not a per-frame simulate handler.
+-- By dej (dejunai).
 
 local config = require("mwpluginpatches.config")
 local intercept = require("mwpluginpatches.intercept")
@@ -67,7 +69,10 @@ end
 
 local onInfoFilter, onMobileActivated, onLoaded, unload
 
-local function onSimulate(e)
+local COUNT_STEP = 1.0
+local countTimer
+
+local function onCountTick(e)
     if not config.jiubDelayEnabled then return end
 
     -- Check if character generation is complete (journal enabled, Census Office exited)
@@ -79,7 +84,15 @@ local function onSimulate(e)
     local data = getPlayerData()
     if not data then return end
 
-    data.secondsSinceCensus = (data.secondsSinceCensus or 0) + e.delta
+    local dt = COUNT_STEP
+    if type(e) == "table" then
+        if tonumber(e.delta) then
+            dt = e.delta
+        elseif e.timer and tonumber(e.timer.duration) then
+            dt = e.timer.duration
+        end
+    end
+    data.secondsSinceCensus = (data.secondsSinceCensus or 0) + dt
 
     if data.secondsSinceCensus >= requiredSeconds() then
         if not data.unlockedLogged then
@@ -95,14 +108,25 @@ end
 
 local function startCounting()
     if counting then return end
+    if type(timer) ~= "table" or type(timer.start) ~= "function" then return end
+    local ok, t = pcall(timer.start, {
+        type = timer.simulate,
+        duration = COUNT_STEP,
+        iterations = -1,
+        persist = false,
+        callback = onCountTick,
+    })
+    if not ok or t == nil then return end
+    countTimer = t
     counting = true
-    event.register(tes3.event.simulate, onSimulate)
 end
 
 local function stopCounting()
-    if not counting then return end
+    if countTimer then
+        pcall(function() countTimer:cancel() end)
+        countTimer = nil
+    end
     counting = false
-    event.unregister(tes3.event.simulate, onSimulate)
 end
 
 unload = function(reason)

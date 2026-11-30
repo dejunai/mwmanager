@@ -143,7 +143,7 @@ for index = 1, #root.children - 1 do
         tabCount = tabCount + 1
     end
 end
-assert(tabCount == 19)
+assert(tabCount == 20)                       -- 20 suite tabs, mwdialogtrace included
 assert(root.children[1].children[1].widget.state == tes3.uiState.active)
 assert(category.elements.label.font == 0 and category.elements.label.color[1] == 1)
 assert(info.elements.label.font == 0)

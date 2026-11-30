@@ -26,7 +26,7 @@ def tree(root):
     return out
 
 
-def fake_apply_folder(root, fixes, m, game_dir, plug):
+def fake_apply_folder(root, fixes, m, game_dir, plug, **_kw):
     """Stands in for mwdialog_assets.apply_folder: the kinds of change real repairs make."""
     done = 0
     for kind, full, rel, job in fixes:
@@ -112,7 +112,7 @@ def test_undo_puts_every_original_back_at_its_own_path_and_removes_what_the_repa
 def test_originals_are_kept_with_their_hash_before_anything_changes(env):
     seen = {}
 
-    def check_then_repair(root, fixes, m, game_dir, plug):
+    def check_then_repair(root, fixes, m, game_dir, plug, **_kw):
         seen["ops"] = [op for op in journal(env) if "asset" in op]
         return fake_apply_folder(root, fixes, m, game_dir, plug)
     run_repairs(env, check_then_repair)

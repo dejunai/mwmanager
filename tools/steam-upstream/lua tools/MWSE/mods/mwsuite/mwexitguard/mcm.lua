@@ -60,6 +60,15 @@ page:createYesNoButton({
 })
 
 page:createYesNoButton({
+    label = "Skip Renderer Shutdown on Exit",
+    description = "On (recommended): Exit Guard ends the game without running any DLL's shutdown code, so MGE XE's shutdown can't crash it on the way out. Off: the older way, which still runs that shutdown and can leave a crash report behind.",
+    variable = mwse.mcm.createTableVariable({
+        id = "skipDllTeardown",
+        table = config,
+    }),
+})
+
+page:createYesNoButton({
     label = "Log to MWSE.log",
     description = "Writes a line to MWSE.log each time Exit Guard closes the game.",
     variable = mwse.mcm.createTableVariable({

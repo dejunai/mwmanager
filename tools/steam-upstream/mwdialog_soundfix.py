@@ -510,7 +510,7 @@ def build(args, plugins, bsas, exe):
 
 
 def write_report(game_dir, patched, skipped, mode, dry_run):
-    path = MP.state_path(game_dir, REPORT_FILE)
+    path = (MP.cache_path if dry_run else MP.state_path)(game_dir, REPORT_FILE)   # a dry run: never the game folder
     lines = [f"; {REPORT_FILE}: mwdialog_check --soundfix ({time.strftime('%Y-%m-%d %H:%M')}"
              + (", dry run: nothing installed" if dry_run else "") + f"; loop mode {mode})",
              f"; {len(patched)} script(s) rewritten into {SOUNDFIX_NAME}; {len(skipped)} left as they are "

@@ -534,3 +534,138 @@ for _, bad in ipairs({ {}, { ref = {} }, { container = {} }, { container = { han
   check(not bad.block, "a payload Quick Loot changed or emptied is left alone")
 end
 ''')
+
+def test_companion_aggression_controls_default_to_unchanged():
+    run(r'''
+check(config.detectionPercent == 100, "detection at 100 percent: unchanged")
+check(config.ignorePassive == false and config.waitForPlayer == false and config.debugLog == false, "switches off")
+local jiub = actor("jiub", { package = "follow", companion = 1, position = vec(0, 0, 0) })
+party(jiub)
+local rat = actor("rat", { creature = true, position = vec(5000, 0, 0) })
+config.enabled = true
+local e = { actor = jiub, target = rat }
+check(handlers.combatStart(e) == nil and not e.block, "nothing is blocked at the defaults")
+config.enabled = false
+config.ignorePassive = true
+e = { actor = jiub, target = rat }
+check(handlers.combatStart(e) == nil and not e.block, "nothing is blocked while the master switch is off")
+''')
+
+
+def test_companion_aggression_controls():
+    run(r'''
+local jiub = actor("jiub", { package = "follow", companion = 1, position = vec(0, 0, 0) })
+local hired = actor("hired", { package = "follow", position = vec(0, 0, 0) })
+local pilgrim = actor("pilgrim", { package = "escort" })
+party(jiub, hired, pilgrim)
+local rat = actor("rat", { creature = true, position = vec(500, 0, 0) })
+local racer = actor("cliffracer", { creature = true, position = vec(5000, 0, 0) })
+local me = tes3.mobilePlayer
+local function blocked(a, t)
+  local e = { actor = a, target = t }
+  local r = handlers.combatStart(e)
+  check((r == false) == (e.block == true), "block and the return value agree")
+  return e.block == true
+end
+config.enabled = true
+
+-- companions leave passive creatures and NPCs alone
+config.ignorePassive = true
+check(blocked(jiub, rat), "a creature that isn't fighting anyone of ours is left alone")
+check(blocked(hired, rat), "plain followers too")
+rat.actionData.target = jiub
+check(not blocked(jiub, rat), "a follower who is attacked fights back")
+rat.actionData.target = hired
+check(not blocked(jiub, rat), "a companion defends another follower")
+rat.actionData.target = me
+check(not blocked(jiub, rat), "a companion defends the player")
+rat.actionData.target = nil
+me.hostileActors = { rat }
+check(not blocked(jiub, rat), "an actor in the player's fight")
+me.hostileActors = {}
+jiub.hostileActors = { rat }
+check(not blocked(jiub, rat), "an actor already fighting the companion")
+jiub.hostileActors = nil
+me.actionData = { target = rat }
+check(not blocked(jiub, rat), "whatever the player attacks")
+me.actionData = nil
+check(not blocked(pilgrim, rat), "escorts are left to escortSelfDefense")
+check(not blocked(rat, jiub), "a creature starting a fight is not touched")
+check(not blocked(jiub, me) and not blocked(jiub, hired), "fights with the player or a follower are not touched")
+local stranger = actor("stranger", { position = vec(0, 0, 0) })
+check(not blocked(stranger, rat), "actors who don't follow the player are not touched")
+
+-- an Attend Me Attack order is the player's own, for that frame only
+package.loaded["AttendMeMWSE.actions"] = { isOpen = function() return true end }
+handlers.mouseButtonDown({ button = 0 })
+check(not blocked(jiub, rat), "an order clicked in Attend Me's action menu goes through")
+for _, fn in ipairs(delayed) do fn() end
+delayed = {}
+check(blocked(jiub, rat), "only in that frame")
+package.loaded["AttendMeMWSE.actions"].isOpen = function() return false end
+handlers.mouseButtonDown({ button = 0 })
+check(blocked(jiub, rat), "a click with Attend Me's menu closed is an ordinary click")
+userConfigs["AttendMeMWSE"] = { attendHotkey = { keyCode = 24 } }
+tes3.isKeyEqual = function(p) return p.expected.keyCode == p.actual.keyCode end
+handlers["mwcompanions:changed"]()
+handlers.keyUp({ keyCode = 25 })
+check(blocked(jiub, rat), "another key is not an order")
+handlers.keyUp({ keyCode = 24 })
+check(not blocked(jiub, rat), "Attend Me's command key released on a target goes through")
+for _, fn in ipairs(delayed) do fn() end
+delayed = {}
+package.loaded["AttendMeMWSE.actions"] = nil
+config.ignorePassive = false
+
+-- companions wait for the player to fight first
+config.waitForPlayer = true
+check(blocked(jiub, rat), "no fight of their own while the player isn't fighting")
+rat.actionData.target = jiub
+check(not blocked(jiub, rat), "attacked while waiting: they fight back")
+rat.actionData.target = nil
+me.inCombat = true
+check(not blocked(jiub, rat), "once the player is in combat, they may")
+me.inCombat = false
+config.waitForPlayer = false
+
+-- detection range: a share of the AI distance (7168 when it can't be read)
+config.detectionPercent = 50
+check(not blocked(jiub, rat), "within 3584 units")
+check(blocked(jiub, racer), "beyond it")
+racer.actionData.target = jiub
+check(not blocked(jiub, racer), "attacked from any distance, they fight back")
+racer.actionData.target = nil
+tes3.worldController = { mobManager = { processManager = { aiDistance = 12000 } } }
+check(not blocked(jiub, racer), "the range follows the game's AI Distance option")
+tes3.worldController = nil
+rat.reference.cell = { id = "elsewhere" }
+check(blocked(jiub, rat), "an actor in another cell is out of range")
+rat.reference.cell = jiub.reference.cell
+
+-- debug lines, one per pair every 5 seconds
+local n = #logs
+blocked(jiub, racer)
+check(#logs == n, "nothing is logged while debugLog is off")
+config.debugLog = true
+blocked(jiub, racer); blocked(jiub, racer)
+check(#logs == n + 1 and logs[#logs]:find("jiub does not start a fight with cliffracer", 1, true)
+  and logs[#logs]:find("out of detection range", 1, true), "one line naming the pair and the reason")
+
+-- with assist on, a companion joins the player's fight once the enemy comes within range
+on("assist")
+local bandit = actor("bandit", { position = vec(6000, 0, 0) })
+bandit.actionData.target = me
+handlers.combatStarted({ actor = bandit, target = me })
+check(not jiub.fighting, "an attacker beyond the range isn't run at")
+me.inCombat = true
+me.hostileActors = { bandit }
+handlers.loaded()
+check(#timers > 0, "the 1 s check runs while assist and a control are on")
+tick()
+check(not jiub.inCombat, "still out of range")
+bandit.reference.position = vec(1000, 0, 0)
+tick()
+check(jiub.fighting == bandit, "joins once the enemy is within range")
+check(not hired.fighting, "companions only, as assist")
+check(logs[#logs]:find("jiub joins the player's fight against bandit", 1, true), "logged")
+''')

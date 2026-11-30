@@ -68,7 +68,7 @@ def unused_count(out):
 
 
 def db_rows(g):
-    db = sqlite3.connect(os.path.join(str(g), ah.CACHE_DB))
+    db = sqlite3.connect(ah.MP.cache_path(str(g), ah.CACHE_DB))    # outside the game folder (dry runs too)
     try:
         return dict((k, (s, r)) for k, s, r in db.execute("SELECT k, s, r FROM c"))
     finally:

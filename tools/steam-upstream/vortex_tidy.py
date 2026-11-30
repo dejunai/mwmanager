@@ -2291,6 +2291,23 @@ def undo(force=False):
                 conv_failed.add(id(op))
     restored, removed, afailed = _asset_undo(aplan, aops, force) if aops else (0, 0, [])
     keep_assets = bool(afailed)                       # every asset op stays for another try (putting back is idempotent)
+    if not afailed:
+        run_ids = []
+        for r in group:
+            rid = ((r.get("head") or {}).get("ascii_run")
+                   or (r.get("head") or {}).get("_audit")
+                   or (r.get("head") or {}).get("run"))
+            if rid and rid not in run_ids:
+                run_ids.append(rid)
+        try:
+            import mwdialog_ascii_journal as _AJ
+            for rid in run_ids:
+                n = _AJ.undo_run(rid)
+                if n:
+                    print(f"  ASCII rename journal: {n} entr(y/ies) of run {rid} marked undone "
+                          f"(the next mwdialog_check --fix rebuilds the ESM patch without those overrides)")
+        except Exception as ex:
+            print(f"  (ASCII rename journal not updated: {ex})", file=sys.stderr)
     out_runs = []
     for r in reversed(group):
         left = []                                     # ops not undone: kept in the journal for another try
@@ -2630,7 +2647,7 @@ def _lp_module():
     return mwdialog_longpaths
 
 
-def _repair_candidates(root, fixes, lp_plan, lpm=None):
+def _repair_candidates(root, fixes, lp_plan, lpm=None, data_dir=None):
     """Every existing file one mod's repairs can change or replace: each repaired file and the files beside it
     with the same name (a .dds becoming .tga, a .wav becoming .mp3...), an ASCII rename's new path, the mod's
     plugins (renames and short paths are written into them), its bug reports, the repair notes beside its
@@ -2659,6 +2676,13 @@ def _repair_candidates(root, fixes, lp_plan, lpm=None):
         with_siblings(full)
         if kind == "ascii" and isinstance(job, str):
             with_siblings(os.path.join(root, job))
+            try:
+                import mwdialog_assets as _ah
+                for _fn, p in _ah._plugin_listing(root, data_dir):
+                    if p.lower().endswith((".esp", ".omwaddon")):
+                        add(p)
+            except Exception:
+                pass
     try:
         names = os.listdir(_xp(root))
     except OSError:
@@ -3891,6 +3915,11 @@ def assets_apply(args, ares, moved_mods=()):
     if not ares:
         return
     m, ah, game_dir = ares["m"], ares["ah"], ares["game_dir"]
+    ares["run_id"] = getattr(args, "_audit", None) or time.strftime("%Y-%m-%d %H:%M:%S")
+    if args is not None:
+        extra = dict(getattr(args, "_journal_extra", None) or {})
+        extra["ascii_run"] = ares["run_id"]
+        args._journal_extra = extra
     aj = AssetJournal(args)
     queue = []
     for d, ent in ares["mods"].items():
@@ -3935,7 +3964,8 @@ def assets_apply(args, ares, moved_mods=()):
         lines = ah.package_asset_bug_lines(issues)
         if lines:
             lines += ["", "(The mod's copy was repaired on this PC; originals kept in Off\\.)"]
-        tok = _journal_begin(aj, d, root, _repair_candidates(root, fixes, lp_plan, _lpm_of(m, lp_plan)))
+        tok = _journal_begin(aj, d, root, _repair_candidates(root, fixes, lp_plan, _lpm_of(m, lp_plan),
+                                                              ares.get("data_dir")))
         if tok is False:
             continue
         try:
@@ -3950,7 +3980,8 @@ def assets_apply(args, ares, moved_mods=()):
         plug_file = next((e for e in sorted(os.listdir(root))
                           if os.path.splitext(e)[1].lower() in (".esp", ".esm")), None)
         print(f"  {d}: {len(lines)} queued repair(s)")
-        tok = _journal_begin(aj, d, root, _repair_candidates(root, fixes, lp_plan, _lpm_of(m, lp_plan)))
+        tok = _journal_begin(aj, d, root, _repair_candidates(root, fixes, lp_plan, _lpm_of(m, lp_plan),
+                                                              ares.get("data_dir")))
         if tok is False:
             continue
         try:
@@ -4037,7 +4068,9 @@ def _repair(ares, d, root, fixes, lp_plan, plug):
     renamed = {f[1]: f[3] for f in fixes if f[0] == "ascii" and isinstance(f[3], str)}
     fixes = [f for f in fixes if f[0] != "dummy"]
     if fixes:
-        done, skipped = ah.apply_folder(root, fixes, m, game_dir, plug)
+        done, skipped = ah.apply_folder(root, fixes, m, game_dir, plug,
+                                           data_dir=ares.get("data_dir"),
+                                           run_id=ares.get("run_id"))
         for f in fixes:
             if not any(sk.startswith(f[2] + " (") for sk in skipped):
                 ares["done"].add((d, line_of[id(f)]))
@@ -4060,8 +4093,8 @@ def main():
         return _main()
 
 
-def _main():
-    MT.install()
+def tidy_parser():
+    """The vortex_tidy CLI parser (also read by conflict_tools_gui)."""
     ap = MT.parser(description="Tidy the mods in Vortex's Morrowind staging folder.")
     ap.add_argument("--version", action="version", version=mwdialog_version.version_label("vortex_tidy"))
     ap.add_argument("--staging", default=None, metavar="DIR",
@@ -4118,6 +4151,12 @@ def _main():
                          "updater or no update: nothing is done (exit 0)")
     ap.add_argument("--mwse-version-before", default="", metavar="TEXT",
                     help="with --after-mwse-update: mwse-version.txt as it was before the updater ran")
+    return ap
+
+
+def _main():
+    MT.install()
+    ap = tidy_parser()
     args = ap.parse_args()
     if args.pack_report:
         if args.apply or args.undo or args.lua_only or args.after_mwse_update is not None:

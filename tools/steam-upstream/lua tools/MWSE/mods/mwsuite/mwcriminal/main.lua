@@ -23,6 +23,7 @@ local ownedBookOpen = false   -- the book being opened is someone else's and the
 local opener                  -- { ref, position, facing, cell } of the NPC who answered the last knock
 local knockSound
 local pendingKnock            -- simulate timer while a knock is waiting for an answer
+local debugLog
 
 local function lockedFeedback(ref)
     local isDoor = ref.object.objectType == tes3.objectType.door
@@ -47,31 +48,190 @@ local function cancelPendingKnock()
     pendingKnock = nil
 end
 
+-- inward stand-back from the destination marker: prefer ~192 units, step closer if a
+-- wall or a missing floor is in the way. Rays run only against a loaded dest cell
+-- (its staticObjectsRoot, or the player's current/active cells) so an unloaded
+-- interior is not tested against the exterior the player is still in.
+local STAND_FAR = 192
+local STAND_NEAR = 72
+local STAND_STEP = 32
+local WALL_PAD = 40
+
+local function cellCanRay(cell)
+    if not tes3.rayTest or not cell then return false end
+    if cell.staticObjectsRoot then return true end
+    if tes3.player and tes3.player.cell == cell then return true end
+    if tes3.getActiveCells then
+        local ok, active = pcall(tes3.getActiveCells)
+        if ok and active then
+            for _, c in ipairs(active) do
+                if c == cell then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function ray(cell, from, dir, maxDistance, wantNormal)
+    if not cellCanRay(cell) or not from or not dir then return nil end
+    local p = { position = from, direction = dir, maxDistance = maxDistance }
+    if wantNormal then p.returnNormal = true end
+    if cell.staticObjectsRoot then p.root = cell.staticObjectsRoot end
+    local ok, hit = pcall(tes3.rayTest, p)
+    if ok then return hit end
+    return nil
+end
+
+local function faceToward(fromPos, toPos)
+    if not fromPos or not toPos then return nil end
+    local dx = (toPos.x or 0) - (fromPos.x or 0)
+    local dy = (toPos.y or 0) - (fromPos.y or 0)
+    if dx * dx + dy * dy < 1 then return nil end
+    return math.atan2(dx, dy)
+end
+
+local function doorFacing(marker)
+    local facing = (marker.facing or 0) + math.pi
+    if facing > math.pi then facing = facing - 2 * math.pi end
+    return facing
+end
+
+-- a tes3vector3 built from an existing vector, so tests that only stub :copy() still work
+local function vecCopy(base, x, y, z)
+    local v = base:copy()
+    v.x, v.y, v.z = x, y, z
+    return v
+end
+
+local function standBack(marker, cell)
+    local fwd = marker.forwardDirection
+    local origin = marker.position
+    local facing = doorFacing(marker)
+    local far = STAND_FAR
+    if fwd then
+        local wall = ray(cell, origin + fwd * 8, fwd, STAND_FAR, false)
+        if wall and wall.distance then
+            local clear = wall.distance + 8 - WALL_PAD
+            if clear < far then far = clear end
+        end
+    end
+    if far < STAND_NEAR then far = STAND_NEAR end
+    if not fwd then return origin, facing end
+    local dist = far
+    while dist >= STAND_NEAR do
+        local candidate = origin + fwd * dist
+        local from = candidate:copy()
+        from.z = (from.z or 0) + 80
+        local floor = ray(cell, from, vecCopy(fwd, 0, 0, -1), 240, true)
+        if floor and floor.intersection and (not floor.normal or (floor.normal.z or 0) >= 0.7) then
+            local roof = ray(cell, vecCopy(candidate, candidate.x, candidate.y, floor.intersection.z + 8),
+                vecCopy(fwd, 0, 0, 1), 120, false)
+            if not roof then
+                local pos = candidate:copy()
+                pos.z = floor.intersection.z
+                return pos, facing
+            end
+        elseif not floor and not cellCanRay(cell) then
+            break
+        end
+        dist = dist - STAND_STEP
+    end
+    return origin + fwd * far, facing
+end
+
+local function placeOpener(who, dest, marker, towardPos)
+    local pos, facing = standBack(marker, dest.cell)
+    local toward = towardPos and faceToward(pos, towardPos)
+    if toward then facing = toward end
+    who.position = pos
+    who.facing = facing
+    local orientation = { 0, 0, facing }
+    if tes3vector3 and tes3vector3.new then orientation = tes3vector3.new(0, 0, facing) end
+    pcall(tes3.positionCell, { reference = who, cell = dest.cell, position = pos, orientation = orientation })
+end
+
+-- the same arrival as walking through: the destination marker, companions included
+local function enterDoor(door)
+    local dest = door.destination
+    local marker = dest and dest.marker
+    if not dest or not marker then return end
+    local facing = marker.facing or 0
+    local orientation = marker.orientation or { 0, 0, facing }
+    if not marker.orientation and tes3vector3 and tes3vector3.new then
+        orientation = tes3vector3.new(0, 0, facing)
+    end
+    pcall(tes3.positionCell, {
+        reference = tes3.player,
+        cell = dest.cell,
+        position = marker.position,
+        orientation = orientation,
+        teleportCompanions = true,
+    })
+end
+
 -- after the wait: the NPC inside opens, or a brief message says nobody did
 local function answerKnock(door)
     if not tes3.getLocked({ reference = door }) then return end
-    local who = core.opener(door, tes3.worldController.hour.value)
+    local hour = tes3.worldController.hour.value
+    local who = core.opener(door, hour)
     if not who then
         tes3.messageBox("There is no response.")
         return
     end
+    local day = core.gameDay()
+    local hourFloor = math.floor(hour)
+    local data = door.data
+    local cached = data and data.mwcriminalKnockDay == day and data.mwcriminalKnockHour == hourFloor
+        and data.mwcriminalKnockYes ~= nil
+    local yes
+    if cached then
+        yes = data.mwcriminalKnockYes
+        if config.debugMode then
+            debugLog("Knock at %s: reused %s from day %s hour %s",
+                door.object and door.object.id or "door", yes and "yes" or "no", tostring(day), tostring(hourFloor))
+        end
+    else
+        local chance, p = core.knockChance(who, hour)
+        local roll = math.random()
+        yes = roll < chance
+        if data then
+            data.mwcriminalKnockDay = day
+            data.mwcriminalKnockHour = hourFloor
+            data.mwcriminalKnockYes = yes
+        end
+        if config.debugMode then
+            debugLog("Knock at %s: chance %.0f%% (disp %d speech %d pers %d rep %d late %.2f bounty %d faction %s) roll %.3f -> %s",
+                door.object and door.object.id or "door", chance * 100, p.disposition, p.speechcraft, p.personality,
+                p.reputation, p.late, p.bounty, p.faction and "yes" or "no", roll, yes and "yes" or "no")
+        end
+    end
+    if not yes then
+        tes3.messageBox("There is no response.")
+        return
+    end
     restoreOpener()
-    local marker = door.destination and door.destination.marker
+    local dest = door.destination
+    local marker = dest and dest.marker
     if marker then
         opener = { ref = tes3.makeSafeObjectHandle(who), position = who.position:copy(), facing = who.facing,
-            cell = door.destination.cell }
-        who.position = marker.position + marker.forwardDirection * 72
-        local facing = marker.facing + math.pi
-        who.facing = facing > math.pi and facing - 2 * math.pi or facing
+            cell = dest.cell }
+        -- stand back first so they are already clear of the doorway when the cell loads
+        placeOpener(who, dest, marker)
     end
     core.unlock(door)
+    if door.data then door.data.mwcriminalKnockOpened = true end
+    enterDoor(door)
+    -- the interior is loaded now: snap to a clear floor if a ray can see one, and face the player
+    if marker then
+        placeOpener(who, dest, marker, tes3.player and tes3.player.position)
+    end
     tes3ui.showNotifyMenu(who.object.name .. " opens the door.")
 end
 
 -- play a knock at the door and wait 3 s of game time for someone willing to open
 local function knock(door)
     if pendingKnock then return end
-    tes3.playSound({ sound = knockSound or "LockedDoor", reference = door })
+    if knockSound then tes3.playSound({ sound = knockSound, reference = door }) end
     local handle = tes3.makeSafeObjectHandle(door)
     pendingKnock = timer.start({
         type = timer.simulate,
@@ -91,11 +251,18 @@ local function onDoor(door)
         end
         return
     end
-    if config.eveningLocks then
-        local verdict = core.lockVerdict(door, tes3.worldController.hour.value)
-        if verdict then core.applyVerdict(door, verdict) end
+    -- a knock that just opened this door must stay unlocked so a standing use can go in; sneaking may lock again
+    local knockOpened = door.data and door.data.mwcriminalKnockOpened
+    if config.eveningLocks and not (knockOpened and not core.isSneaking()) then
+        core.applyEveningDoor(door, tes3.worldController.hour.value)
+        if door.data and tes3.getLocked({ reference = door }) then door.data.mwcriminalKnockOpened = nil end
     end
-    if not tes3.getLocked({ reference = door }) or core.hasKey(door) or core.isSneaking() then return end
+    if not tes3.getLocked({ reference = door }) or core.hasKey(door) or core.isSneaking() then
+        if knockOpened and door.data and not tes3.getLocked({ reference = door }) then
+            door.data.mwcriminalKnockOpened = nil
+        end
+        return
+    end
     if config.knocking and door.destination and not door.object.script then
         knock(door)
         return false
@@ -182,7 +349,7 @@ local LOG_DIR = "Data Files\\MWSE\\logs"
 local logFile
 
 -- what debugMode asks for; warnings still go to MWSE.log
-local function debugLog(fmt, ...)
+debugLog = function(fmt, ...)
     if not logFile then
         pcall(function() lfs.mkdir(LOG_DIR) end)
         logFile = io.open(LOG_DIR .. "\\mwcriminal.log", "w")
@@ -196,7 +363,17 @@ end
 local function onDetectSneak(e)
     if not (config.enabled and config.companionDetection) or e.target ~= tes3.mobilePlayer then return end
     local d = e.detector
-    if not d or not core.ignoredDetector(d) then return end
+    if not d then return end
+    -- a dead actor sees nothing: Stealth Overhaul's sneak-start seeding asks the engine about every actor in
+    -- range with line of sight, corpses included, and its suspicion for one then holds the crosshair shut
+    if d.isDead == true then
+        e.isDetected = false
+        d.isPlayerDetected = false
+        d.isPlayerHidden = true
+        interop.clearSuspicion(d.reference)
+        return false
+    end
+    if not core.ignoredDetector(d) then return end
     e.isDetected = false
     d.isPlayerDetected = false
     d.isPlayerHidden = true
@@ -209,14 +386,31 @@ local function onDetectSneak(e)
     return false   -- Stealth Overhaul (priority 1000) never sees it
 end
 
--- Only the player's friendly actors are swept: blacklisted strangers are handled per check by onDetectSneak.
+local lastEvening
+
+local function applyEveningLocks()
+    if not config.enabled or not config.eveningLocks or not tes3.player then return end
+    local hour = tes3.worldController.hour.value
+    lastEvening = core.isEvening(hour)
+    core.applyCellLocks(tes3.player.cell, hour)
+end
+
+-- when opening hours start or end while the player is standing in a street or hall
+local function onEveningTick()
+    if not config.enabled or not config.eveningLocks or not tes3.worldController then return end
+    local evening = core.isEvening(tes3.worldController.hour.value)
+    if lastEvening ~= evening then applyEveningLocks() end
+end
+
+-- Only friendly actors that ignoredDetector allows: wild or hostile creatures are never hidden
+-- here. Strangers are handled per check by onDetectSneak.
 local function onCompanionSweep()
     if not (config.enabled and config.companionDetection) or tes3.menuMode() then return end
     local player = tes3.mobilePlayer
     if not player or not player.isSneaking then return end
 
     for mobile in tes3.iterate(player.friendlyActors or {}) do
-        if core.isCompanion(mobile) or interop.isBlacklisted(mobile) then
+        if core.ignoredDetector(mobile) then
             mobile.isPlayerDetected = false
             mobile.isPlayerHidden = true
             interop.clearSuspicion(mobile.reference)
@@ -263,6 +457,7 @@ end
 local function onCellChanged(e)
     cancelPendingKnock()
     if opener and e.previousCell == opener.cell then restoreOpener() end
+    applyEveningLocks()
 end
 
 -- one MWSE.log line per switch that duplicates an original mod still switched on
@@ -288,10 +483,18 @@ local function warnOverlaps()
 end
 
 event.register(tes3.event.initialized, function()
-    knockSound = tes3.getSound("ab01KnockKnockSND")
+    local function makeSound(id, file)
+        local existing = tes3.getSound(id)
+        if existing then return existing end
+        return tes3.createObject({ objectType = tes3.objectType.sound, id = id, filename = file, volume = 1 })
+    end
+    -- our own knock: LockedDoor is the same rattle as a failed open, so it is not used as a fallback
+    if tes3.getFileExists("Sound\\mwcriminal\\knock.wav") then
+        knockSound = makeSound("mwcKnock", "mwcriminal\\knock.wav")
+    end
+    if not knockSound then knockSound = tes3.getSound("ab01KnockKnockSND") end
     if not knockSound and tes3.getFileExists("Sound\\abot\\knockdoor.wav") then
-        knockSound = tes3.createObject({ objectType = tes3.objectType.sound, id = "ab01KnockKnockSND",
-            filename = "abot\\knockdoor.wav", volume = 1 })
+        knockSound = makeSound("ab01KnockKnockSND", "abot\\knockdoor.wav")
     end
     event.register(tes3.event.activate, onActivate, { priority = 9300 })
     event.register(tes3.event.uiActivated, onBookMenu, { filter = "MenuBook" })
@@ -319,17 +522,29 @@ event.register(tes3.event.initialized, function()
             return shouldOpen(ref, ...)
         end
     end
+    core.scrubHostileCompanionBlacklist()
+    core.rebuildDetectionPlugins()
     if config.enabled then warnOverlaps() end
 end)
 event.register("keyDown", onInspectorKeyDown)
 event.register(tes3.event.loaded, function()
     opener = nil
     cancelPendingKnock()
+    lastEvening = nil
+    applyEveningLocks()
     timer.start({
         type = timer.simulate,
         duration = 0.35,
         iterations = -1,
         callback = onCompanionSweep,
     })
+    timer.start({
+        type = timer.simulate,
+        duration = 1,
+        iterations = -1,
+        callback = onEveningTick,
+    })
 end)
 event.register(tes3.event.modConfigReady, function() require("mwcriminal.mcm") end)
+-- the Mod Config menu closed: the listed plugins may have changed
+event.register("mwcriminal:changed", function() core.rebuildDetectionPlugins() end)

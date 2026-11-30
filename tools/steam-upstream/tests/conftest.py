@@ -146,16 +146,31 @@ def _fresh_caches():
 
 
 @pytest.fixture(autouse=True)
-def _no_real_locks(tmp_path, monkeypatch):
-    """The tools' own lock and the game's are the user's: tests run while Tidy does, and never hold it up."""
+def _no_real_locks(tmp_path):
+    """The tools' own lock and the game's are the user's: tests run while Tidy does, and never hold it up.
+    A MonkeyPatch of its own, so a test that calls monkeypatch.undo() (to act as a new process) still never
+    takes the real mwdialog.lock, or waits on one a running tool or MWManager holds."""
     paths = sys.modules["mwdialog_paths"]
     if not hasattr(paths, "GAME_LOCK_DIR"):
         yield                                  # MW_SRC points at scripts from before the game lock
         return
-    monkeypatch.setitem(paths._RUN_LOCKS, paths._tool_lock_file(), None)
-    monkeypatch.setattr(paths, "GAME_LOCK_DIR", str(tmp_path / "game-locks"))
-    yield
-    paths.release_game_locks()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(paths._RUN_LOCKS, paths._tool_lock_file(), None)
+        mp.setattr(paths, "GAME_LOCK_DIR", str(tmp_path / "game-locks"))
+        yield
+        paths.release_game_locks()
+
+
+@pytest.fixture(autouse=True)
+def _no_real_generated_dir(tmp_path):
+    """The checkout's generated\\ is this machine's (lua_fingerprint's cache, and vortex_paths.json, the Vortex
+    folders a real run remembered): a test gets its own, not yet created, under tmp_path. Otherwise a staging
+    folder remembered on this machine answers resolve_staging and the "cannot find Vortex" errors never show.
+    Own MonkeyPatch, so monkeypatch.undo() keeps it; tests that point GENERATED_DIR elsewhere still can."""
+    paths = sys.modules["mwdialog_paths"]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(paths, "GENERATED_DIR", str(tmp_path / "generated"))
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -169,6 +184,14 @@ def _play_hash_record_in_tmp(tmp_path, monkeypatch):
     """mwdialog_hashes keeps the --play hash record beside the tools for a game they are not installed in, and a
     test's game is one: each test gets its own folder for it instead (never the checkout's generated\\)."""
     monkeypatch.setenv("MWDIALOG_PLAY_HASHES_DIR", str(tmp_path / "play-hashes"))
+
+
+@pytest.fixture(autouse=True)
+def _game_caches_in_tmp(tmp_path, monkeypatch):
+    """The caches of a test's game (mwdialog_paths.cache_path: asset, master check, object and pathgrid caches) go
+    to the test's folder, never to a generated\\ folder of the tools; through the environment, so a second copy of
+    mwdialog_paths in the same process (MWManager's combined run) uses the same folder."""
+    monkeypatch.setenv("MWDIALOG_CACHE_DIR", str(tmp_path / "game-caches"))
 
 
 @pytest.fixture(autouse=True)

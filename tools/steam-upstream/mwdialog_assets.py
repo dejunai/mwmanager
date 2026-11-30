@@ -12,7 +12,7 @@ Checks, and what --fix does:
   NIF/KF that isn't a Morrowind file (not 4.0.0.2) ....... ERROR  report only
   absolute texture path inside a NIF ....................... ERROR  rewritten to a normal relative path
   empty (0-byte) asset ................................... ERROR  moved to Off when a BSA has the real file
-  file name with non-ASCII characters .................... ERROR  report only (plugins/models name it)
+  file or folder name with non-ASCII characters ......... ERROR  renamed when safe; ESPs edited, ESM patch override
   stereo sound under Sound\\ (3D sounds must be mono) ..... WARN   down-mixed to mono (ffmpeg)
   sound at an unusual sample rate (or over 48 kHz) ....... WARN   resampled to 44.1 kHz (ffmpeg)
   x*.kf animation without its x*.nif ..................... WARN   report only
@@ -200,7 +200,7 @@ class AssetCache:
 
     def __init__(self, game_dir):
         self.game_dir = game_dir
-        self.path = MP.state_path(game_dir, CACHE_DB)
+        self.path = MP.cache_path(game_dir, CACHE_DB)  # never the game folder itself (a dry run writes it)
         self.d = {}                  # key -> [stamp, result as JSON text]
         self._dec = {}               # key -> result, decoded on first use
         self._dirty = {}             # key -> (stamp, text), or None for a deleted key, not yet written
@@ -1074,21 +1074,59 @@ def _pow2(n):
     return p * 2 if n - p > p // 2 else p
 
 
-def _walk(data_dir, tops):
+def _asset_top_dirs(data_dir, tops):
+    """Each immediate subfolder of data_dir that is an asset top: (canonical top, actual name, full path).
+
+    A non-ASCII folder whose ascii_name() matches a known top (for example a non-ASCII spelling of
+    Textures) is included, so files and empty folders under it are seen."""
+    want = {t.lower(): t for t in tops}
     try:
-        names = {fn.lower(): fn for fn in os.listdir(data_dir)}
+        names = os.listdir(data_dir)
     except OSError:
         return
-    for top in tops:
-        fn = names.get(top)
-        if not fn:
+    for fn in names:
+        full = os.path.join(data_dir, fn)
+        if not os.path.isdir(full):
             continue
-        root = os.path.join(data_dir, fn)
-        for dp, ds, fs in os.walk(root):
+        key = fn.lower()
+        if key not in want:
+            key = ascii_name(fn).lower()
+        if key not in want:
+            continue
+        yield want[key], fn, full
+
+
+def _walk(data_dir, tops):
+    """Each file under the asset tops of data_dir: (canonical top, relative path, full path).
+
+    Tops are matched by exact name or by ascii_name(), so a non-ASCII spelling of an asset
+    folder is walked."""
+    for top, _fn, folder in _asset_top_dirs(data_dir, tops):
+        for dp, ds, fs in os.walk(folder):
             ds[:] = [d for d in ds if d.lower() not in (".orphaned", "off")]
             for f in fs:
                 full = os.path.join(dp, f)
                 yield top, os.path.relpath(full, data_dir), full
+
+
+def _walk_empty_dirs(data_dir, tops):
+    """Empty directories under the asset tops of data_dir, including an empty non-ASCII top.
+
+    Off and .Orphaned trees are skipped. A path is yielded when listdir is empty and the
+    relative path has a non-ASCII character (a plain empty Meshes folder is left alone)."""
+    for top, _fn, folder in _asset_top_dirs(data_dir, tops):
+        for dp, ds, _fs in os.walk(folder):
+            ds[:] = [d for d in ds if d.lower() not in (".orphaned", "off")]
+            try:
+                if os.listdir(dp):
+                    continue
+            except OSError:
+                continue
+            rel = os.path.relpath(dp, data_dir)
+            if rel in (".", os.curdir):
+                continue
+            if any(ord(c) > 127 for c in rel):
+                yield top, rel, dp
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -2091,6 +2129,82 @@ def _models_naming(name_b, root):
     return name_b in _MODEL_TEXT[key]
 
 
+def _ascii_label(rel, is_dir=False):
+    """'file name', or 'file or folder name' when a folder component is non-ASCII or rel is a folder."""
+    parts = rel.replace("/", "\\").split("\\")
+    folders = parts if is_dir else parts[:-1]
+    if is_dir or any(any(ord(c) > 127 for c in p) for p in folders):
+        return "file or folder name"
+    return "file name"
+
+
+def _ascii_search_bytes(rel):
+    """cp1252 lower bytes of the path without its top folder, and of the full path, for name searches."""
+    path = rel.replace("/", "\\")
+    parts = path.split("\\")
+    tail = "\\".join(parts[1:]) if len(parts) > 1 else parts[0]
+    out, seen = [], set()
+    for s in (tail, path):
+        if not s:
+            continue
+        try:
+            b = s.lower().encode("cp1252")
+        except UnicodeEncodeError:
+            continue
+        if b not in seen:
+            seen.add(b)
+            out.append(b)
+    return out
+
+
+def _ascii_named_by(rel, root, data_dir):
+    """(own master filenames, other plugin filenames, named-by-a-model) for a non-ASCII path."""
+    own_masters, others, by_model = [], [], False
+    for name_b in _ascii_search_bytes(rel):
+        for fn in _own_masters_naming(name_b, root):
+            if fn not in own_masters:
+                own_masters.append(fn)
+        for fn in _other_plugins_naming(name_b, root, data_dir):
+            if fn not in others:
+                others.append(fn)
+        if _models_naming(name_b, root):
+            by_model = True
+        base_b = name_b.replace(b"\\", b"/").rsplit(b"/", 1)[-1]
+        if base_b and base_b != name_b and _models_naming(base_b, root):
+            by_model = True
+    return own_masters, others, by_model
+
+
+def _plan_ascii(rel, full, root, data_dir, issues, fixes, is_dir=False):
+    """Append the issue (and a rename fix when safe) for a non-ASCII file or folder path.
+
+    A model (.nif) that names the path still blocks the rename. A .esp/.omwaddon that names it
+    is edited in place; a master is never edited, and an override is journaled for the ESM
+    fixes patch."""
+    new_rel = ascii_name(rel)
+    own_masters, others, by_model = _ascii_named_by(rel, root, data_dir)
+    label = _ascii_label(rel, is_dir)
+    if by_model:
+        if label == "file name":
+            issues.append(("WARN", rel, "non-ASCII file name, named so by a model (.nif) in this mod; left "
+                                        "as it is (renaming it would leave the model without it)"))
+        else:
+            issues.append(("WARN", rel, f"non-ASCII {label}, named so by a model (.nif) in this mod; left "
+                                        "as it is (renaming it would break that reference)"))
+        return
+    esps = [fn for fn in others if not fn.lower().endswith(".esm")]
+    esms = list(own_masters) + [fn for fn in others if fn.lower().endswith(".esm")]
+    bits = [f"renamed {new_rel}"]
+    if esps:
+        bits.append(f"{', '.join(esps[:3])} changed to name it so")
+    else:
+        bits.append("the mod's plugins changed to name it so")
+    if esms:
+        bits.append(f"overrides for {', '.join(esms[:3])} go in mwdialog_check - ESM fixes.esp")
+    issues.append(("ERROR", rel, f"non-ASCII {label}; the game can't open it -> " + "; ".join(bits)))
+    fixes.append(("ascii", full, rel, new_rel))
+
+
 def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
     """(issues [(severity, rel, message)], fixes [(kind, full, rel, job)]) for one mod folder. data_dir and
     bsa_meshes (lowercase paths under Meshes in every BSA) let an animation's model be found elsewhere.
@@ -2177,29 +2291,7 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
                 continue
         pending = [key, stamp, len(issues), len(fixes), None, {}]
         if any(ord(c) > 127 for c in rel):
-            new_rel = ascii_name(rel)
-            tail = rel.replace("/", "\\").split("\\", 1)[-1]
-            try:
-                tail_b = tail.lower().encode("cp1252")
-            except UnicodeEncodeError:
-                tail_b = None                  # Cyrillic etc.: no plugin can name it the way Windows needs
-            others = _other_plugins_naming(tail_b, root, data_dir) if tail_b else []
-            own_masters = _own_masters_naming(tail_b, root) if tail_b else []
-            base_b = tail_b.replace(b"\\", b"/").rsplit(b"/", 1)[-1] if tail_b else None   # ntpath decodes bytes as UTF-8
-            if own_masters:
-                issues.append(("WARN", rel, f"non-ASCII file name, named so by this mod's {', '.join(own_masters[:3])}; "
-                                            f"left as it is (a master is never edited, and renaming the file "
-                                            f"would leave the master without it)"))
-            elif not others and base_b and _models_naming(base_b, root):
-                issues.append(("WARN", rel, "non-ASCII file name, named so by a model (.nif) in this mod; left "
-                                            "as it is (renaming it would leave the model without it)"))
-            elif others:
-                issues.append(("WARN", rel, f"non-ASCII file name, named so by {', '.join(others[:3])}; left as "
-                                            f"it is (renaming it would break that plugin)"))
-            else:
-                issues.append(("ERROR", rel, f"non-ASCII file name; the game can't open it -> renamed "
-                                             f"{new_rel}, and the mod's plugins changed to name it so"))
-                fixes.append(("ascii", full, rel, new_rel))
+            _plan_ascii(rel, full, root, data_dir, issues, fixes, is_dir=False)
         if size == 0:
             issues.append(("ERROR", rel, "empty file (0 bytes) -> kept in Off\\...\\broken\\, stand-in put there"))
             fixes.append(("broken", full, rel, "empty"))
@@ -2351,6 +2443,8 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
                 issues.append(("WARN", rel, ", ".join(why) + " -> converted"))
                 fixes.append(("snd", full, rel, job))
     settle()
+    for _top, rel, full in _walk_empty_dirs(root, tops):
+        _plan_ascii(rel, full, root, data_dir, issues, fixes, is_dir=True)
     cache.flush()
     return issues, fixes
 
@@ -2399,25 +2493,40 @@ def ascii_name(rel):
     return "".join(out)
 
 
-def rename_ascii(root, full, rel, new_rel, log):
-    """Rename a file (and the folders on its way) to its ASCII name, and change the name in the mod's own
-    plugins (Windows-1252, as Morrowind writes them; same length, so changed in place)."""
+def rename_ascii(root, full, rel, new_rel, log, data_dir=None, run_id=None, journal=None):
+    """Rename a file or folder (and the folders on its way) to its ASCII name, and change the name in the
+    mod's own plugins (Windows-1252, as Morrowind writes them; same length, so changed in place)."""
     new_full = os.path.join(root, new_rel)
-    os.makedirs(os.path.dirname(new_full), exist_ok=True)
+    dest_dir = os.path.dirname(new_full)
+    if dest_dir:
+        os.makedirs(dest_dir, exist_ok=True)
+    same = (os.path.exists(full) and os.path.exists(new_full)
+            and os.path.normcase(os.path.abspath(full)) == os.path.normcase(os.path.abspath(new_full)))
     if not os.path.exists(new_full):
         os.replace(full, new_full)
-    elif os.path.exists(full):
-        # renamed before (the ASCII copy is there, maybe repaired since): the old-named file is the
-        # untouched original; it goes to Off\<plugin>\ascii\<old path>, out of the way
+    elif os.path.exists(full) and not same:
+        # renamed before (the ASCII copy is there, maybe repaired since): the old-named file or
+        # folder is the untouched original; it goes to Off\<plugin>\ascii\<old path>, out of the way
         import mwdialog_check as _m
         keep = _m.off_dest(root, "ascii", None, rel)
         os.makedirs(os.path.dirname(keep), exist_ok=True)
-        if os.path.exists(keep):
-            _m.keep_new_original(keep, full)       # an update's file is a new original; raises if it can't be kept
-            os.remove(full)
+        if os.path.isdir(full):
+            if os.path.exists(keep):
+                if not os.listdir(full):
+                    os.rmdir(full)
+                    log(f"{rel}: already renamed {new_rel} by an earlier run; the empty folder was removed")
+                else:
+                    log(f"{rel}: already renamed {new_rel} by an earlier run; left as it is")
+            else:
+                os.replace(full, keep)
+                log(f"{rel}: already renamed {new_rel} by an earlier run; the old-named original moved to Off\\<plugin>\\ascii\\")
         else:
-            os.replace(full, keep)
-        log(f"{rel}: already renamed {new_rel} by an earlier run; the old-named original moved to Off\\<plugin>\\ascii\\")
+            if os.path.exists(keep):
+                _m.keep_new_original(keep, full)       # an update's file is a new original; raises if it can't be kept
+                os.remove(full)
+            else:
+                os.replace(full, keep)
+            log(f"{rel}: already renamed {new_rel} by an earlier run; the old-named original moved to Off\\<plugin>\\ascii\\")
     # drop the old folders when emptied
     d = os.path.dirname(full)
     while os.path.normcase(d) != os.path.normcase(root) and os.path.isdir(d) and not os.listdir(d):
@@ -2427,7 +2536,16 @@ def rename_ascii(root, full, rel, new_rel, log):
             break
         d = os.path.dirname(d)
     # the name as plugins have it: no "Meshes\" etc. in front (or, rarely, with it)
-    parts_old, parts_new = rel.replace("/", "\\").split("\\"), new_rel.replace("/", "\\").split("\\")
+    pairs = path_pairs(rel, new_rel)
+    if not pairs:
+        return
+    _apply_ascii_refs(root, rel, new_rel, pairs, log, data_dir=data_dir, run_id=run_id, journal=journal)
+
+
+def path_pairs(rel, new_rel):
+    """[(old lower bytes, new bytes)] of equal lengths, without the top folder and with it."""
+    parts_old = rel.replace("/", "\\").split("\\")
+    parts_new = new_rel.replace("/", "\\").split("\\")
     pairs = []
     for k in (1, 0):
         o, n = "\\".join(parts_old[k:]), "\\".join(parts_new[k:])
@@ -2437,29 +2555,128 @@ def rename_ascii(root, full, rel, new_rel, log):
             continue
         if ob != nb and len(ob) == len(nb):
             pairs.append((ob.lower(), nb))
-    if not pairs:
-        return
+    prefixed = []
+    for ob, nb in pairs:
+        if not ob.endswith(b"\\"):
+            pob, pnb = ob + b"\\", nb + b"\\"
+            if len(pob) == len(pnb):
+                prefixed.append((pob, pnb))
+    return pairs + prefixed
+
+
+def _plugin_listing(root, data_dir):
+    """[(filename, full path)] of plugins in data_dir (or staged mods) other than this mod's own."""
+    import mwdialog_staged as MS
+    if isinstance(data_dir, MS.StagedData):
+        listing = [(fn, p) for fn, p in data_dir.plugins()
+                   if os.path.normcase(os.path.dirname(p)) != os.path.normcase(os.path.abspath(root))]
+    elif not data_dir or not os.path.isdir(data_dir):
+        listing = []
+    else:
+        listing = [(fn, os.path.join(data_dir, fn)) for fn in os.listdir(data_dir)]
+    return listing
+
+
+def _apply_ascii_refs(root, rel, new_rel, pairs, log, data_dir=None, run_id=None, journal=None):
+    """Rewrite references in .esp/.omwaddon files (this mod and others); journal ESM overrides."""
+    import uuid
+    import mwdialog_ascii_journal as AJ
+    import mwdialog_backup as MB
     import mwdialog_check as _m
-    for pf in os.listdir(root):
-        if not pf.lower().endswith((".esp", ".omwaddon")):      # a master (.esm) is never edited
-            continue
-        pp = os.path.join(root, pf)
+    import mwdialog_patchfile as PF
+
+    def recs_of(changed):
+        out = []
+        for tag, rec_id, _raw in changed:
+            out.append({"tag": tag, "id": rec_id})
+        return out
+
+    def edit_esp(pp, pf, backup_root=None):
         try:
             data = open(pp, "rb").read()
-            new, hits = plugin_path_rename(data, pairs)
+            new, hits, changed = plugin_path_records(data, pairs)
         except (OSError, _m.FormatError) as e:
             log(f"{pf}: not changed ({e})")
-            continue
-        if hits:
-            bak = _m.off_dest(root, "ascii", pf, pf)     # Off\\<plugin>\\ascii\\<plugin file>, once
+            return []
+        if not hits:
+            return []
+        if backup_root:
+            bak = _m.off_dest(backup_root, "ascii", pf, pf)
             if not os.path.exists(bak):
                 os.makedirs(os.path.dirname(bak), exist_ok=True)
                 shutil.copy2(pp, bak)
             _m.keep_new_original(bak, pp)
-            # checked temp copy, then in place: keeps a Vortex hard link (and the date: load order)
-            _m.write_plugin_bytes(pp, new, keep_times=os.stat(pp))
-            _m.record_repair(pp, new)
-            log(f"{pf}: {hits} name(s) of {rel} changed to {new_rel}")
+        else:
+            bak = MB.backup_path(pp)
+            if not os.path.exists(bak):
+                shutil.copy2(pp, bak)
+        _m.write_plugin_bytes(pp, new, keep_times=os.stat(pp))
+        _m.record_repair(pp, new)
+        log(f"{pf}: {hits} name(s) of {rel} changed to {new_rel}")
+        return recs_of(changed)
+
+    journal_entries = []
+    run = run_id or time.strftime("%Y-%m-%d %H:%M:%S")
+    def add(kind, plugin, records):
+        journal_entries.append({
+            "kind": kind, "id": uuid.uuid4().hex[:12], "run": run,
+            "old": rel.replace("/", "\\"), "new": new_rel.replace("/", "\\"),
+            "plugin": plugin, "records": records, "mod": os.path.basename(root),
+        })
+
+    add("rename", os.path.basename(root), [])
+
+    own = set()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        names = []
+    for pf in names:
+        low = pf.lower()
+        pp = os.path.join(root, pf)
+        if not os.path.isfile(pp):
+            continue
+        if low.endswith((".esp", ".omwaddon")):
+            own.add(low)
+            recs = edit_esp(pp, pf, backup_root=root)
+            if recs:
+                add("esp_ref", pf, recs)
+        elif low.endswith(".esm"):
+            own.add(low)
+            try:
+                data = open(pp, "rb").read()
+                _new, hits, changed = plugin_path_records(data, pairs)
+            except (OSError, _m.FormatError):
+                continue
+            if hits:
+                log(f"{pf}: named {rel}; left as it is (a master is never edited; "
+                    f"an override goes in {PF.PATCH_NAME})")
+                add("esm_ref", pf, recs_of(changed))
+
+    skip = {PF.PATCH_NAME.lower(), "mwdialog_check cell fixes.esp"}
+    for pf, pp in _plugin_listing(root, data_dir):
+        low = pf.lower()
+        if low in own or low in skip or "mwdialog_check" in low:
+            continue
+        if not os.path.isfile(pp):
+            continue
+        if low.endswith((".esp", ".omwaddon")):
+            recs = edit_esp(pp, pf, backup_root=None)
+            if recs:
+                add("esp_ref", pf, recs)
+        elif low.endswith(".esm"):
+            try:
+                data = open(pp, "rb").read()
+                _new, hits, changed = plugin_path_records(data, pairs)
+            except (OSError, _m.FormatError):
+                continue
+            if hits:
+                log(f"{pf}: named {rel}; left as it is (a master is never edited; "
+                    f"an override goes in {PF.PATCH_NAME})")
+                add("esm_ref", pf, recs_of(changed))
+
+    if journal_entries:
+        AJ.append_entries(journal_entries, journal)
 
 
 # subrecords whose whole value is a file path: (record tag, or None for any record; subrecord)
@@ -2477,7 +2694,8 @@ def plugin_path_rename(data, pairs):
     Returns (new bytes, number of changes)."""
     import mwdialog_check as _m
     new, hits = bytearray(data), 0
-    script_old, script_new = pairs[0]
+    if not pairs:
+        return data, 0
     for off, tag, _flags, body in _m.iter_records(data):
         p, end = 0, len(body)
         while p + 8 <= end:
@@ -2488,22 +2706,50 @@ def plugin_path_rename(data, pairs):
             if (tag, sn) in PATH_SUBS or (None, sn) in PATH_SUBS:
                 val = d.split(b"\0", 1)[0].lower().replace(b"/", b"\\")
                 for ob, nb in pairs:
-                    if val == ob:
+                    if val == ob or (len(ob) == len(nb) and val.startswith(ob + b"\\")):
                         new[at:at + len(nb)] = nb
                         hits += 1
                         break
-            elif (tag, sn) in PATH_TEXT_SUBS and b"\\" in script_old:   # never a bare file name in text
+            elif (tag, sn) in PATH_TEXT_SUBS:   # never a bare file name in text (pairs with a slash only)
                 low = d.lower().replace(b"/", b"\\")
-                i = low.find(script_old)
-                while i >= 0:
-                    new[at + i:at + i + len(script_new)] = script_new
-                    hits += 1
-                    i = low.find(script_old, i + len(script_old))
+                for ob, nb in pairs:
+                    if b"\\" not in ob:
+                        continue
+                    i = low.find(ob)
+                    while i >= 0:
+                        new[at + i:at + i + len(nb)] = nb
+                        hits += 1
+                        i = low.find(ob, i + len(ob))
             p += 8 + size
     return bytes(new), hits
 
 
-def apply_folder(root, fixes, m, game_dir, plugin_name):
+def plugin_path_records(data, pairs):
+    """Like plugin_path_rename, plus each changed record: (tag, rec_id, new raw bytes)."""
+    if not pairs:
+        return data, 0, []
+    new, hits = plugin_path_rename(data, pairs)
+    if not hits:
+        return new, 0, []
+    import mwdialog_tes3 as _T
+    import mwdialog_check as _m
+    changed = []
+    for off, tag, _flags, body in _m.iter_records(data):
+        size = 16 + len(body)
+        if data[off:off + size] == new[off:off + size]:
+            continue
+        new_body = new[off + 16:off + size]
+        rid = _T.record_id(tag, new_body)
+        rec_id = rid[1] if isinstance(rid, tuple) and len(rid) >= 2 else (rid or "")
+        if isinstance(rec_id, bytes):
+            rec_id = rec_id.hex()
+        else:
+            rec_id = str(rec_id)
+        changed.append((tag, rec_id, new[off:off + size]))
+    return new, hits, changed
+
+
+def apply_folder(root, fixes, m, game_dir, plugin_name, data_dir=None, run_id=None, journal=None):
     """Repair what check_folder() found, in place. Returns (done count, [skipped notes])."""
     texconv = MP.find_texconv(game_dir)
     ff = find_ffmpeg()
@@ -2516,7 +2762,8 @@ def apply_folder(root, fixes, m, game_dir, plugin_name):
     for kind, full, rel, job in fixes:
         if kind == "ascii":
             try:
-                rename_ascii(root, full, rel, job, lambda t: print("  " + t))
+                rename_ascii(root, full, rel, job, lambda t: print("  " + t),
+                             data_dir=data_dir, run_id=run_id, journal=journal)
                 renamed[full] = (os.path.join(root, job), job)
                 done += 1
             except OSError as e:
@@ -2791,6 +3038,8 @@ TEXTURE_REDUCTION = re.compile(r"^\d+x\d+ \(over \d+\)$")
 def asset_bug_message(message):
     """The author-facing part of an asset finding, or None: shrinking an oversized texture or splash, or
     re-encoding a splash smaller, is our optimisation, not the author's bug (a splash's alpha channel is)."""
+    if message.startswith("non-ASCII file or folder name, named so by "):
+        return "non-ASCII file or folder name"
     if message.startswith("non-ASCII file name, named so by "):
         return "non-ASCII file name"
     if message.startswith(("splash screen wider than ", "splash screen stored ")):

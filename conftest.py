@@ -10,6 +10,7 @@ set. Running either folder alone is unchanged: nothing is switched until the ups
 import os
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,26 @@ def pytest_collectstart(collector):
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_protocol(item, nextitem):
     _switch(_side(item.path))
+
+
+@pytest.fixture(autouse=True)
+def _generated_in_tmp_on_both_sides(tmp_path, monkeypatch):
+    """Every copy of mwdialog_paths in reach (in sys.modules, in the side held aside, and the MP a loaded module
+    holds, which can be a copy of the other side or a re-import) has its GENERATED_DIR under the test's tmp_path:
+    a module that reaches a copy of the other side (the ASCII rename journal, vortex_paths.json, the game caches)
+    never writes the checkout's generated\\ folder. Each side's own conftest may still point its copy elsewhere."""
+    seen = {}
+    holders = list(sys.modules.values()) + list(_sets["mwm"].values()) + list(_sets["up"].values())
+    for mod in holders:
+        if getattr(mod, "__name__", None) == "mwdialog_paths":
+            seen[id(mod)] = mod
+        for attr in ("MP", "paths", "mwdialog_paths"):
+            ref = getattr(mod, attr, None) if isinstance(mod, types.ModuleType) else None
+            if isinstance(ref, types.ModuleType) and ref.__name__ == "mwdialog_paths":
+                seen[id(ref)] = ref
+    for mod in seen.values():
+        if hasattr(mod, "GENERATED_DIR"):
+            monkeypatch.setattr(mod, "GENERATED_DIR", str(tmp_path / "generated"))
 
 
 def pytest_sessionfinish(session):

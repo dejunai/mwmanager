@@ -9,7 +9,8 @@
     As each cell loads (exterior cells are listed as "#x,y"), the listed copies are hidden (disabled, never deleted). Change your mods, run
     --cell-conflicts (or --full) again, and the next visit follows the new list: anything no longer
     listed is shown again. The Mod Config menu turns it off (everything shows again) or re-applies it to
-    where you are. What it does goes to Data Files\MWSE\logs\mwcollide.log.
+    where you are; its Doubled Objects List page shows the list by plugin and cell. What it does goes to
+    Data Files\MWSE\logs\mwcollide.log.
 
     --fix now deletes most of these in "mwdialog_check Cell Fixes.esp" (listed in mwdialog_doubled_deleted.txt);
     this mod is left for the ones it can't (another mod changes that copy) and to show again, in older saves,
@@ -191,5 +192,33 @@ event.register(tes3.event.modConfigReady, function()
             .. "don't need it.",
         variable = mwse.mcm.createTableVariable({ id = "log", table = config }),
     })
+    -- the list itself, by plugin and cell (read from the file only when the page is opened)
+    local okList, listPages = pcall(require, "suitelistpages")
+    if okList then
+        listPages.createListPage(template, {
+            label = "Doubled Objects List",
+            configName = "mwcollide_data",
+            noun = "doubled objects",
+            describe = function(e)
+                local with = tostring(e.kept or "?")
+                if type(e.keptObject) == "string" and e.keptObject:lower() ~= e.id:lower() then
+                    with = with .. "'s " .. e.keptObject
+                end
+                return listPages.objectName(e.id) .. "  -  doubled with " .. with .. listPages.position(e)
+            end,
+            summary = function(data, total, nMods, nCells)
+                return string.format("%d doubled object(s) in %d cell(s), from %d plugin(s), listed %s. Each plugin "
+                    .. "below placed a copy that another, later plugin also put in the same spot; that copy is the "
+                    .. "one hidden, and the later plugin's stays (named after each object). Hiding them is %s "
+                    .. "(Settings page).", total, nCells, nMods, tostring(data.generated or "?"),
+                    config.enabled and "on" or "off")
+            end,
+            missing = "There is no MWSE\\config\\mwcollide_data.json yet. mwdialog_check --cell-conflicts (or --full) "
+                .. "writes it, and this page lists what it found.",
+            empty = "mwcollide_data.json lists no doubled objects: nothing is hidden.",
+        })
+    else
+        mwse.log("[mwcollide] the list page is unavailable: %s", tostring(listPages))
+    end
     template:register()
 end)

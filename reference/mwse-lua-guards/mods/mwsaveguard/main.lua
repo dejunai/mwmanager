@@ -1,4 +1,5 @@
 local validator = require("mwsaveguard.validator")
+local travel = require("mwsaveguard.immersive_travel")
 
 -- Compatibility aliases for existing mods
 package.loaded["corruptsaveguard.validator"] = validator
@@ -531,6 +532,11 @@ retryTick = function()
 	if os.clock() - r.since > RETRY_MAX then
 		retrying = nil
 		logMsg("[mwsaveguard] Gave up on save '%s' after %.0f s: another mod kept holding it back.", tostring(r.filename), RETRY_MAX)
+		if travel.isImmersiveTraveling(eventHandlers("save")) then
+			mwse.log("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
+			logMsg("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
+			return
+		end
 		pcall(tes3.messageBox, "mwsaveguard: the save did not go through; another mod kept holding it back. Details: MWSE\\logs\\mwsaveguard.log.")
 		return
 	end
@@ -593,6 +599,16 @@ local function checkSaveReached()
 		#handlers > 0 and table.concat(handlers, "; ") or "(MWSE's event table could not be read)")
 	logMsg("[mwsaveguard] Save swallowed by another mod: file='%s' (requested name; renamers reached: %s) (handlers: %s)",
 		asked, renamers, #handlers > 0 and table.concat(handlers, "; ") or "?")
+	if travel.isImmersiveTraveling(eventHandlers("save")) then
+		mwse.log("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
+		logMsg("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
+		if travel.isAutosaveRequest(missed) then
+			logMsg("[mwsaveguard] The blocked save was an autosave during travel; leaving it to pass without a retry.")
+		else
+			logMsg("[mwsaveguard] The blocked save was a player save during travel; leaving it to pass without a retry.")
+		end
+		return
+	end
 	startRetry(missed)
 end
 

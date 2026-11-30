@@ -6,9 +6,13 @@ local index = require("mwconsole.complete.index")
 local util = require("mwconsole.commands.util")
 
 local function quit()
-    -- mwexitguard (if on) leaves through its clean fast exit, which has no public function: do the same
+    -- mwexitguard (if on): qqq goes through mwexitguard.exit.now (TerminateProcess), with ExitProcess as the fallback
     local eg = config.compat.useMwexitguard and package.loaded["mwexitguard.config"]
     if type(eg) == "table" and eg.enabled then
+        local okX, ex = pcall(require, "mwexitguard.exit")
+        if okX and type(ex) == "table" and type(ex.now) == "function" then
+            ex.now("qqq")
+        end
         local okF, ffi = pcall(require, "ffi")
         if okF then
             pcall(ffi.cdef, "void ExitProcess(unsigned int uExitCode);")

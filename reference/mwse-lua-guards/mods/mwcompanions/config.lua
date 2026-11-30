@@ -24,6 +24,11 @@ local defaults = {
     sheatheAfterCombat = false, -- companions put their weapon away once neither they nor the player fight
     muteOnCellChange = false,  -- followers' Attack/Hello lines are muted right after a cell change (Smart Companions muteCC)
     noSneakActivate = false,   -- activating a follower while sneaking does nothing (Smart Companions)
+    -- companion combat controls (dej (dejunai), MWS-33): followers that pick fights on their own; self-defense always
+    detectionPercent = 100,    -- followers start fights only within this share of the game's AI distance; 100 = unchanged
+    ignorePassive = false,     -- followers don't attack actors that aren't fighting the player or a follower
+    waitForPlayer = false,     -- followers don't start fights until the player is in combat (or they are attacked)
+    debugLog = false,          -- MWSE.log a line for each fight the controls above stop (at most one per pair per 5 s)
     -- who is never a follower: every creature a listed plugin defines, and each actor on the blacklist; the whitelist
     -- wins over both. (listsVersion is not a default: a config without it is an older one, migrated below.)
     excludedPlugins = DEFAULT_PLUGINS,   -- plugin file name -> true

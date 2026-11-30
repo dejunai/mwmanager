@@ -89,10 +89,10 @@ def merge_file_check(args, world):
                 good = True
         elif rel in bsa:
             good = True
-        elif kind == "icon":                         # icons: a .dds may stand for the named .tga
-            stem = os.path.splitext(rel)[0]
+        elif kind == "icon":                         # icons: a .dds stands for a named .tga or .bmp (never
+            stem = os.path.splitext(rel)[0]          # the other way: see ModelAssets.engine_exts)
             good = any(os.path.isfile(os.path.join(data_dir, stem + e)) or stem + e in bsa
-                       for e in (".dds", ".tga", ".bmp"))
+                       for e in ModelAssets.engine_exts("icon", rel) if e != os.path.splitext(rel)[1].lower())
         cache[rel] = good
         return good
     return ok

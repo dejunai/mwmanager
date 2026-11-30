@@ -38,6 +38,7 @@ local config = setmetatable({ save = function() end }, { __index = function(_, k
     if key:match("^is") then return function() return false end end
 end })
 package.preload["mwpluginpatches.config"] = function() return config end
+package.preload["mwpluginpatches.patches.potionDrinkSound"] = function() return { hasGulpSamples = function() return false end } end
 tes3 = { objectType = { miscItem = 1 } }
 mwse = { mcm = {
     createTemplate = function() return newNode() end,

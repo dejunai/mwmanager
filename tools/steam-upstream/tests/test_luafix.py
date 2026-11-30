@@ -1296,6 +1296,23 @@ def test_apply_in_place_keeps_hard_link_and_undo_restores(tmp_path):
     assert (root / "main.lua").read_bytes() == crlf and os.path.samefile(root / "main.lua", linked)
 
 
+def test_apply_during_staged_run_keeps_hard_link_so_the_live_copy_is_patched(tmp_path):
+    """tidy --apply runs luafix inside a staged_run. Replacing the staged file broke the Vortex hard
+    link into Data Files, so the live copy stayed unpatched and a later repair restored the old staged
+    file (Tamriel Data (HD) magic.lua lost KB52 after every apply). The write must go through the link."""
+    data, root = mod_tree(tmp_path, {"main.lua": PUDDLE})
+    live = tmp_path / "Data Files" / "MWSE" / "mods" / "testmod" / "main.lua"
+    live.parent.mkdir(parents=True)
+    os.link(root / "main.lua", live)
+    j, bk = tmp_path / "j.jsonl", tmp_path / "bk"
+    rep = lf.check_paths([str(data)], CFG, checker=OkChecker(), use_cache=False)
+    with lf.MS.staged_run(str(data), str(tmp_path)):
+        w, refused = lf.apply_report(rep, journal=str(j), backup_root=str(bk), log=lambda s: 0)
+    assert w == 1 and not refused
+    new = (root / "main.lua").read_bytes()
+    assert live.read_bytes() == new and os.path.samefile(root / "main.lua", live)
+
+
 def test_backup_and_journal_reach_the_disk_before_the_original_changes(tmp_path, monkeypatch):
     data, root = mod_tree(tmp_path, {"main.lua": PUDDLE})
     j, bk = tmp_path / "j.jsonl", tmp_path / "bk"
@@ -2083,6 +2100,7 @@ def test_kb14_to_kb19_never_touch_line_1_and_are_whole_where_parts_depend():
 NM14_UTIL = """local config = { enableSound = true, soundVolume = 0.7 }
 local sound = "R0_moths_fluttering"
 local util = {}
+---@param reference tes3reference
 function util.playSound(reference)
 \tif not config.enableSound then return end
 \ttes3.playSound({
@@ -2092,6 +2110,8 @@ function util.playSound(reference)
 \t\tvolume = config.soundVolume,
 \t})
 end
+
+---@param reference tes3reference
 function util.stopSound(reference)
 \tif not config.enableSound then return end
 \ttes3.removeSound({ reference = reference, sound = sound })
@@ -2114,12 +2134,16 @@ return EffectManager
 def test_KB14_nocturnal_moths_does_not_stack_loops_and_stops_them_on_reset(eol):
     util = kb_patch(NM14_UTIL, "nocturnal moths/util/init.lua", "KB14", "Nocturnal Moths", 1, eol)
     manager = kb_patch(NM14_MANAGER, "nocturnal moths/effectmanager.lua", "KB14", "Nocturnal Moths", 1, eol)
-    run_lua(r"""
-local playing, plays, removes = {}, 0, 0
+    run_lua(NM14_BEHAVIOUR, {"@UTIL@": util, "@MANAGER@": manager})
+
+
+# the engine on this install: a playing loop on a light is reported as not playing (mwsoundguard.log 2026-11-29)
+NM14_BEHAVIOUR = r"""
+local plays, removes = 0, 0
 tes3 = {
-  getSoundPlaying = function(p) return playing[p.reference] == true end,
-  playSound = function(p) plays = plays + 1 playing[p.reference] = true end,
-  removeSound = function(p) removes = removes + 1 playing[p.reference] = nil end,
+  getSoundPlaying = function(p) return false end,
+  playSound = function(p) plays = plays + 1 end,
+  removeSound = function(p) removes = removes + 1 end,
 }
 NM_UTIL = assert(loadstring([==[@UTIL@]==]))()
 local mgr = assert(loadstring([==[@MANAGER@]==]))()
@@ -2128,10 +2152,14 @@ NM_UTIL.playSound(lantern) NM_UTIL.playSound(lantern) NM_UTIL.playSound(lantern)
 assert(plays == 1, "moth loop stacked: " .. plays)
 NM_UTIL.playSound({ disabled = true })
 assert(plays == 1, "played on a disabled reference")
+NM_UTIL.stopSound(lantern) NM_UTIL.playSound(lantern)
+assert(plays == 2, "not started again after a stop: " .. plays)
 mgr.activeEffects[lantern] = true
 mgr:reset()
-assert(removes == 1 and next(mgr.activeEffects) == nil and mgr.nextUpdateTimestamp == -1)
-""", {"@UTIL@": util, "@MANAGER@": manager})
+assert(removes == 2 and next(mgr.activeEffects) == nil and mgr.nextUpdateTimestamp == -1)
+NM_UTIL.playSound(lantern)
+assert(plays == 3, "not started again after a load's reset: " .. plays)
+"""
 
 
 AURA15 = """local this = {}

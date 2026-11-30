@@ -27,6 +27,15 @@ function config.isTalesOfSeydaNeenActive()
         or tes3.getObject("den_message_bottle2") ~= nil
 end
 
+function config.isBitterAndBlightedActive()
+    return tes3.isModActive("BitterAndBlightedRemastered.ESP")
+        or tes3.isModActive("BitterAndBlighted.ESP")
+        or tes3.isModActive("Clean_BitterAndBlighted.ESP")
+        or tes3.isModActive("UltraClean_BitterAndBlighted.ESP")
+        or tes3.findGlobal("MW_AbaeMineFix") ~= nil
+        or tes3.findGlobal("MW_BitterQueenDead") ~= nil
+end
+
 function config.isTrainerLogActive()
     return tes3.isModActive("Trainer Log.esp")
         or tes3.isModActive("Trainer Log - AEA.esp")
@@ -150,6 +159,85 @@ function config.isHudCompanionInstalled()
         or false
 end
 
+-- Keep This (patches/keepThisSale): marked items stay out of a barter offer
+function config.isKeepThisInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/KeepThis/main.lua")) or false
+end
+
+-- Glow in the Dahrk (patches/gitdWindowLights): interior window lights are kept to one per window
+function config.isGlowInTheDahrkInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/GlowInTheDahrk/interop.lua")) or false
+end
+
+-- Mechanics Remastered (patches/mapFastTravel): world-map fast travel only to places visited
+function config.isMechanicsRemasteredInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/MechanicsRemastered/mechanics/fasttravel.lua"))
+        or false
+end
+
+-- Improved Global Map Markers on mapMarkerLib (patches/mapFastTravel): a click on its map icon reaches map fast travel
+function config.isImprovedGlobalMapMarkersInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/Improved Global Map Markers/main.lua")
+        and lfs.fileexists("Data Files/MWSE/mods/diject/mapMarkerLib/interop.lua")) or false
+end
+
+-- Store Entrance Chimes (patches/storeEntranceChimesExit): leaving a chimed shop through a door rings the chime
+function config.isStoreEntranceChimesActive()
+    return tes3.isModActive("Store Entrance Chimes - Alt Ver.ESP")
+        or tes3.isModActive("Store Entrance Chimes - TR Mainland.ESP")
+        or tes3.isModActive("Store Entrance Chimes - Cyrodiil.ESP")
+        or tes3.getObject("R0_furn_com_doorchime_01") ~= nil
+        or tes3.getObject("R0_furn_com_doorchime_02") ~= nil
+        or tes3.getObject("R0_furn_com_doorchime_03") ~= nil
+        or tes3.getScript("R0_doorchime_scr") ~= nil
+        or (tes3.getSound and tes3.getSound("R0_snd_doorchime_01") ~= nil)
+end
+
+-- AFFresh (patches/affreshShippingLog): any Warehouse Shipping Log counts for Raflod's book fetch
+function config.isAFFreshActive()
+    return tes3.isModActive("AFFresh.esm")
+        or tes3.isModActive("AFFresh.ESP")
+        or tes3.findDialogue("fetch a book") ~= nil
+end
+
+-- Guild of Vampire Hunters (patches/killMertaFix): Kill Merta rumor is not finished; Ordinators do not tell it
+function config.isGuildOfVampireHuntersActive()
+    return tes3.isModActive("Guild of Vampire Hunters.ESP")
+        or tes3.isModActive("Guild of Vampire Hunters.esp")
+        or tes3.getObject("AAA_Daydrasi_Douvas") ~= nil
+        or tes3.getScript("GoVH_disableIminda") ~= nil
+end
+
+-- Immersive Travel (patches/immersiveTravelAutosave, immersiveTravelHours): hide its mid-travel save warning for autosaves,
+-- and hide Take me to... when any Service Refusal info matches the speaker
+function config.isImmersiveTravelInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/rfuzzo/ImmersiveTravel/main.lua")) or false
+end
+
+-- Sorry We're Closed (Povuh): night-time Service Refusal dialogue, including its Tamriel_Data add-on
+function config.isSorryWereClosedActive()
+    if tes3.isModActive and (
+        tes3.isModActive("Sorry We're Closed.ESP")
+        or tes3.isModActive("Sorry We're Closed.esp")
+    ) then
+        return true
+    end
+    local data = tes3.dataHandler
+    local list = data and data.nonDynamicData and (data.nonDynamicData.activeMods or data.nonDynamicData.plugins)
+    if type(list) == "table" then
+        for _, plugin in ipairs(list) do
+            local name = plugin.filename or plugin.name or plugin
+            if type(name) == "string" and string.find(string.lower(name), "sorry we're closed", 1, true) then
+                return true
+            end
+        end
+    end
+    return (lfs and lfs.fileexists and (
+        lfs.fileexists("Data Files/Sorry We're Closed.ESP")
+        or lfs.fileexists("Data Files/Sorry We're Closed.esp")
+    )) or false
+end
+
 -- true when a mod's Lua file (path under Data Files/MWSE/mods) contains text; used to see an old luafix edit
 -- ("-- local fix (KPn)") so an intercept doing the same job stands down. Read only, once per intercept at start.
 function config.modFileHas(relativePath, text)
@@ -170,6 +258,7 @@ local function getDynamicDefaults()
     local lostHeir = config.isLostHeirActive()
     local mabr = config.isMabrDistActive()
     local tales = config.isTalesOfSeydaNeenActive()
+    local bitter = config.isBitterAndBlightedActive()
     local trainerLog = config.isTrainerLogActive()
     local coastGuard = config.isCoastGuardContrabandActive()
     local bardic = config.isBardicInspirationActive()
@@ -210,6 +299,9 @@ local function getDynamicDefaults()
 
         -- Clean Tales of Seyda Neen: Illegible Handwriting filter
         talesHandwritingFixEnabled = tales,
+
+        -- Bitter and Blighted: Abaesen-Pulu Egg Mine topic filter
+        bitterAndBlightedTopicFixEnabled = bitter,
 
         -- Trainer Log: Auto-Unlock Training Topics
         trainerLogUnlockEnabled = trainerLog,
@@ -284,6 +376,44 @@ local function getDynamicDefaults()
 
         -- HUD Companion Health Bar: its blacklist and mwcompanions' never-followers list kept the same
         hudCompanionMirrorEnabled = config.isHudCompanionInstalled(),
+
+        -- Keep This: marked items cannot be placed in a barter offer, and an offer that already has one is blocked
+        keepThisSaleEnabled = config.isKeepThisInstalled(),
+
+        -- Glow in the Dahrk: interior window lights are kept to one per window so they do not stack
+        gitdWindowLightsEnabled = config.isGlowInTheDahrkInstalled(),
+
+        -- Mechanics Remastered and Improved Global Map Markers: map fast travel only to visited places,
+        -- and a click on a map icon reaches it (where both are installed: places that show an icon)
+        mrMapTravelVisitedEnabled = config.isMechanicsRemasteredInstalled(),
+        igmmIconTravelEnabled = config.isImprovedGlobalMapMarkersInstalled(),
+        mapTravelIconOnlyEnabled = true,
+
+        -- Store Entrance Chimes: leaving a chimed shop through a door rings the same chime once
+        storeEntranceChimesExitEnabled = config.isStoreEntranceChimesActive(),
+
+        -- AFFresh: any book named Warehouse Shipping Log counts for Raflod's fetch-a-book quest
+        affreshShippingLogEnabled = config.isAFFreshActive(),
+
+        -- Guild of Vampire Hunters: the Kill Merta rumor does not finish the quest; Ordinators do not tell it
+        killMertaFixEnabled = config.isGuildOfVampireHuntersActive(),
+
+        -- Immersive Travel: hide "You cannot save the game while travelling" for autosaves only
+        immersiveTravelAutosaveEnabled = config.isImmersiveTravelInstalled(),
+
+        -- Immersive Travel: hide Take me to... when a Service Refusal info matches
+        immersiveTravelHoursEnabled = config.isImmersiveTravelInstalled(),
+
+        -- Potion drinking sound: gulp from CSO or Impact Sounds when present, else Drink
+        potionDrinkSoundEnabled = true,
+
+        -- Hide Barter when the speaker has no barter gold and nothing the engine would currently sell
+        emptyBarterHideEnabled = true,
+
+        -- Morrowind Comes Alive sitters (patches/mcaSitters): keep posed NPCs' facing on activate;
+        -- lift MCA eaters onto their seat when a seat-rooted AM\\xAM_Eater.kf wins
+        mcaSitterFacingEnabled = config.isMcaActive(),
+        mcaSitterSeatEnabled = config.isMcaActive(),
     }
 end
 

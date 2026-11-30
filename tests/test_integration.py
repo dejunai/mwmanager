@@ -405,7 +405,7 @@ class IncompatibleWorkflow(unittest.TestCase):
                                      fix_log=str(self.manager / "fix.log"), encoding="cp1252",
                                      vortex_dir=None, add_all_esp=False, no_redundant=True,
                                      fresh_answers=True, use_answers=False, no_interactive=True,
-                                     ini=str(self.ini), collide_radius=m.COLLIDE_ANY_RADIUS, play=False)
+                                     ini=str(self.ini), collide_radius=m.COLLIDE_SWAP_RADIUS, play=False)
         phases = []
 
         def fake_main(argv):

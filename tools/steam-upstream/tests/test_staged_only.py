@@ -1,10 +1,12 @@
-"""The pre-deploy rule (dej's, CT-41): tidy, luafix and the OpenMW converter handoff work on STAGED files only. Nothing
-is written to Data Files before the final deploy step, and nothing there is read except the documented read-only
+"""The pre-deploy rule (dej's, CT-41): tidy, luafix and the OpenMW converter handoff work on STAGED files only.
+A write whose path is under Data Files is refused, and nothing there is read except the documented read-only
 exceptions (mwdialog_staged.READ_EXCEPTIONS: the base game's BSAs and masters, its own loose Video/Fonts files and
-MWSE\\config\\mwguard.json). Each test builds a fake game with a Data Files folder whose files are Vortex-style hard
-links to the staged ones, watches every open / listdir / scandir / replace / rename / remove / mkdir / utime into
-Data Files (and every write-mode open of a file hard-linked into it), and compares Data Files' hashes, sizes and
-dates before and after. Temporary folders only; never a game install. Python 3.9+."""
+MWSE\\config\\mwguard.json). luafix is the one exception to 'do not change Data Files bytes': it writes through the
+staged path of a Vortex hard link so the winning live copy receives the patch (replacing the staged file used to
+leave Data Files unpatched, and a later repair put the old staged file back). Asset tidy writes still replace the
+staged file and break the link. Each test builds a fake game with a Data Files folder whose files are Vortex-style
+hard links to the staged ones, and watches every open of a Data Files path (and every write-mode open of a file
+hard-linked into it). Temporary folders only; never a game install. Python 3.9+."""
 import builtins
 import hashlib
 import io
@@ -78,6 +80,16 @@ def snapshot(data_dir):
             with open(p, "rb") as f:
                 out[os.path.relpath(p, data_dir)] = (hashlib.sha256(f.read()).hexdigest(), st.st_size, st.st_mtime_ns)
     return out
+
+
+def digest(data_dir):
+    """snapshot without mtimes: a write-through of a hard link updates the live copy's mtime."""
+    return {k: (h, sz) for k, (h, sz, _mt) in snapshot(data_dir).items()}
+
+
+def data_path_writes(g):
+    """Writes whose path is under Data Files, not a write-through of a staged hard link."""
+    return [w for w in g.writes if 'written through a hard link into Data Files' not in w]
 
 
 @pytest.fixture
@@ -201,20 +213,27 @@ def run_tidy(monkeypatch, staging, *extra):
 
 # ------------------------------------------------------------------------------------------------ tidy
 @need_lua
-def test_tidy_plan_apply_and_undo_never_touch_data_files(game, watch, monkeypatch):
+def test_tidy_plan_apply_and_undo_never_open_a_data_files_path(game, watch, monkeypatch):
+    """Asset repairs still replace the staged file (Data Files keeps the old bytes). luafix writes
+    through the Vortex hard link so the live Lua copy is patched, then restored by --undo."""
     mod = assets_mod(game.staging)
-    lua_mod(game.staging)
+    lua = lua_mod(game.staging)
     deploy_links(game.staging, game.data)
-    before = snapshot(game.data)
+    staged_lua = lua / "MWSE" / "mods" / "ticker" / "main.lua"
+    live_lua = game.data / "MWSE" / "mods" / "ticker" / "main.lua"
+    before = digest(game.data)
     g = watch(game.data)
     jit = ["--luajit", LUAJIT]
     assert run_tidy(monkeypatch, game.staging, *jit) == 0                  # the plan
     assert run_tidy(monkeypatch, game.staging, "--apply", "--yes", *jit) == 0
     assert not (mod / "readme.txt").exists()                               # staging really changed
+    assert os.path.samefile(staged_lua, live_lua) and staged_lua.read_text() != QUIET
     assert run_tidy(monkeypatch, game.staging, "--undo", *jit) == 0
-    assert g.writes == []
-    assert g.reads == []
-    assert snapshot(game.data) == before
+    assert data_path_writes(g) == []
+    assert g.reads == []                                                   # (before the checks below read Data Files)
+    assert os.path.samefile(staged_lua, live_lua)
+    assert staged_lua.read_text() == live_lua.read_text() == QUIET
+    assert digest(game.data) == before
 
 
 def test_tidy_apply_writes_staged_files_as_new_files_and_breaks_the_link(game, monkeypatch):
@@ -250,25 +269,29 @@ def run_luafix(*argv):
     return lf.main(list(argv))
 
 
-def test_luafix_plan_and_apply_patch_the_staged_file_never_data_files(game, watch, monkeypatch):
+def test_luafix_plan_and_apply_write_through_the_hard_link(game, watch, monkeypatch):
+    """luafix patches the staged path in place so the Vortex hard link into Data Files stays
+    shared and the live copy receives the same patch; --undo restores both. A write whose path
+    is under Data Files is still refused (see test_luafix_refuses_a_data_files_path_before_deploy)."""
     mod = lua_mod(game.staging)
     deploy_links(game.staging, game.data)
     staged = mod / "MWSE" / "mods" / "ticker" / "main.lua"
     deployed = game.data / "MWSE" / "mods" / "ticker" / "main.lua"
     assert os.path.samefile(staged, deployed)
-    before = snapshot(game.data)
+    before = digest(game.data)
     g = watch(game.data)
     base = ["--staging", str(game.staging), "--no-syntax-check", "--lua-log", "all"]
     assert run_luafix(*base) == 0                                          # plan: default = every staged MWSE mod
     assert run_luafix(*base, "--apply", "--yes") == 0
     patched = staged.read_text()
+    assert os.path.samefile(staged, deployed)
+    assert patched != QUIET and lf.SHIM_END in patched
     with MS.staged_run(str(game.staging), str(game.dir)):                 # what --undo runs in (its journal)
         assert lf.undo(journal=lf.JOURNAL) == 0
-    assert g.writes == [] and g.reads == []                                # (before the checks below read Data Files)
-    assert patched != QUIET and lf.SHIM_END in patched                     # the staged copy was patched
-    assert staged.read_text() == QUIET                                     # and put back by --undo
-    assert deployed.read_text() == QUIET                                   # Data Files kept the old one throughout
-    assert snapshot(game.data) == before
+    assert data_path_writes(g) == [] and g.reads == []                     # (before the checks below read Data Files)
+    assert staged.read_text() == deployed.read_text() == QUIET
+    assert os.path.samefile(staged, deployed)
+    assert digest(game.data) == before
 
 
 def test_luafix_refuses_a_data_files_path_before_deploy(game, capsys):
@@ -303,13 +326,14 @@ def test_outside_a_staged_run_the_deploy_time_behaviour_is_unchanged(game):
     assert deployed.read_bytes() == b"new"
 
 
-def test_luafix_write_in_place_breaks_the_link_in_a_staged_run(game):
+def test_luafix_write_in_place_keeps_the_link_in_a_staged_run(game):
     staged, deployed = linked_pair(game)
     with MS.staged_run(str(game.staging), str(game.dir)):
         lf.write_in_place(str(staged), b"patched")
         with pytest.raises(MS.DataFilesWriteError):
             lf.write_in_place(str(deployed), b"never")
-    assert staged.read_bytes() == b"patched" and deployed.read_bytes() == b"old"
+    assert staged.read_bytes() == deployed.read_bytes() == b"patched"
+    assert os.path.samefile(staged, deployed)
 
 
 def test_detach_tree_gives_every_linked_staged_file_its_own_copy(game):

@@ -112,9 +112,10 @@ from mwdialog_state import (  # noqa: E402,F401
     REDUNDANT_RECORD, RULES_FILE, split_conflict_rules, write_added_masters, write_cell_winners, write_conflict_answers, write_disabled,
     write_generated_record, write_merge_rebuild, write_merge_record, write_redundant)
 from mwdialog_cellmods import (  # noqa: E402,F401
-    COLLIDE_ANY_RADIUS, COLLIDE_DATA, COLLIDE_RADIUS, COLLIDE_SKIP_TAGS, COLLIDE_STRUCTURE_RE, INVISIBLE_RE, _OBJECT_INFO,
+    COLLIDE_SWAP_RADIUS, COLLIDE_DATA, COLLIDE_RADIUS, COLLIDE_SKIP_TAGS, COLLIDE_STRUCTURE_RE, INVISIBLE_RE, _OBJECT_INFO,
     object_info, RELOCATE_MIN_NEW, report_rearranged, REWORK_FRACTION, REWORK_MIN_DELETED, STRANDED_DATA, STRANDED_DISTANCE,
     STRANDED_KEEP_TAGS, STRANDED_MOVE_TAGS, doubled_objects, write_collide_data, write_float_data, write_stranded_data,
+    FLOAT_SETTLED_FILE, read_float_settled, write_float_settled,
     PERFORMERS_DATA, write_performer_data)
 from mwdialog_datatree import (  # noqa: E402,F401
     asset_health_module, asset_owner_folder, collect_sound_files, DataTree, GENERATED_RECORD, generated_rels, hard_link_names,
@@ -142,7 +143,9 @@ from mwdialog_restore import (  # noqa: E402,F401
     BAK_RE, CLEANUP_BAK_RE, DATES_UNDO_FILE, restore_all, restore_backups, restore_dates, run_clean_up, run_clean_up_undo)
 from mwdialog_ownership import door_owner_verdicts, item_owner_verdicts  # noqa: E402,F401
 from mwdialog_footing import (  # noqa: E402,F401
-    find_float_drops, find_footing, ModelShapes, Placements, RESCUE_DATA, SUNK as ACTOR_SUNK, write_rescue_data)
+    ADRIFT_GAP, find_adrift, find_float_drops, find_footing, ModelShapes, Placements, RESCUE_DATA, SUNK as ACTOR_SUNK, write_rescue_data,
+    ref_history)
+import mwdialog_crosscell as XC  # noqa: E402
 from mwdialog_anthology_override import (  # noqa: E402
     absolute_script_positions, find_moves, incompatible_land_plugins)
 from mwdialog_pathgrid import (PATHGRID_CACHE_FILE, PATHGRID_FIXES_FILE, load_pathgrid_cache,  # noqa: E402
@@ -1321,22 +1324,37 @@ class World:
 
     def _missing_texture_stand_ins(self, v, missing, blamed, blamed_dir):
         """Stand-ins for the textures `missing` (paths under Textures, as model v names them): the file from
-        .Orphaned or an undeployed Vortex folder, else a placeholder (a flat one for a normal map)."""
+        .Orphaned or an undeployed Vortex folder, else a real texture of the same name in another Data Files
+        folder, Vortex staging or a BSA, else a placeholder (a flat one for a normal map)."""
         A = self.assets
         for t in missing:
             rel_t = re.sub(r"^[\\/]+", "", t)
+            dest_stem = os.path.splitext(rel_t)[0]
             orphan = A.find_orphaned("textures", rel_t, any_ext=True)
             if orphan:
-                self.generated.append((os.path.join("Textures", os.path.splitext(rel_t)[0] + os.path.splitext(orphan)[1]),
+                self.generated.append((os.path.join("Textures", dest_stem + os.path.splitext(orphan)[1]),
                                        f"model '{v}' ({blamed})", orphan, blamed, blamed_dir))
                 continue
             hit = self.vortex.find("textures", rel_t, any_ext=True) if self.vortex is not None else None
             if hit:
-                rel = os.path.join("Textures", os.path.splitext(rel_t)[0] + os.path.splitext(hit[0])[1].lower())
+                rel = os.path.join("Textures", dest_stem + os.path.splitext(hit[0])[1].lower())
                 self.generated.append((rel, f"model '{v}' ({blamed}) from Vortex mod '{hit[1]}'",
                                        hit[0], blamed, blamed_dir))
+                continue
+            same = A.same_name_texture(rel_t)
+            if same:
+                ext = same[4] if isinstance(same, tuple) else same
+                rel = os.path.join("Textures", dest_stem + os.path.splitext(ext)[1].lower())
+                self.generated.append((rel, f"model '{v}' ({blamed})", same, blamed, blamed_dir))
+                continue
+            vhit = (self.vortex.find_same_name("textures", rel_t, any_ext=True)
+                    if self.vortex is not None else None)
+            if vhit:
+                rel = os.path.join("Textures", dest_stem + os.path.splitext(vhit[0])[1].lower())
+                self.generated.append((rel, f"model '{v}' ({blamed}) from Vortex mod '{vhit[1]}' (same name)",
+                                       vhit[0], blamed, blamed_dir))
             else:
-                self.generated.append((os.path.join("Textures", os.path.splitext(rel_t)[0] + ".dds"),
+                self.generated.append((os.path.join("Textures", dest_stem + ".dds"),
                                        f"model '{v}' ({blamed})", None, blamed, blamed_dir))
 
     def _texture_found_by_game(self, t):
@@ -1394,7 +1412,7 @@ class World:
                        f"{len(models)} model(s) it ships (e.g. Meshes\\{ex}) name {len(miss)} texture(s) that exist "
                        f"nowhere ({', '.join(names[:3])}{' ...' if len(names) > 3 else ''}); the game warns "
                        f"\"tex not found\" for each: --fix puts a stand-in in place (the file from a Vortex mod "
-                       f"folder, else a placeholder)")
+                       f"folder or a same-name texture in another folder, else a placeholder)")
 
     def _fallback_pool(self):
         """Working files by (record type, subtype, field), counted over the winning records."""
@@ -1434,6 +1452,10 @@ class World:
             real = not A.placeholder(v) and not (kind == "icon" and v.lower().endswith(".nif"))
             top0 = {"mesh": "meshes", "icon": "icons", "texture": "textures", "sound": "sound"}[kind]
             orphan = A.find_orphaned(top0, A.rel(v, top0), any_ext=kind != "mesh") if real else None
+            # an icon file under an extension the game never tries for this name (x.tga for x.dds) is no fix
+            exts = A.engine_exts(kind, v)
+            if orphan and exts and os.path.splitext(orphan)[1].lower() not in exts:
+                orphan = None
             if orphan:                                    # 0. moved away by the orphan isolator
                 rel = os.path.join(top0.capitalize(), A.rel(v, top0))
                 if kind != "mesh":
@@ -1441,9 +1463,25 @@ class World:
                 self.generated.append((rel, f"{tag} '{win[4]}'", orphan, win[1]))
                 notes.append("move it back from .Orphaned (TextureAudit's orphan isolator moved it)")
                 continue
+            twin = A.image_twin(kind, v) if real else None
+            if twin:
+                # 0b. the icon is there under another extension (x.dds named, only x.tga): the version an
+                # earlier plugin gives (Tamriel_Data's .tga under a rebalance mod's .dds), else the same
+                # path with the extension of the file that is there
+                older = next((w for w in reversed(vers[:-1]) if not w[3] and w[2].get((sub, kind))
+                              and A.field_problem(kind, w[2][(sub, kind)]) is None), None)
+                if older:
+                    new[sub] = older[2][(sub, kind)]
+                    notes.append(f"use '{new[sub]}', the {A.KIND_NAMES[kind]} {older[1]} gives it")
+                else:
+                    new[sub] = os.path.splitext(v.strip())[0] + twin
+                    notes.append(f"use '{new[sub]}', the file that is there under another extension")
+                continue
             if real and self.vortex is not None:          # 1. the real file, never deployed
                 top = {"mesh": "meshes", "icon": "icons", "texture": "textures", "sound": "sound"}[kind]
                 hit = self.vortex.find(top, A.rel(v, top), any_ext=kind != "mesh")
+                if hit and exts and os.path.splitext(hit[0])[1].lower() not in exts:
+                    hit = None                            # copying x.tga in does nothing for an x.dds name
                 if hit:
                     src_path, mod = hit
                     rel = os.path.join(top.capitalize(), A.rel(v, top))
@@ -3990,10 +4028,13 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
               f"no mod has (listed in {GENERATED_RECORD}; --remove-generated deletes them):")
         for item in generated[:12]:
             rel, why, source = (item + (None,))[:3]
-            kind = (("back from .Orphaned" if ".orphaned" in source.lower() else
-                     "stand-in model, " + os.path.basename(source) if os.path.basename(source).lower().startswith(
-                         DUMMY_SOURCE_PREFIX) else "copy of " + source) if source
-                    else ("placeholder texture" if rel.lower().endswith(".dds") else "silent"))
+            if isinstance(source, tuple) and source and source[0] == "bsa":
+                kind = "copy of %s (%s)" % (os.path.basename(source[1]), source[4])
+            else:
+                kind = (("back from .Orphaned" if ".orphaned" in source.lower() else
+                         "stand-in model, " + os.path.basename(source) if os.path.basename(source).lower().startswith(
+                             DUMMY_SOURCE_PREFIX) else "copy of " + source) if source
+                        else ("placeholder texture" if rel.lower().endswith(".dds") else "silent"))
             print(f"    + {rel}   ({kind}; {why})")
         if len(generated) > 12:
             print(f"    ... and {len(generated) - 12} more")
@@ -4144,6 +4185,12 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
         cell_deletes = getattr(args, "_cell_deletes", None) or {}
         for esm in cell_deletes:
             patch_sources.setdefault(esm, {})
+        try:
+            import mwdialog_ascii_journal as _AJ
+            for esm in {e.get("plugin") for e in _AJ.active_entries(kind="esm_ref") if e.get("plugin")}:
+                patch_sources.setdefault(esm, {})
+        except Exception:
+            _AJ = None
         masters = master_closure(world, plugins, patch_sources)
         extra = list(conflict_records)
         index_of = {n.lower(): i + 1 for i, (n, _p) in enumerate(masters)}
@@ -4179,6 +4226,14 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                 patch_log.append((PATCH_NAME, f"scripts in {', '.join(sorted(set(v['users'])))} act on '{v['id']}' "
                                               f"before {v['by']} places it",
                                   f"placed a hidden copy in '{EARLY_CELL}'"))
+        if _AJ is not None:
+            def _ascii_log(msg):
+                print("  ASCII journal: " + msg)
+                patch_log.append((PATCH_NAME, msg, "reapplied from the ASCII rename journal"))
+            ascii_extra, ascii_entries, _ascii_masters, _ascii_notes = _AJ.esm_overrides(
+                plugins, args.data_dir, log=_ascii_log)
+            extra.extend(ascii_extra)
+            entries.extend(ascii_entries)
         topics, recs = write_dated(patch_path, entries, masters, patch_log, backup=not patch_built[0],
                                    extra=extra)
         patch_built[0] = True
@@ -4790,11 +4845,13 @@ def auto_merge_blacklist_starter_text():
     return "\n".join(lines + list(AUTO_MERGE_BLACKLIST_DEFAULT)) + "\n"
 
 
-def read_auto_merge_blacklist(game_dir):
+def read_auto_merge_blacklist(game_dir, dry_run=False):
     """Lowercased plugin names from the auto-merge blacklist (blank lines and ; or # comments skipped).
-    If the file is missing it is created with AUTO_MERGE_BLACKLIST_DEFAULT; an existing file is never
-    overwritten or added to."""
+    If the file is missing it is created with AUTO_MERGE_BLACKLIST_DEFAULT (a dry run only uses the default and
+    writes nothing); an existing file is never overwritten or added to."""
     path = MP.state_path(game_dir, AUTO_MERGE_BLACKLIST)
+    if not os.path.exists(path) and dry_run:
+        return {s.lower() for s in AUTO_MERGE_BLACKLIST_DEFAULT}
     if not os.path.exists(path):
         try:
             folder = os.path.dirname(os.path.abspath(path))
@@ -4880,7 +4937,7 @@ def run_auto_merge(args, plugins, bsas, data_dirs):
     is_master_of_other = {m.lower() for k, pr in profs.items() if k not in ours for m in pr["masters"]}
     lua_names = lua_named_plugins(data_dir)
     other_merges = {o.lower() for o in rec}
-    blacklist = read_auto_merge_blacklist(game_dir)
+    blacklist = read_auto_merge_blacklist(game_dir, dry_run=bool(getattr(args, "dry_run", False)))
     reasons = {}
     cands = []
     for n, _p in order:
@@ -5523,7 +5580,7 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
 
     related = lambda a, b: a in deps(b) or b in deps(a)
     labels = {}
-    new_objs = defaultdict(dict)          # cell key -> plugin -> [(id, x, y, z, (owner, index), "p"/"t")]
+    new_objs = defaultdict(dict)          # cell key -> plugin -> [(id, x, y, z, (owner, index), "p"/"t", rot, scale)]
     settings = defaultdict(list)          # cell key -> [(plugin, {field: value})]
     edits = defaultdict(list)             # (owner, index) -> [(plugin, digest, deleted, object, cell key)]
     cells_of = defaultdict(set)           # plugin -> cells it has a record for (patches are judged by these)
@@ -5650,8 +5707,9 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
                         continue
                     dd = next((d for s, d in block if s == "DATA" and len(d) >= 24), None)
                     if dd is not None:
-                        x, y, z = struct.unpack_from("<3f", dd)
-                        pts.append((oid, x, y, z, bk, "p" if bi < len(pers) else "t"))
+                        x, y, z, rx, ry, rz = struct.unpack_from("<6f", dd)
+                        sc = next((struct.unpack_from("<f", d)[0] for s, d in block if s == "XSCL" and len(d) >= 4), 1.0)
+                        pts.append((oid, x, y, z, bk, "p" if bi < len(pers) else "t", (rx, ry, rz), sc))
                         if key[0] == "i":
                             own_pos[key][bk] = (oid, x, y, z, n.lower())
                 else:
@@ -6622,6 +6680,24 @@ def active_archives(args):
     return [lookup[n.lower()] for n in names if n.lower() in lookup]
 
 
+def head_with_final_name(key, head, plugin, named):
+    """An exterior cell's head as Cell Fixes copies it: when an .esp mod saves the cell with a blank name (or only
+    spaces) after an earlier plugin named it, --fix gives that .esp the name back (World._restore_blanked_cells),
+    but only after Cell Fixes is built (the scan comes later), and Cell Fixes loads after the mods: a copy of
+    the blank head would blank the name again. So the copy carries the name the cell has once fixed.
+    named: exterior cell key -> latest name, kept up to date here."""
+    if key[0] != "e":
+        return head
+    nm = cstr(next((d for s_, d in head if s_ == "NAME"), b"") or b"").strip()
+    if nm:
+        named[key] = nm
+        return head
+    if key in named and plugin.lower().endswith(".esp") and not is_our_patch(plugin):
+        give = named[key].encode(ENC, MW_ERRORS) + b"\0"
+        return [[s_, give] if s_ == "NAME" else [s_, d] for s_, d in head]
+    return head
+
+
 def fix_cell_winners(args, plugins, report=None):
     """--fix: for each interior in CELL_WINNERS_FILE, the winning plugin's version of the place is used as if
     the losing plugin had never touched it, through CELL_WINNER_PATCH (rebuilt each time; no plugin changed):
@@ -6634,6 +6710,9 @@ def fix_cell_winners(args, plugins, report=None):
     if defer_generated_fixes(args):
         print("  Cell Fixes: deferred to --full's last --fix (after --clean and the last sort).")
         return
+    if getattr(args, "cross_cell_moves", False) and getattr(args, "cross_cell_unmove", False):
+        print("  Cell Fixes: ERROR - --cross-cell-moves and --cross-cell-unmove can't both be used; nothing built.")
+        return 2
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     print("\n" + "=" * 70 + "\nCELL FIXES: rebuilt interiors, door arrivals, objects on reshaped land\n" + "=" * 70)
@@ -6673,7 +6752,11 @@ def fix_cell_winners(args, plugins, report=None):
     actor_ids, cont_ids, loser_text = set(), set(), defaultdict(list)
     npc_class, npc_name, npc_refs = {}, {}, {}  # NPC id -> class / name; ref key -> (cell key, NPC id) placed
     npc_dead = set()                             # NPC ids placed as bodies
-    heads = {}                                   # cell key -> latest head
+    all_script_text = []                         # every script's source and dialogue result, as bytes
+    script_src = []                              # (script id, or "dialogue", its text): who names what, for cross-cell
+    active_scripts = set()                       # start scripts and scripts on objects: they run on their own
+    heads = {}                                   # cell key -> latest head (a blanked exterior name given back)
+    ext_named = {}                               # exterior cell key -> latest name a plugin gave it
     xheads = defaultdict(list)                   # chosen interior -> [(plugin, head)] in load order
     xver = defaultdict(list)                     # (interior, ref key) -> [(plugin, group, block)]
     xpgrd = defaultdict(list)                    # interior -> [(plugin, raw PGRD record)]
@@ -6697,6 +6780,16 @@ def fix_cell_winners(args, plugins, report=None):
                 if iv and vh and len(iv) >= 8 and len(vh) >= 4 + 65 * 65:
                     land_vers[struct.unpack_from("<ii", iv)].append((pi, hashlib.md5(vh[:4 + 65 * 65], usedforsecurity=False).digest(), off))
                 continue
+            if tag in ("SCPT", "INFO"):              # what scripts and dialogue name: never adrift by mistake
+                all_script_text.append(first_sub(body, b"SCTX" if tag == "SCPT" else b"BNAM") or b"")
+                script_src.append((cstr((first_sub(body, b"SCHD") or b"")[:32]).lower() if tag == "SCPT"
+                                   else "dialogue", all_script_text[-1]))
+            elif tag == "SSCR":
+                active_scripts.add(cstr(first_sub(body, b"NAME") or b"").lower())
+            elif tag not in ("CELL", "DIAL", "PGRD", "TES3"):
+                scri = first_sub(body, b"SCRI")
+                if scri:
+                    active_scripts.add(cstr(scri).lower())
             if tag in ("MISC", "BOOK", "WEAP", "ARMO", "CLOT", "ALCH", "INGR", "APPA", "LOCK", "PROB", "REPA",
                        "LEVI"):
                 nm = first_sub(body, b"NAME")
@@ -6733,7 +6826,7 @@ def fix_cell_winners(args, plugins, report=None):
                 if key is None:
                     continue
                 head, pers, _n0, temp = split_cell(body, off)
-                heads[key] = head
+                heads[key] = head_with_final_name(key, head, low, ext_named)
                 if key[0] == "e":
                     ext_recs[(key[1], key[2])].append((pi, off))
                 else:
@@ -7362,6 +7455,7 @@ def fix_cell_winners(args, plugins, report=None):
     # loose items left hanging over what a later mod took away (a bucket on a dock another mod rebuilt lower): put
     # down on what is under them now, as mwfloatfix would in the game. Exteriors only. Runs after all that moves
     # or deletes objects, before the pathgrids.
+    float_settled = []                     # put down or resting after all: left out of mwfloatfix_data.json
     float_grids = ({g for g, recs in ext_recs.items() if len({pi for pi, _o in recs}) >= 2}
                    | {g for g, v in land_vers.items() if len(v) >= 2}
                    | {k[1:] for k in out if k[0] == "e"}) - old_moved_land
@@ -7373,7 +7467,8 @@ def fix_cell_winners(args, plugins, report=None):
               file=sys.stderr, flush=True)
         drops, float_left = find_float_drops(world, float_grids, out, tag_of, model_of, shapes,
                                              CELL_WINNER_PATCH.lower(),
-                                             esm_only={n.lower() for n, _p in order if n.lower().endswith(".esm")})
+                                             esm_only={n.lower() for n, _p in order if n.lower().endswith(".esm")},
+                                             settled=float_settled)
         for bk, ck, grp, blk, _line in drops:
             put(ck, grp, bk, blk)
             out_heads.setdefault(ck, heads.get(ck))
@@ -7390,6 +7485,97 @@ def fix_cell_winners(args, plugins, report=None):
             if len(float_left) > 10:
                 print(f"      ... and {len(float_left) - 10} more")
 
+    # objects a mod left hanging in the sky (a tree at 19000 over the sea), in every outdoor cell: nothing under
+    # them for ADRIFT_GAP, nothing scripted or named by a script, not a stash. Deleted here, listed. Before the
+    # pathgrids, which then don't steer around them.
+    if not tag_of:
+        tag_of, model_of, _scripted = object_info(order)
+    print("  Objects adrift: checking every outdoor cell for objects with nothing under them...", file=sys.stderr,
+          flush=True)
+    MC = mastercheck_module()
+    adrift, adrift_left = find_adrift(
+        world, out, tag_of, model_of, object_info(order)[2],
+        lambda: set().union(*(MC.script_ids(t.decode(ENC, MW_ERRORS)) for t in all_script_text)), shapes)
+    for bk, ck, grp, oid, _line in adrift:
+        put(ck, grp, bk, [["FRMR", b""], ["NAME", oid.encode(ENC, MW_ERRORS) + b"\0"], ["DELE", struct.pack("<I", 0)]])
+        out_heads.setdefault(ck, heads.get(ck))
+    if adrift:
+        print(f"  Objects adrift: {len(adrift)} with nothing under them for {ADRIFT_GAP:.0f} units or more deleted:")
+        for *_x, line in adrift[:20]:
+            print(f"      {line}")
+        if len(adrift) > 20:
+            print(f"      ... and {len(adrift) - 20} more")
+    if adrift_left:
+        print(f"  Objects adrift: {len(adrift_left)} high up and left as they are (check them in the game):")
+        for line in adrift_left:
+            print(f"      {line}")
+
+    # outdoor references a later plugin put in another cell (mwdialog_crosscell). Listed on every --fix; changed
+    # only with --cross-cell-unmove (moves of things scripts or dialogue name) or --cross-cell=clamp|move.
+    print("  Cross-cell references: checking outdoor references other plugins put in another cell...",
+          file=sys.stderr, flush=True)
+    xc_namers = defaultdict(set)
+    for sid, text in script_src:
+        for oid in MC.script_ids(text.decode(ENC, MW_ERRORS)):
+            xc_namers[oid].add(sid)
+    slot_of = {n.lower(): i + 1 for i, (n, _p) in enumerate(plugins)}
+    xc_moved, xc_out = XC.find_cross_cell(world, ref_history(world), {k: sorted(v) for k, v in xc_namers.items()},
+                                          active_scripts, slot_of, out)
+    xc_mode, xc_unmove = getattr(args, "cross_cell", None), getattr(args, "cross_cell_unmove", False)
+    xc_keep = getattr(args, "cross_cell_moves", False)
+    if xc_moved:
+        print(f"  Moved by another plugin: {len(xc_moved)} that scripts or dialogue name, moved to another cell by a "
+              f"plugin other than their owner (a save may not find them again):")
+        for r in xc_moved[:20]:
+            print(f"      {XC.moved_line(r)}")
+        if len(xc_moved) > 20:
+            print(f"      ... and {len(xc_moved) - 20} more")
+        if xc_keep:
+            own = CELL_WINNER_PATCH.lower()
+            kept = XC.keep_moves(xc_moved, own)
+            for (sck, sgrp, skey, sblk), (dck, dgrp, dkey, dblk) in kept:
+                put(sck, sgrp, skey, sblk)
+                out_heads.setdefault(sck, heads.get(sck))
+                put(dck, dgrp, dkey, dblk)
+                out_heads.setdefault(dck, heads.get(dck) or [["NAME", b"\0"], ["DATA", struct.pack("<Iii", 0, *dck[1:])]])
+            print(f"  Moved by another plugin: {len(kept)} kept where the mod put them (--cross-cell-moves): the moved "
+                  f"reference deleted and an equal one of {CELL_WINNER_PATCH}'s own placed in the cell it was moved to, "
+                  f"with no move record. Check in the game that each is there once and that a new save loads without "
+                  f"'Unable to find referenced object' warnings.")
+        elif xc_unmove:
+            for r in xc_moved:
+                if r["parked"]:
+                    continue
+                ck = ("e",) + r["src"]
+                put(ck, r["group"], r["key"], r["fix"])
+                out_heads.setdefault(ck, heads.get(ck))
+            print(f"  Moved by another plugin: {len(xc_moved)} move(s) cancelled in the patch (--cross-cell-unmove). "
+                  f"Unproven fix: check in the game that each is there once and that a new save loads without "
+                  f"'Unable to find referenced object' warnings.")
+        else:
+            print("      (not changed; --cross-cell-moves keeps them where the mod put them, --cross-cell-unmove "
+                  "cancels the moves; then check them in the game)")
+    if xc_out:
+        print(f"  Outside their cell: {len(xc_out)} put outside their cell by a later plugin without being moved there "
+              f"({sum(1 for r in xc_out if r['names'])} named by scripts or dialogue):")
+        for r in xc_out[:20]:
+            print(f"      {XC.outside_line(r)}")
+        if len(xc_out) > 20:
+            print(f"      ... and {len(xc_out) - 20} more")
+        if xc_mode in ("clamp", "move"):
+            done = 0
+            for r in xc_out:
+                if r[xc_mode] is not None:
+                    ck = ("e",) + r["src"]
+                    put(ck, r["group"], r["key"], r[xc_mode])
+                    out_heads.setdefault(ck, heads.get(ck))
+                    done += 1
+            print(f"  Outside their cell: {done} " + ("pulled back inside" if xc_mode == "clamp" else
+                  "filed in the cell they stand in") + f" (--cross-cell={xc_mode}); {len(xc_out) - done} left")
+        else:
+            print("      (not changed; --cross-cell=clamp pulls them back inside, --cross-cell=move files them where "
+                  "they stand)")
+
     # pathgrids walking people into what a mod their plugin doesn't know built. Runs after all that moves objects.
     # --full runs this only on the last --fix (FULL_FINAL_PASS), after --clean and the last --sort.
     ext_pathgrids = {g: (pi, off) for nm, g, pi, off in all_pgrd if nm not in interiors}
@@ -7404,7 +7590,7 @@ def fix_cell_winners(args, plugins, report=None):
             count_title("mwdialog_check - pathgrids", done, total)
             print(f"  Pathgrids: checking {done}/{total} outdoor cells for paths into objects...",
                   end="\n" if done == total else "\r", flush=True)
-        pg_cache_path = MP.state_path(game_dir, PATHGRID_CACHE_FILE)
+        pg_cache_path = MP.cache_path(game_dir, PATHGRID_CACHE_FILE)
         pg_cache = load_pathgrid_cache(pg_cache_path)
         if ext_pathgrids:
             begin_count()
@@ -7542,6 +7728,7 @@ def fix_cell_winners(args, plugins, report=None):
     lookup = index_dir(data_dir)
     needed = used | {w for _c, w, _l in cells.values()} | losers \
         | {world.names[ext_pathgrids[g][0]].lower() for g in new_pgrds}
+    needed.discard(CELL_WINNER_PATCH.lower())     # its own new references (--cross-cell-moves) need no master
     masters = [os.path.basename(lookup[m]) for m in sorted(needed, key=lambda m: pos.get(m, -1)) if m in lookup]
     if len(masters) > 250:
         print(f"  WARNING: the fixes touch objects of {len(masters)} plugins, more than a plugin can name as "
@@ -7561,9 +7748,12 @@ def fix_cell_winners(args, plugins, report=None):
             for (owner, idx), (g, blk) in refs.items():
                 if g != grp:
                     continue
-                if owner not in midx:
+                if owner == CELL_WINNER_PATCH.lower():    # a reference of its own (--cross-cell-moves)
+                    ref = struct.pack("<I", idx)
+                elif owner not in midx:
                     continue
-                ref = struct.pack("<I", (midx[owner] << 24) | idx)
+                else:
+                    ref = struct.pack("<I", (midx[owner] << 24) | idx)
                 if blk[0][0] == "MVRF":          # moved to another cell: the MVRF and its FRMR name it
                     blk[:] = [[s_, ref if s_ in ("MVRF", "FRMR") else d] for s_, d in blk]
                 else:
@@ -7604,6 +7794,10 @@ def fix_cell_winners(args, plugins, report=None):
         shutil.copy2(out_path, backup_path(out_path))
     write_plugin_bytes(out_path, new_data)
     note_patch_inputs(out_path, plugins)
+    try:
+        write_float_settled(game_dir, out_path, float_settled)
+    except OSError as e:
+        print(f"  (could not write {FLOAT_SETTLED_FILE}: {e})", file=sys.stderr)
     when = max(os.path.getmtime(os.path.join(data_dir, m)) for m in masters) + 60
     os.utime(out_path, (when, when))
     cur = read_load_order(args) or []
@@ -10089,7 +10283,7 @@ def run_full(args):
                  "no_placeholders", "no_merge_objects", "no_beast_skeleton"):
         if getattr(args, flag, False):
             common.append("--" + flag.replace("_", "-"))
-    if getattr(args, "collide_radius", COLLIDE_ANY_RADIUS) != COLLIDE_ANY_RADIUS:
+    if getattr(args, "collide_radius", COLLIDE_SWAP_RADIUS) != COLLIDE_SWAP_RADIUS:
         common += ["--collide-radius", f"{args.collide_radius:g}"]
     if args.ini:
         common += ["--ini", args.ini]
@@ -10128,7 +10322,7 @@ def run_full(args):
         ("clean (merged)", ["--clean"]),
         ("sort again (after --clean's changes)", ["--sort", "--no-follow-up"]),
         # generated patches once, after this --clean and sort: earlier --fix skips them
-        ("fix and Multipatch (generated patches, after sort)", ["--fix", "--multipatch"]),
+        ("fix and Multipatch (generated patches, after sort)", ["--fix", "--multipatch", "--cross-cell-moves"]),
     ]
     if args.dry_run:
         print("--full --dry-run: each step only shows its plan, so later steps see the load order as it is now.")
@@ -10329,6 +10523,15 @@ def parse_check_argv(argv=None, parser=None):
     return parser.parse_args(normalize_preserve_saves_argv(argv, parser))
 
 
+# What the layered switches run: --all sets these; --full's steps (run_full) use these (a test keeps them in step).
+# conflict_tools_gui shows them as included when the layered switch is ticked.
+INCLUDES = {
+    "--all": ("--clean", "--fix", "--multipatch", "--cross-cell-moves"),
+    "--full": ("--unmerge", "--redundant", "--cell-conflicts", "--sort", "--clean", "--fix", "--asset-check",
+               "--auto-merge", "--multipatch", "--cross-cell-moves"),
+}
+
+
 def check_parser():
     """The mwdialog_check CLI parser (flags only; argv is normalized separately)."""
     ap = MT.parser(description="Scan a Morrowind Data Files folder for dialogue errors.")
@@ -10351,6 +10554,19 @@ def check_parser():
                          "in place, masters (.esm) through the patch plugin '" + PATCH_NAME + "'")
     fx.add_argument("--dry-run", action="store_true", help="with --fix: show the plan but change nothing")
     fx.add_argument("--yes", action="store_true", help="with --fix: apply without asking")
+    fx.add_argument("--cross-cell", choices=("clamp", "move"), default=None,
+                    help="with --fix: outdoor references a later plugin put outside their cell without moving them "
+                         "there (always listed): clamp pulls them back inside, keeping height and rotation; move "
+                         "files them in the cell they stand in (MVRF)")
+    fx.add_argument("--cross-cell-unmove", action="store_true",
+                    help="with --fix: cancel, in the Cell Fixes patch, another plugin's move into another cell of "
+                         "something scripts or dialogue name (always listed). Unproven fix for 'Unable to find "
+                         "referenced object' warnings after a load: check in the game")
+    fx.add_argument("--cross-cell-moves", action="store_true",
+                    help="with --fix: keep another plugin's move into another cell of something scripts or dialogue "
+                         "name where the mod put it, findable after a save and load: Cell Fixes deletes the moved "
+                         "reference and places an equal one of its own there, with no move record (--all and --full "
+                         "include it; not with --cross-cell-unmove). Check in the game")
     fx.add_argument("--patch-esm", action="store_true",
                     help="same as --fix (kept for older batch notes)")
     fx.add_argument("--restore", nargs="+", metavar="FILE", help="undo: put each plugin's newest .bak back (keeps the file date) and exit")
@@ -10501,10 +10717,11 @@ def check_parser():
                     help="with --cell-conflicts: print the N most serious pairs in the summary (default 40); "
                          "the questions still go through every pair")
     tc.add_argument("--conflict-all", action="store_true", help="with --cell-conflicts: show every pair")
-    tc.add_argument("--collide-radius", type=float, default=COLLIDE_ANY_RADIUS, metavar="UNITS",
-                    help="with --cell-conflicts: for the mwcollide MWSE mod, hide anything of the earlier of two "
-                         f"unrelated mods within this many units of something of the later one's (default "
-                         f"{COLLIDE_ANY_RADIUS:g}; 0: only the same object or model, within {COLLIDE_RADIUS:g})")
+    tc.add_argument("--collide-radius", type=float, default=COLLIDE_SWAP_RADIUS, metavar="UNITS",
+                    help="with --cell-conflicts: for the mwcollide MWSE mod, how close another id with the same "
+                         f"model (same record type, turn and scale) of the later of two unrelated mods must be for "
+                         f"the earlier one's to be hidden (default {COLLIDE_SWAP_RADIUS:g}; 0: only the same object, "
+                         f"within {COLLIDE_RADIUS:g})")
     tc.add_argument("--no-interactive", action="store_true",
                     help="with --cell-conflicts: only report, don't ask what to do about each conflict "
                          "(also the case when the output goes to a file)")
@@ -10595,6 +10812,9 @@ def _main(argv=None):
     global ENC
     ap = check_parser()
     args = parse_check_argv(argv, ap)
+    if getattr(args, "cross_cell_unmove", False) and (getattr(args, "cross_cell_moves", False) or args.all or args.full):
+        ap.error("--cross-cell-unmove can't be used with --cross-cell-moves (--all and --full include "
+                 "--cross-cell-moves): one keeps another plugin's moves into another cell, the other cancels them")
     if MAIN_DEPTH == 1:
         print(mwdialog_version.version_label("mwdialog_check"))
     if args.no_reduce_textures or args.no_reduce_splash:
@@ -10645,7 +10865,8 @@ def _main(argv=None):
                       f"turned off ({', '.join(i for v in pend.values() for i in v)}); --auto-merge or --full "
                       f"rebuilds without them.", file=sys.stderr)
     if args.all:
-        args.clean = args.fix = args.multipatch = True
+        for flag in INCLUDES["--all"]:
+            setattr(args, flag[2:].replace("-", "_"), True)
     if args.play_anyway or getattr(args, "play_force", False):
         args.play = True
     if getattr(args, "rebaseline_hashes", False):

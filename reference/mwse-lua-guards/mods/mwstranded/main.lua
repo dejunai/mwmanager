@@ -13,6 +13,7 @@
              doors go flat against the nearest wall around the arrival
       hide   unscripted scenery is disabled, never deleted
       leave  listed only
+    The Mod Config menu's Listed Objects page shows the list by plugin and interior (read only when opened).
 
     Changes from the original:
       - objects are matched by where their plugin put them (ref.startingPosition) rather than where they
@@ -424,5 +425,49 @@ event.register(tes3.event.modConfigReady, function()
             .. "need it.",
         variable = mwse.mcm.createTableVariable({ id = "log", table = config }),
     })
+    -- the list itself, by plugin and interior (read from the file only when the page is opened)
+    local okList, listPages = pcall(require, "suitelistpages")
+    if okList then
+        local KIND = { NPC_ = "person", CREA = "creature", LEVC = "creature (levelled)", CONT = "container",
+            DOOR = "door", STAT = "scenery", ACTI = "activator", LIGH = "light", MISC = "item", ARMO = "armor",
+            WEAP = "weapon", CLOT = "clothing", INGR = "ingredient", BOOK = "book", ALCH = "potion" }
+        local ACTION = { move = "brought into the rebuilt layout", hide = "hidden",
+            leave = "left where it is (no way into the rebuilt layout)" }
+        listPages.createListPage(template, {
+            label = "Listed Objects",
+            configName = "mwstranded_data",
+            noun = "objects",
+            cells = function(data)
+                local out = {}
+                for cellId, c in pairs(data.cells) do
+                    if type(c) == "table" and type(c.objects) == "table" then out[cellId] = c.objects end
+                end
+                return out
+            end,
+            describe = function(e)
+                local kind = KIND[e.type] or ((type(e.type) == "string" and e.type ~= "") and e.type:lower() or "object")
+                local act = ACTION[e.action] or tostring(e.action or "?")
+                return listPages.objectName(e.id) .. "  -  " .. kind .. ", " .. act .. listPages.position(e)
+            end,
+            summary = function(data, total, nMods, nCells)
+                local n = { move = 0, hide = 0, leave = 0 }
+                for _, c in pairs(data.cells) do
+                    for _, e in ipairs(type(c) == "table" and type(c.objects) == "table" and c.objects or {}) do
+                        if n[e.action] then n[e.action] = n[e.action] + 1 end
+                    end
+                end
+                return string.format("%d stranded object(s) in %d rebuilt interior(s), from %d plugin(s), listed %s: "
+                    .. "%d to bring into the rebuilt layout, %d to hide, %d left where they are (no way in). Each "
+                    .. "plugin below placed its objects for the interior's old layout. The fix is %s (Settings page).",
+                    total, nCells, nMods, tostring(data.generated or "?"), n.move, n.hide, n.leave,
+                    config.enabled and "on" or "off")
+            end,
+            missing = "There is no MWSE\\config\\mwstranded_data.json yet. mwdialog_check --cell-conflicts (or --full) "
+                .. "writes it, and this page lists what it found.",
+            empty = "mwstranded_data.json lists no stranded objects: nothing is moved or hidden.",
+        })
+    else
+        mwse.log("[mwstranded] the list page is unavailable: %s", tostring(listPages))
+    end
     template:register()
 end)

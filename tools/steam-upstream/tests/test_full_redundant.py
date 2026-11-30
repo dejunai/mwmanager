@@ -13,7 +13,7 @@ SPEC = [BASE, ("Small.esp", [misc("a", 7)], MW, ""), ("Big.esp", [misc("a", 7), 
 def full_args(tmp_path, **kw):
     a = dict(data_dir=str(tmp_path / "Data Files"), dry_run=False, fix_log=str(tmp_path / "mwdialog_fixes.log"),
              encoding="cp1252", yes=False, ini=None, vortex_dir=None, add_all_esp=False,
-             collide_radius=m.COLLIDE_ANY_RADIUS, fresh_answers=True, use_answers=False, no_redundant=False,
+             collide_radius=m.COLLIDE_SWAP_RADIUS, fresh_answers=True, use_answers=False, no_redundant=False,
              no_interactive=False, redundant_auto=False, no_vortex=True, play=False)
     a.update(kw)
     return m.argparse.Namespace(**a)

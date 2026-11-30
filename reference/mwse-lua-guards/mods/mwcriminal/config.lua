@@ -9,11 +9,23 @@ local defaults = {
     readStanding = false,       -- owned books open standing, Take is red (NAT book fix)
     plainPaper = false,         -- blank sheets skip the scroll window (mwplainpaperfix)
     plainPaperRequireSneak = true,
-    companionDetection = false, -- companions, creatures and blacklisted actors never detect
+    companionDetection = false, -- followers, listed actors, and (when the switch is on) creature followers and passive creatures; never hostiles
     includeCreatures = true,
     includeEscorts = true,
-    blacklistAllCreatures = true,
+    blacklistAllCreatures = true, -- creature followers and passive creatures (fight 30 or less, not in combat); inert until companionDetection is on
     companionBlacklist = {},
+    -- whole plugins on the sneak-witness list: every creature a listed plugin defines (spawned ones too) does not spot
+    -- you while it is not fighting you and its fight is at most pluginFightCap. Inert until companionDetection is on.
+    -- Creatures and Critters.ESP is not listed to begin with: it redefines vanilla creatures, so listing it would also
+    -- cover Gothren's dremora guards, diseased rats and scribs and other vanilla actors at or under the cap.
+    detectionPlugins = {
+        ["abotWaterLife.esm"] = true,
+        ["abotWaterLifeTRaddon.esp"] = true,
+        ["abotWhereAreAllBirdsGoing.esp"] = true,
+        ["Clean_Waterfowl_Of_Morrowind_Expanded.esp"] = true,
+        ["Cait's Critters Unleashed 2.0.esp"] = true,
+    },
+    pluginFightCap = 70,
     inspectorKey = {
         keyCode = tes3.scanCode.k,
         isShiftDown = false,
@@ -31,10 +43,12 @@ local defaults = {
     openHour = 7,
     closeHour = 19,
     knockUntilHour = 22,
+    knockAnswerCap = 80,        -- percent; a knock is never more likely than this (MCM)
+    knockAnswerFloor = 20,      -- percent; a willing NPC is never less likely than this
     lockLevel = 38,
     highLockLevel = 58,
     publicNames = { "tavern", "inn", "club", "cornerclub", "temple", "shrine", "chapel", "guild", "plaza",
-        "district", "market", "waistworks", "underworks", "canton", "council", "hall", "fort" },
+        "district", "market", "waistworks", "underworks", "canalworks", "canton", "council", "hall", "fort" },
     highSecurityNames = { "bank", "vault" },
     blacklist = {},             -- key -> label; "obj:<id>" or "ref:<cell>|<id>|<x>,<y>"
     imported = false,
@@ -51,6 +65,10 @@ for key, value in pairs(defaults) do
 end
 if config.factionOwnership == nil then config.factionOwnership = config.sneakToSteal == true end
 config.companionBlacklist = config.companionBlacklist or {}
+if type(config.detectionPlugins) ~= "table" then
+    config.detectionPlugins = {}
+    for k, v in pairs(defaults.detectionPlugins) do config.detectionPlugins[k] = v end
+end
 config.blacklist = config.blacklist or {}
 config.inspectorKey = config.inspectorKey or defaults.inspectorKey
 
@@ -98,18 +116,36 @@ if not config.companionSettingsImported then
     local sneak = mwse.loadConfig("mwcompanionsneak")
     if sneak then
         local importedAny = false
+        -- seed or import sneak-witness IDs; hostile creatures are never added (and any that
+        -- were saved earlier are dropped once tes3 is ready, in core.scrubHostileCompanionBlacklist)
+        local function importId(id)
+            id = tostring(id):lower()
+            if tes3 and type(tes3.getObject) == "function" then
+                local obj = tes3.getObject(id)
+                if not obj then
+                    local base = id:match("^(.-)%d+$")
+                    if base and base ~= "" then obj = tes3.getObject(base) end
+                end
+                if obj and obj.objectType == tes3.objectType.creature then
+                    local fight = obj.aiConfig and obj.aiConfig.fight
+                    if type(fight) == "table" then fight = tonumber(fight.current or fight.base) end
+                    if type(fight) == "number" and fight >= 50 then return false end
+                end
+            end
+            config.companionBlacklist[id] = true
+            return true
+        end
         for id, on in pairs(sneak.blacklist or {}) do
-            if on then
-                config.companionBlacklist[tostring(id):lower()] = true
+            if on and importId(id) then
                 importedAny = true
             end
         end
         if not importedAny then
-            config.companionBlacklist["_rooster300000000"] = true
-            config.companionBlacklist["_chicken_stationary00000000"] = true
+            importId("_rooster300000000")
+            importId("_chicken_stationary00000000")
             local so = mwse.loadConfig("Stealth_Overhaul")
             for id, on in pairs(so and so.blacklist or {}) do
-                if on then config.companionBlacklist[tostring(id):lower()] = true end
+                if on then importId(id) end
             end
         end
         config.includeCreatures = sneak.includeCreatures ~= false
@@ -122,6 +158,24 @@ if not config.companionSettingsImported then
             config.companionDetection = true
         end
     end
+    shouldSave = true
+end
+
+-- a saved word list is kept, and any new default words are added
+local function mergeNames(key)
+    local have = {}
+    config[key] = config[key] or {}
+    for _, w in ipairs(config[key]) do have[w] = true end
+    local added = false
+    for _, w in ipairs(defaults[key]) do
+        if not have[w] then
+            config[key][#config[key] + 1] = w
+            added = true
+        end
+    end
+    return added
+end
+if mergeNames("publicNames") or mergeNames("highSecurityNames") then
     shouldSave = true
 end
 

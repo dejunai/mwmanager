@@ -1,7 +1,10 @@
 local config = require("mwcriminal.config")
 local inspectorUI = require("mwcriminal.inspectorUI")
 
-local function save() mwse.saveConfig("mwcriminal", config) end
+local function save()
+    mwse.saveConfig("mwcriminal", config)
+    event.trigger("mwcriminal:changed")   -- the listed plugins are re-read (main.lua)
+end
 
 local template = mwse.mcm.createTemplate({ name = "mwcriminal", onClose = save })
 local page = template:createSideBarPage({
@@ -33,13 +36,13 @@ yesNo(theft, "plainPaperRequireSneak", "Require sneaking for owned plain paper",
 
 local sneak = page:createCategory("Detection")
 yesNo(sneak, "companionDetection", "Ignore detections from followers and listed actors",
-    "Prevents followers and actors on the companion detection list from spotting you. Use the switches below to include escorts, creature followers or all creatures.")
+    "Sneak-witness protection: followers and actors on the companion detection list do not spot you. Hostile creatures (fight 50 or more, or already in combat with you) still detect you and can attack. Use the switches below for escorts, creature followers, and passive creatures such as farm animals.")
 yesNo(sneak, "includeCreatures", "Include creature followers",
-    "Counts creature followers (pack guars, pets) as followers for the option above.")
+    "Counts creature followers (pack guars, pets) as followers for sneak-witness protection.")
 yesNo(sneak, "includeEscorts", "Include escort quest targets",
     "Counts NPCs you are escorting on a quest as followers for the option above.")
-yesNo(sneak, "blacklistAllCreatures", "Blacklist all creatures",
-    "With detection protection on, all creatures count as blacklisted, including creatures that do not follow you.")
+yesNo(sneak, "blacklistAllCreatures", "Protect creature followers and passive creatures",
+    "Sneak-witness protection for every creature that is following you, and for passive creatures (fight 30 or less and not in combat with you), even if 'Include creature followers' is off. Farm animals such as pigs, goats and chickens are covered. Other creatures that are not following you still detect you unless you list them, and hostile creatures (fight 50 or more) always detect you, so this cannot turn off combat.")
 yesNo(sneak, "debugMode", "Log detection suppressions",
     "For troubleshooting: writes a line to MWSE\\logs\\mwcriminal.log each time a follower or blacklisted actor is stopped from noticing you.")
 sneak:createKeyBinder({
@@ -71,6 +74,16 @@ sneak:createButton({
     end,
 })
 
+sneak:createSlider({
+    label = "Highest fight for creatures from listed plugins",
+    description = "Creatures from a plugin on the Detection Plugins tab do not spot you while they are not fighting "
+        .. "you and their fight is at most this. abot's water life gives its crabs fight 40 (60 for a while after a "
+        .. "failed attempt to catch one) and its parrotfish 50; its sharks and killer whales (80 or more) and the "
+        .. "monsters of most creature packs (mostly 80 to 90) stay above it, so they still detect you. Default 70.",
+    min = 30, max = 100, step = 1, jump = 10,
+    variable = mwse.mcm.createTableVariable({ id = "pluginFightCap", table = config }),
+})
+
 local locks = page:createCategory("Locks and doors")
 yesNo(locks, "interiorExit", "Never locked inside",
     "A door leading from inside a building to the outside is unlocked when you use it, so you can never be locked in.")
@@ -86,9 +99,9 @@ yesNo(locks, "lockedNotification", "Show a notice for locked things",
 yesNo(locks, "lockedCrosshair", "Tint the crosshair on locked things",
     "With Essential Indicators installed, the crosshair turns orange over a locked door or container you have no key for.")
 yesNo(locks, "eveningLocks", "Owned homes lock in the evening",
-    "Homes lock outside opening hours (set below) and whenever their owner is away. Public places never lock, guild halls stay open to members, a dead owner's home is unlocked, and empty unowned rooms stay open. Replaces abot Door Locks.")
+    "Homes and shops lock outside opening hours (set below) and whenever their owner is away, including doors from a public interior such as a Vivec waistworks or canalworks. Ladders, trapdoors, hatches and other doors into a public hall or the exterior are not locked. Public places never lock, guild halls stay open to members, a dead owner's home is unlocked, and empty unowned rooms stay open. The door back out of a shop or home is never locked by this, so you are not trapped inside. Replaces abot Door Locks.")
 yesNo(locks, "knocking", "Knock on locked doors",
-    "Using a locked door without sneaking knocks on it and waits a few seconds. If someone inside is willing, they open up and meet you at the door; if not, a brief message says there is no response. Replaces abot Door Locks knocking.")
+    "Using a locked door without sneaking knocks on it and waits a few seconds. If someone willing inside answers, they open the door and you go in; they stand back from the doorway to let you through. If not, a brief message says there is no response. The chance is mainly their disposition toward you, plus a little for Speechcraft, Personality, reputation and a shared faction, and a little against lateness in the knock window and a bounty. It never goes above the cap or below the floor below. A second knock on the same door in the same hour gets the same answer. Replaces abot Door Locks knocking.")
 for _, s in ipairs({
     { "openHour", "Doors open at", 5, 10, "The hour homes unlock in the morning (with 'Owned homes lock in the evening')." },
     { "closeHour", "Doors lock at", 16, 23, "The hour homes lock for the night (with 'Owned homes lock in the evening')." },
@@ -97,6 +110,18 @@ for _, s in ipairs({
     locks:createSlider({ label = s[2] .. " %s:00", description = s[5], min = s[3], max = s[4], step = 1, jump = 1,
         variable = mwse.mcm.createTableVariable({ id = s[1], table = config }) })
 end
+locks:createSlider({
+    label = "Highest chance a knock is answered %s%%",
+    description = "No knock is more likely than this, even with high disposition and skills. Default 80%.",
+    min = 10, max = 100, step = 1, jump = 5,
+    variable = mwse.mcm.createTableVariable({ id = "knockAnswerCap", table = config }),
+})
+locks:createSlider({
+    label = "Lowest chance a knock is answered %s%%",
+    description = "A willing NPC is never less likely than this, even with a bounty or a late hour. Default 20%.",
+    min = 0, max = 80, step = 1, jump = 5,
+    variable = mwse.mcm.createTableVariable({ id = "knockAnswerFloor", table = config }),
+})
 
 -- built each time the page opens, so entries added in game show up
 local blacklist = template:createPage({ label = "Blacklist" })
@@ -127,6 +152,22 @@ blacklist:createCategory({
     end,
 })
 
+template:createExclusionsPage({
+    label = "Detection Plugins",
+    description = "Every creature a plugin on the left defines (read from the plugin file, so creatures it only edits "
+        .. "from another plugin count too, and creatures spawned in game count by their base record) does not spot "
+        .. "you sneaking while it is not fighting you and its fight is at most the cap on the Settings tab. Needs "
+        .. "'Ignore detections from followers and listed actors'. abot's water life, its TR add-on, abot's birds, "
+        .. "Clean Waterfowl and Cait's Critters are listed to begin with. Creatures and Critters is not: it redefines "
+        .. "vanilla creatures, so listing it also covers vanilla actors under the cap, such as Gothren's dremora "
+        .. "guards and diseased rats and scribs. The list is re-read "
+        .. "when the game starts and when this menu closes (MWSE.log says how many). Click a name to move it.",
+    leftListLabel = "Listed Plugins",
+    rightListLabel = "Plugins",
+    variable = mwse.mcm.createTableVariable({ id = "detectionPlugins", table = config }),
+    filters = { { label = "Plugins", type = "Plugin" } },
+})
+
 -- Credits: the mods whose ideas mwcriminal borrows (listed with their authors and pages)
 local CREDITS = {
     { mod = "Accidental Theft Protection", author = "Merlord",
@@ -145,5 +186,6 @@ for _, c in ipairs(CREDITS) do
     cat:createInfo({ text = c.idea })
     if c.url then cat:createHyperlink({ text = c.url, url = c.url }) end
 end
+credits:createInfo({ text = "Knock sound by abot, used with permission. The shipped Sound\\mwcriminal\\knock.wav is his door knock from Door Locks (abotDoorLocks)." })
 
 template:register()
