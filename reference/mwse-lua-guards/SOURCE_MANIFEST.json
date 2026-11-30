@@ -110,9 +110,9 @@
     {
       "Path": "mods/mwguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwguard\\main.lua",
-      "SHA256": "4edea25729da1f8a80ffcf55ba5bd7a92e30c7ddee114e3ad83b2082d578977c",
-      "Length": 23888,
-      "SourceModified": "2026-11-27T19:25:46"
+      "SHA256": "9e9728fba3166a481834aeb1d8f838a59dc375a1690a0a456a48cc7ef01dd8bd",
+      "Length": 23905,
+      "SourceModified": "2026-11-29T20:36:13"
     },
     {
       "Path": "mods/mwhangwatch/main.lua",

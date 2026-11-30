@@ -578,9 +578,8 @@ class LuaSuiteIsTheUsersCopy(unittest.TestCase):
         block = main[main.index("exemptMods"):]
         block = block[:block.index("}")]
         # mwpersonaleffects is now a mwpluginpatches patch; mwguard keeps the old name for installs that still carry it.
-        # mwdialogtrace (MWS-48, conflict-tools 532194a) is not in upstream mwguard's exemptMods yet: until mwsuite
-        # adds it there, it is the one suite mod mwguard still watches.
-        not_yet_exempt = {"mwdialogtrace"}
+        # mwdialogtrace (MWS-48) is exempt since conflict-tools 337fb1d: no suite mod is left for mwguard to watch.
+        not_yet_exempt = set()
         self.assertEqual(set(re.findall(r'"([^"]+)"', block)) - {"mwpersonaleffects"}, names - not_yet_exempt)
 
     def test_no_quickfixes_or_consolidated_package_left(self):

@@ -43,7 +43,7 @@ local defaults = {
         "mwguard", "mwcriminal", "mwcompanions", "mwhangwatch", "mwfloatfix", "mwstranded", "mwcollide",
         "mwperformers", "mwinfoloop", "mwsoundguard", "mwsoundfix", "mwsaveguard", "mwwarnsuppression",
         "mwpersonaleffects", "mwpluginpatches", "mwconsole", "mwmouseguard",
-        "mwteleportguard", "mwexitguard", "mwcustomclasspersistence", "mwquicktoggle"
+        "mwteleportguard", "mwexitguard", "mwcustomclasspersistence", "mwquicktoggle", "mwdialogtrace"
     },
     perFrameHints = {
         "e%.delta", "camera", "velocity", "orientation", "position%s*=", "rotation", "animat",
