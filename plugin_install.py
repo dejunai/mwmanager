@@ -1563,6 +1563,24 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
     return destination
 
 
+def staged_deployment_plugins(package: Path) -> list[str]:
+    """List plugins in the processed package, using the deployment path rules."""
+    plugins = {}
+    for base, dirs, files in os.walk(package):
+        dirs[:] = [name for name in dirs if name.casefold() not in SKIP_DIRS
+                   and not _path_is_link(Path(base) / name)]
+        for name in files:
+            if name.startswith(".") or not name.casefold().endswith((".esm", ".esp")):
+                continue
+            source = Path(base) / name
+            if _path_is_link(source):
+                continue
+            rel = source.relative_to(package)
+            rel = Path("..") / rel if _operation_root_kind(rel) == "game" else Path(name)
+            plugins[rel.as_posix().casefold()] = rel.as_posix()
+    return sorted(plugins.values(), key=str.casefold)
+
+
 def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                    protected_texture_file: Path | None = None, *,
                    transaction=None) -> tuple[int, int, list[dict]]:

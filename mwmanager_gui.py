@@ -3330,13 +3330,17 @@ class ManagerGUI(tk.Tk):
                     os.startfile(str(staging_root))
                 except (AttributeError, OSError):
                     pass
+                from plugin_install import staged_deployment_plugins
+                contents = []
+                for package, label in pending:
+                    plugins = staged_deployment_plugins(package)
+                    contents.append(f"{label}\n" + "\n".join(f"  • {name}" for name in plugins or ["No plugins"]))
                 proceed = progress.ask_yes_no(
                     "Review staged mods before deployment",
-                    f"The next batch of {len(pending)} mod(s) is staged and ready to deploy:\n\n"
-                    + "".join(f"  • {label}\n" for _package, label in pending) + "\n"
-                    f"Staging folder: {staging_root}\n\n"
-                    "Review the opened staging folder. Choose Yes to deploy this batch and continue, or No "
-                    "to stop here and leave this batch staged without deploying it.")
+                    f"Plugin files in the next batch of {len(pending)} mod(s):\n\n"
+                    + "\n\n".join(contents) + f"\n\nStaging folder: {staging_root}\n\n"
+                    "Deploy also installs the staged assets. Leave Staged stops here so you can review "
+                    "or change the selection before retrying.", deployment=True)
                 if not proceed:
                     return False
                 # Preflight the entire batch before the first package changes Data Files.
@@ -5065,7 +5069,7 @@ class ManagerGUI(tk.Tk):
     def deploy_major_masters(self, *, _preflight_done=False, _accept_assets=None):
         """Confirm deployment policy, then hardlink staged major masters into Data Files."""
         import mwmanager_dialogs as messagebox
-        from major_master_deploy import staged_masters
+        from major_master_deploy import staged_deployment_plugins, staged_masters
 
         if getattr(self, "_active_job", None):
             return
@@ -5090,12 +5094,13 @@ class ManagerGUI(tk.Tk):
         # A master always deploys whole (plugins, archives and loose assets); only ask when nothing confirmed it yet.
         accept_assets = _accept_assets
         if accept_assets is None:
-            if not messagebox.askyesno(
+            plugins = staged_deployment_plugins(staging, ready)
+            if not messagebox.confirm_deployment(
                     "Deploy selected major masters?",
-                    "Selected masters, in load order:\n\n" + "\n".join(ready) +
+                    "Plugin files in the selected packages:\n\n" + "\n".join(plugins) +
                     "\n\nReplaced loose assets are preserved under the staged package's Off folder.",
                     parent=self):
-                return
+                return False
             accept_assets = True
 
         if not _preflight_done:
@@ -5613,11 +5618,11 @@ class ManagerGUI(tk.Tk):
         def report(message):
             events.put(("progress", message))
 
-        def ask_yes_no(question_title, question_text):
+        def ask_yes_no(question_title, question_text, *, deployment=False):
             control.check()
             response = {}
             answered = threading.Event()
-            events.put(("question", question_title, question_text, response, answered))
+            events.put(("question", question_title, question_text, response, answered, deployment))
             while not answered.wait(0.2):
                 control.check()
             control.check()
@@ -5700,8 +5705,9 @@ class ManagerGUI(tk.Tk):
                 if event[0] == "progress":
                     append_status(event[1])
                 elif event[0] == "question":
-                    _kind, question_title, question_text, response, answered = event
-                    response["answer"] = messagebox.askyesno(question_title, question_text, parent=dialog)
+                    _kind, question_title, question_text, response, answered, deployment = event
+                    ask = messagebox.confirm_deployment if deployment else messagebox.askyesno
+                    response["answer"] = ask(question_title, question_text, parent=dialog)
                     answered.set()
                 elif event[0] == "choice":
                     _kind, question_title, question_text, choices, response, answered = event
@@ -6032,13 +6038,21 @@ class ManagerGUI(tk.Tk):
         if active_batch is not None and not unfinished_packages(
                 APP_DIR / "staging" / "major_masters"):
             active_batch.finish()
-        if self._staged_major_master_names() and messagebox.askyesno("Deploy staged major masters?", prompt, parent=self):
-            self.after(100, lambda: self.deploy_major_masters(_accept_assets=True))    # already confirmed
-            return
-        if initializing:
-            self._initializing_manager = False
-            self._complete_init()
-            self.after(100, self.open_major_masters)
+        def finish_without_deployment():
+            if initializing:
+                self._initializing_manager = False
+                self._complete_init()
+                self.after(100, self.open_major_masters)
+
+        def review_deployment():
+            if self.deploy_major_masters() is False:
+                finish_without_deployment()
+
+        if self._staged_major_master_names() and messagebox.askyesno(
+                "Review staged major masters?", prompt, parent=self):
+            self.after(100, review_deployment)
+        else:
+            finish_without_deployment()
 
     def _resume_interrupted_major_masters(self, *, open_dialog=True) -> bool:
         """At start: if staging or deploying the major masters was interrupted, say so and pick it up."""
@@ -6060,7 +6074,7 @@ class ManagerGUI(tk.Tk):
                 self.after(300, lambda: self._after_major_master_staging(
                     bool(getattr(self, "_initializing_manager", False)),
                     "Major-master staging had finished when MWManager was closed.\n\n"
-                    "Deploy the staged masters to the game now?"))
+                    "Review the plugin files before deployment?"))
         elif step == "major_masters_deployed":
             from major_master_deploy import (
                 recover_deployment, recovery_pending, tracked_deployment_masters,
@@ -6357,7 +6371,7 @@ class ManagerGUI(tk.Tk):
                     self.status.set("The interrupted major-master staging is finished.")
                     self._after_major_master_staging(
                         initializing, "The interrupted major-master staging is finished and every staged package "
-                                      "is processed.\n\nDeploy the staged masters to the game now?")
+                                      "is processed.\n\nReview the plugin files before deployment?")
 
                 self._setup_begin("major_masters_staged")
                 self.status.set("Resuming the interrupted major-master staging…")
@@ -6463,7 +6477,7 @@ class ManagerGUI(tk.Tk):
                     self._major_master_refresh()
                 self._after_major_master_staging(
                     initializing, "The existing major-master stage is processed and ready. No archives were "
-                                  "re-extracted.\n\nDeploy the staged masters to the game now?")
+                                  "re-extracted.\n\nReview the plugin files before deployment?")
 
             self._setup_begin("major_masters_staged")
             self.status.set("Reopening mock FOMOD for the existing major-master stage…")
@@ -6580,7 +6594,7 @@ class ManagerGUI(tk.Tk):
                     self.status.set(f"Staged and tidied {len(destinations)} archive(s). No live game files were changed.")
                     self._after_major_master_staging(
                         initializing, f"Processed {len(destinations)} archive(s). Live game files have not changed.\n\n"
-                                      "Deploy the selected staged masters now?")
+                                      "Review the selected packages before deployment?")
 
                 def stage_and_process(progress):
                     # Preserve configured master priority, grouping masters that share one archive.

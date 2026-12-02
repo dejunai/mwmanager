@@ -544,13 +544,13 @@ class GuiSmokeTests(unittest.TestCase):
             "archive": "x.7z", "sha256": "", "selected_masters": ["Tamriel_Data.esm"],
             "steps": {"extracted": done, "tidied": done, "bsa_checked": done}}), encoding="utf-8")
         deployed = []
-        self.app.deploy_major_masters = lambda **kw: deployed.append(kw.get("_accept_assets"))
+        self.app.deploy_major_masters = lambda **kw: deployed.append(kw)
         self.app._run_progress_job = lambda _title, _description, _worker, completed: completed(True, None)
         with mock.patch.object(self.g.messagebox, "askyesno", return_value=True) as deploy_prompt:
             self.app.stage_major_masters()
             self.pump(0.2)
-        self.assertEqual(deployed, [True])
-        self.assertEqual(deploy_prompt.call_args.args[0], "Deploy staged major masters?")
+        self.assertEqual(deployed, [{}])
+        self.assertEqual(deploy_prompt.call_args.args[0], "Review staged major masters?")
         self.assertIn("tamriel_data.esm", self.app.selected_major_masters)
         self.assertTrue(self.app._setup_done("major_masters_staged"))
 
@@ -597,7 +597,7 @@ class GuiSmokeTests(unittest.TestCase):
             self.assertTrue(steps[step]["completed_at"], step)
         self.assertEqual(steps["options_answered"]["attempts"], 1)
         self.assertEqual(steps["tidied"]["attempts"], 1)
-        self.assertEqual(deploy_prompt.call_args.args[0], "Deploy staged major masters?")
+        self.assertEqual(deploy_prompt.call_args.args[0], "Review staged major masters?")
         self.assertTrue(self.app._setup_done("major_masters_staged"))
         self.assertTrue(self.app._setup_done("initialization_complete"))       # deployment was declined
 

@@ -168,6 +168,11 @@ def askyesno(title=None, message=None, **options):
     return bool(_prompt(title, message, tone, [("Yes", True), ("No", False)], default, False, **options))
 
 
+def confirm_deployment(title, message, **options):
+    return _prompt(title, message, "question",
+                   [("Deploy", True), ("Leave Staged", False)], False, False, **options)
+
+
 def askyesnocancel(title=None, message=None, **options):
     tone, default = _tone(options), _default(options)
     return _prompt(title, message, tone, [("Yes", True), ("No", False), ("Cancel", None)], default, None, **options)

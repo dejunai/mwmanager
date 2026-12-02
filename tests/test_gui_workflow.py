@@ -510,11 +510,20 @@ class WorkflowGuiTests(unittest.TestCase):
         return paths
 
     def test_deploy_cancel_precedes_preflight(self):
-        self.stage()
-        with mock.patch.object(self.g.messagebox, "askyesno", return_value=False), \
+        paths = self.stage()
+        package = paths["selected.esm"].parent
+        (package / "Chosen.esp").touch()
+        (package / "Off").mkdir()
+        (package / "Off" / "Unchosen.esp").touch()
+        with mock.patch.object(self.g.messagebox, "confirm_deployment", return_value=False) as confirm, \
                 mock.patch.object(self.app, "_run_progress_job") as job:
             self.app.deploy_major_masters()
         job.assert_not_called()
+        manifest = confirm.call_args.args[1]
+        self.assertIn("Selected.esm", manifest)
+        self.assertIn("Chosen.esp", manifest)
+        self.assertNotIn("Unselected.esm", manifest)
+        self.assertNotIn("Unchosen.esp", manifest)
 
     def master_widgets(self):
         def descendants(widget):
@@ -552,7 +561,7 @@ class WorkflowGuiTests(unittest.TestCase):
         self.app.open_major_masters()
         jobs = []
         self.app._run_progress_job = lambda title, initial, worker, complete: jobs.append(complete)
-        with mock.patch.object(self.g.messagebox, "askyesno", return_value=True):
+        with mock.patch.object(self.g.messagebox, "confirm_deployment", return_value=True):
             self.app.deploy_major_masters()
         result = {"ready": ["Selected.esm"], "backed_up": [], "skipped_identical": [], "archives": [],
                   "conflicts": [], "linked": ["Selected.esm"]}
@@ -570,7 +579,7 @@ class WorkflowGuiTests(unittest.TestCase):
         self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
         jobs = []
         self.app._run_progress_job = lambda title, initial, worker, complete: jobs.append((title, worker))
-        with mock.patch.object(self.g.messagebox, "askyesno", return_value=True), \
+        with mock.patch.object(self.g.messagebox, "confirm_deployment", return_value=True), \
                 mock.patch("plugin_install.check_deploy_path_lengths"), \
                 mock.patch("major_master_deploy.deploy", return_value={}) as deploy:
             self.app.deploy_major_masters()
@@ -647,6 +656,9 @@ class WorkflowGuiTests(unittest.TestCase):
         stage = self.g.APP_DIR / "staging" / "plugins" / "Final"
         stage.mkdir(parents=True)
         (stage / "Final.esp").write_bytes(b"TES3")
+        (stage / "Compatibility.esp").write_bytes(b"TES3")
+        (stage / "Off").mkdir()
+        (stage / "Off" / "Unchosen.esp").touch()
         progress = mock.Mock()
         progress.ask_yes_no.return_value = False
         self.app._install_plugin_archives([{"archive": "Final.zip", "staging_package": str(stage),
@@ -657,6 +669,11 @@ class WorkflowGuiTests(unittest.TestCase):
             result = jobs[0](progress)
         self.assertTrue(result["stopped"])
         self.assertEqual(progress.ask_yes_no.call_args.args[0], "Review staged mods before deployment")
+        self.assertTrue(progress.ask_yes_no.call_args.kwargs["deployment"])
+        manifest = progress.ask_yes_no.call_args.args[1]
+        self.assertIn("Final.esp", manifest)
+        self.assertIn("Compatibility.esp", manifest)
+        self.assertNotIn("Unchosen.esp", manifest)
         deploy.assert_not_called()
         self.assertTrue((stage / "Final.esp").is_file())
 
@@ -665,7 +682,7 @@ class WorkflowGuiTests(unittest.TestCase):
         self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
         jobs = []
         self.app._run_progress_job = lambda title, initial, worker, complete: jobs.append(complete)
-        with mock.patch.object(self.g.messagebox, "askyesno", return_value=True):
+        with mock.patch.object(self.g.messagebox, "confirm_deployment", return_value=True):
             self.app.deploy_major_masters()
         result = {"ready": ["Selected.esm"], "backed_up": [], "skipped_identical": [], "archives": [],
                   "conflicts": [], "linked":["Selected.esm", "Companion.esp", "Textures\\x.dds",

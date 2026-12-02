@@ -181,6 +181,31 @@ The tests only use temporary folders; they never touch a game install, Vortex, o
 They are meant to pass on Python 3.9 and newer. GitHub Actions does not run them on every push or pull
 request; the workflow is started by hand (`workflow_dispatch`).
 
+### Windows deployment smoke test
+
+Run this from the checkout with Python, Git, the normal MWManager tools, and a clean,
+fully patched classic Morrowind install. Supply a scratch directory with space for a
+copy of the game. The runner creates a fresh subdirectory on each run, isolates the
+profile and cache, and keeps the game copy and logs for inspection.
+
+```powershell
+python tests/manual/deployment_smoke.py "D:\clean-morrowind" --scratch-parent "D:\smoke-runs"
+```
+
+The default seed runs `--init`, excludes masters at staging and deployment, chooses
+a FOMOD ESP, accepts a 15-plugin batch, and leaves the final plugin staged before
+deploying it separately. It checks the deployment manifests, files on disk, and
+MWManager's load order. Test windows run off-screen by default. Use `--show-windows`
+to watch the automation or `--seed` to vary its choices.
+
+Add `--aatl-archive "D:\downloads\AATL Data 50647 0.8a1 2026-08-25T04-12Z 5VduVa45.7z"`
+to check a real archive. The runner uses the archive's FOMOD, selects MWManager's
+**02 Resource ESPs** option, and verifies `AATL_Data.esp` follows the master in
+`Morrowind.ini` after sorting. For an in-game check, open the copied MWManager inside the
+printed scratch directory, use **Play**, and start a new game. Confirm the game
+reaches the title screen and loads into the world without missing-master or
+missing-asset errors. The automated run ends after sorting.
+
 ## Credit
 
 dej (dejunai)

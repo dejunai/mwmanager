@@ -210,6 +210,32 @@ def _package_roots(staging: Path, configured: list[str]) -> list[tuple[Path, lis
                   key=lambda item: min((priority.get(name.casefold(), 99999) for name in item[1]), default=99999))
 
 
+def staged_deployment_plugins(staging: Path, selected: list[str]) -> list[str]:
+    """List the staged plugin destinations for the selected masters' packages."""
+    keys = {name.casefold() for name in selected}
+    plugins = {}
+    for package, _names in _package_roots(staging, selected):
+        for base, dirs, files in os.walk(package):
+            dirs[:] = [d for d in dirs if d.casefold() not in SKIP_FOLDERS and not d.startswith(".")]
+            for name in files:
+                key = name.casefold()
+                if (name.startswith(".") or not key.endswith((".esm", ".esp"))
+                        or (key.endswith(".esm") and key not in keys)):
+                    continue
+                source = Path(base) / name
+                if source.is_symlink():
+                    continue
+                relative = _data_relative(package, source)
+                if relative.parts and relative.parts[0].casefold() in GAME_ROOT_FOLDERS:
+                    relative = Path("..") / relative
+                elif relative.parts and relative.parts[0].casefold() != "grass":
+                    relative = Path(name)
+                if relative.parts:
+                    plugins[relative.as_posix().casefold()] = relative.as_posix()
+    order = {name.casefold(): index for index, name in enumerate(selected)}
+    return sorted(plugins.values(), key=lambda name: (order.get(name.casefold(), len(order)), name.casefold()))
+
+
 def _bsa_files(package: Path) -> list[Path]:
     """BSAs at the package root, or still under a Data Files wrapper before Tidy flattens it."""
     found: dict[str, Path] = {}
