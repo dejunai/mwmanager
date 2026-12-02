@@ -351,6 +351,33 @@
           "message": "Impact Sounds 2.5 replaces Character Sound Overhaul - enable only one"
         }
       ]
+    },
+    {
+      "name": "The Buying Game",
+      "nexus_id": 50574,
+      "packages": ["Buying Game*"],
+      "options": {},
+      "incompatible": [
+        {
+          "name": "Hide the Skooma",
+          "nexus_id": 48454,
+          "message": "The Buying Game stops the drug refusals Hide the Skooma reacts to - Hide the Skooma does nothing with it; enable only one",
+          "detail": "The Buying Game's infoFilter (onServiceRefusal) blocks the 16 Service Refusal INFOs merchants give for carrying Skooma or Moon Sugar. Hide the Skooma (MWSE, Nexus 48454) acts only when one of those same 16 INFOs is shown, so with The Buying Game (Nexus 50574) active it never fires; merchants simply trade with a player carrying drugs."
+        }
+      ]
+    },
+    {
+      "name": "Hide the Skooma",
+      "nexus_id": 48454,
+      "packages": ["MWSE Hide the Skooma*"],
+      "options": {},
+      "incompatible": [
+        {
+          "name": "The Buying Game",
+          "nexus_id": 50574,
+          "message": "The Buying Game stops the drug refusals Hide the Skooma reacts to - Hide the Skooma does nothing with it; enable only one"
+        }
+      ]
     }
   ]
 }
