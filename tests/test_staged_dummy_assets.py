@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -79,6 +80,30 @@ class StandInsAreGeneratedInOutputs(unittest.TestCase):
         body = src[src.index("def assets_apply("):]
         self.assertLess(body.index("_stand_ins_from_game("), body.index("resolve_missing_assets("))
         self.assertNotIn("_ensure_dummy_assets", src)     # no eager copy of every stand-in
+
+    def test_vendored_tidy_repair_reaches_the_staged_asset_writer(self):
+        import mwdialog_assets as assets
+        stage = self.manager / "staging"
+        package = stage / "Mod"
+        rel = "meshes/unused.kf"
+        source = package / rel
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"unused animation")
+        fixes = [("orphan", str(source), rel, "no matching mesh")]
+        Path(self.tidy.JOURNAL).parent.mkdir(parents=True, exist_ok=True)
+        ares = {"ah": assets, "m": self.scanner, "game_dir": str(self.game),
+                "data_dir": str(self.data), "run_id": "test", "done": set(), "mods": ["Mod"]}
+        with mock.patch.object(self.tidy, "_upstream_assets_apply",
+                               side_effect=lambda *_: self.tidy._repair(ares, "Mod", str(package), fixes, [], "Mod")), \
+                mock.patch.object(self.tidy, "_write_package_asset_bug_reports"), \
+                mock.patch.object(assets, "shared_cache"), \
+                mock.patch.object(self.tidy, "resolve_missing_assets", return_value={}):
+            from types import SimpleNamespace
+            self.tidy.assets_apply(SimpleNamespace(staging=str(stage)), ares)
+        self.assertFalse(source.exists())
+        self.assertEqual(len(ares["done"]), 1)
+        self.assertTrue(any("unused.kf" in line for line in
+                            Path(self.tidy.JOURNAL).read_text(encoding="utf-8").splitlines()))
 
 
 class StandInNamesAgreeWhateverWasImportedFirst(unittest.TestCase):

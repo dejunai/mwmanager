@@ -1051,13 +1051,16 @@ def run_full(args):
     ]
     if args.dry_run:
         print("--full --dry-run: each step only shows its plan, so later steps see the load order as it is now.")
-    global IN_FULL
+    global IN_FULL, FULL_FINAL_PASS
     IN_FULL = True
     done, stopped = [], None
     total = len(first) + len(second)
     try:
         for phase, steps in ((1, first), (2, second)):
             for what, extra in steps:
+                # MWManager validates the unmerged order before --all, so its first
+                # --fix must also write the generated ESM repairs used by that check.
+                FULL_FINAL_PASS = isinstance(extra, list) and ("--fix" in extra or "--all" in extra)
                 n = len(done) + 1
                 set_title(f"mwmanager --full - step {n}/{total}: {what}")
                 print("\n" + "#" * 70 + f"\n# --full step {n}/{total}: {what}"
@@ -1105,6 +1108,7 @@ def run_full(args):
                     break
     finally:
         IN_FULL = False
+        FULL_FINAL_PASS = False
     set_title("mwmanager --full - " + (f"stopped: {stopped}" if stopped else "finished"))
     print("\n" + "=" * 70 + "\n--full summary\n" + "=" * 70)
     for what, rc, secs in done:
@@ -1421,6 +1425,10 @@ def _main(argv=None):
         print(str(e), file=sys.stderr)
         return 2
     if args.init:
+        if not args.dry_run and _install_ledger() is None:
+            print("--init: record this install's rollback baseline with --capture-baseline before running --init.",
+                  file=sys.stderr)
+            return 2
         # Keep the user's independent full load order across catalog initialization, which resets its
         # bootstrap order to the three canonical ESMs. An explicit --plugins list is authoritative.
         prior_order = list(args.plugins or [])
@@ -1527,6 +1535,7 @@ def _main(argv=None):
             write_load_order(os.path.dirname(os.path.abspath(args.data_dir)), remaining,
                              "mwmanager --init staged initialization")
         print("--init: core, shipped add-on, and XE Sky Variations passes completed; catalog refreshed.")
+        return 0
     if MAIN_DEPTH == 1:
         global TOP_ARGS
         TOP_ARGS = args

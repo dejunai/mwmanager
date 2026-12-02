@@ -341,8 +341,9 @@ def rename_ascii(root, full, rel, new_rel, log, backup_callback=None):
 
 
 def apply_folder(root, fixes, m, game_dir, plugin_name, change_log=None, progress_callback=None,
-                 journal_ops=None):
+                 journal_ops=None, *, data_dir=None, run_id=None):
     """Repair findings in place; optionally append one exact record per successful file change."""
+    # Vendored Tidy passes its game journal context. MWManager journals staged changes via journal_ops.
     texconv = next((p for p in (os.path.join(TOOLS_DIR, "texconv.exe"), shutil.which("texconv")) if p and
                     os.path.exists(p)), None)
     ff = find_ffmpeg()

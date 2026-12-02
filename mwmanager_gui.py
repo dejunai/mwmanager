@@ -3322,24 +3322,23 @@ class ManagerGUI(tk.Tk):
                 ready_items.append(ready_item)
                 _write_ready_plugin_stages(ready_items)
 
-            def deploy_batch(checkpoint=False):
+            def deploy_batch():
                 nonlocal pending
                 if not pending:
                     return True
-                if checkpoint:
-                    try:
-                        os.startfile(str(staging_root))
-                    except (AttributeError, OSError):
-                        pass
-                    proceed = progress.ask_yes_no(
-                        "Review staged mods before deployment",
-                        f"The next batch of {len(pending)} mod(s) is staged and ready to deploy:\n\n"
-                        + "".join(f"  • {label}\n" for _package, label in pending) + "\n"
-                        f"Staging folder: {staging_root}\n\n"
-                        "Review the opened staging folder. Choose Yes to deploy this batch and continue, or No "
-                        "to stop here and leave this batch staged without deploying it.")
-                    if not proceed:
-                        return False
+                try:
+                    os.startfile(str(staging_root))
+                except (AttributeError, OSError):
+                    pass
+                proceed = progress.ask_yes_no(
+                    "Review staged mods before deployment",
+                    f"The next batch of {len(pending)} mod(s) is staged and ready to deploy:\n\n"
+                    + "".join(f"  • {label}\n" for _package, label in pending) + "\n"
+                    f"Staging folder: {staging_root}\n\n"
+                    "Review the opened staging folder. Choose Yes to deploy this batch and continue, or No "
+                    "to stop here and leave this batch staged without deploying it.")
+                if not proceed:
+                    return False
                 # Preflight the entire batch before the first package changes Data Files.
                 for package, label in pending:
                     check_deploy_path_lengths(package, data_dir, label)
@@ -3619,10 +3618,9 @@ class ManagerGUI(tk.Tk):
                 pending_items[str(package)] = item
                 processed += 1
                 if len(pending) >= 15:
-                    if not deploy_batch(checkpoint=True):
+                    if not deploy_batch():
                         return {"processed": processed, "stopped": True, "staging": str(staging_root)}
-            deploy_batch()
-            return {"processed": processed, "stopped": False, "staging": str(staging_root)}
+            return {"processed": processed, "stopped": not deploy_batch(), "staging": str(staging_root)}
 
         def completed(result, error):
             if error:

@@ -19,6 +19,76 @@ import test_gui_smoke as smoke
 
 
 class WorkflowLogicTests(unittest.TestCase):
+    def test_cli_init_runs_each_canonical_pass_once(self):
+        from contextlib import ExitStack
+        from mwmanager_upstream import compose, use_manager_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "game" / "Data Files"
+            data.mkdir(parents=True)
+            core = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]
+            for name in [*core, "AreaEffectArrows.esp", "XE Sky Variations.esp"]:
+                (data / name).touch()
+            with use_manager_dir(str(root / "manager")), ExitStack() as mocks:
+                scanner = compose()
+                for name, result in (("_install_ledger", True), ("initialize_manager", (0, core)),
+                                     ("install_mwse_lua_guards", 0), ("lint_installed_core_mwse", None),
+                                     ("post_init_data_files_maintenance", 0), ("refresh_init_catalog", 0),
+                                     ("write_load_order", None)):
+                    mocks.enter_context(mock.patch.object(scanner, name, return_value=result))
+                mocks.enter_context(mock.patch("core_addons.configured_master_names", return_value=[]))
+                mocks.enter_context(mock.patch("core_addons.scan_downloads", return_value={}))
+                passes = []
+                mocks.enter_context(mock.patch.object(
+                    scanner, "run_full", side_effect=lambda args: passes.append(list(args.plugins)) or 0))
+                self.assertEqual(scanner.main([str(data), "--init", "--no-vortex", "--downloads-dir", tmp]), 0)
+            self.assertEqual(passes, [core, core + ["AreaEffectArrows.esp"],
+                                     core + ["AreaEffectArrows.esp", "XE Sky Variations.esp"]])
+
+    def test_full_builds_the_esm_patch_before_checking_the_unmerged_order(self):
+        from mwmanager_upstream import compose, use_manager_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "game" / "Data Files"
+            data.mkdir(parents=True)
+            with use_manager_dir(str(root / "manager")):
+                scanner = compose()
+                args = types.SimpleNamespace(data_dir=str(data), init=True, init_scope=True,
+                                             dry_run=False, yes=True, plugins=["Morrowind.esm"],
+                                             encoding="cp1252", fix_log="fix.log", ini=None, vortex_dir=None,
+                                             fresh_answers=True, add_all_esp=False, no_redundant=True, play=False)
+
+                def step(argv):
+                    if "--fix" in argv:
+                        self.assertFalse(scanner.defer_generated_fixes(types.SimpleNamespace(fix=True)))
+                        (data / scanner.PATCH_NAME).touch()
+                    return 0
+
+                def check(_args, _game, stage):
+                    self.assertTrue((data / scanner.PATCH_NAME).exists(), stage)
+                    return 0
+
+                with mock.patch.object(scanner, "main", side_effect=step), \
+                        mock.patch.object(scanner, "full_check", side_effect=check), \
+                        mock.patch.object(scanner, "full_reset", return_value=0), \
+                        mock.patch.object(scanner, "full_missing_masters", return_value=[]), \
+                        mock.patch.object(scanner, "write_load_order"), \
+                        mock.patch.object(scanner, "pending_cell_conflicts", return_value=[]):
+                    self.assertEqual(scanner.run_full(args), 0)
+                self.assertFalse(scanner.FULL_FINAL_PASS)
+
+    def test_cli_init_requires_a_rollback_baseline_before_starting(self):
+        from mwmanager_upstream import compose, use_manager_dir
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "game" / "Data Files"
+            data.mkdir(parents=True)
+            with use_manager_dir(str(root / "manager")):
+                scanner = compose()
+                with mock.patch.object(scanner, "initialize_manager") as init:
+                    self.assertEqual(scanner.main([str(data), "--init", "--no-vortex"]), 2)
+                init.assert_not_called()
+
     def test_integrity_report_scans_in_background_and_discards_an_old_games_result(self):
         import mwmanager_gui as gui
         owner = types.SimpleNamespace(settings={"game_dir": "old"}, status=mock.Mock(),
@@ -569,6 +639,26 @@ class WorkflowGuiTests(unittest.TestCase):
                 pass                            # only whether the preflight ran matters here
         preflight.assert_not_called()
         self.assertTrue(any("Reusing this session's successful preflight" in line for line in lines))
+
+    def test_declining_a_short_final_batch_leaves_its_plugins_staged(self):
+        self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
+        jobs = []
+        self.app._run_progress_job = lambda title, initial, worker, complete, **_kw: jobs.append(worker)
+        stage = self.g.APP_DIR / "staging" / "plugins" / "Final"
+        stage.mkdir(parents=True)
+        (stage / "Final.esp").write_bytes(b"TES3")
+        progress = mock.Mock()
+        progress.ask_yes_no.return_value = False
+        self.app._install_plugin_archives([{"archive": "Final.zip", "staging_package": str(stage),
+                                            "plugins": ["Final.esp"]}], accept_staged=True)
+        with mock.patch.object(self.g.os, "startfile", create=True), \
+                mock.patch.object(self.g, "plan_needed_archives", return_value=[]), \
+                mock.patch("plugin_install.deploy_package") as deploy:
+            result = jobs[0](progress)
+        self.assertTrue(result["stopped"])
+        self.assertEqual(progress.ask_yes_no.call_args.args[0], "Review staged mods before deployment")
+        deploy.assert_not_called()
+        self.assertTrue((stage / "Final.esp").is_file())
 
     def test_plugins_deployed_with_a_master_stay_active(self):
         self.stage()
