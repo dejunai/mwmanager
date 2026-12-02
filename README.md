@@ -194,8 +194,8 @@ python tests/manual/deployment_smoke.py "D:\clean-morrowind" --scratch-parent "D
 
 The default seed runs `--init`, excludes masters at staging and deployment, chooses
 a FOMOD ESP, accepts a 15-plugin batch, and leaves the final plugin staged before
-deploying it separately. It checks the deployment manifests, files on disk, and
-MWManager's load order. Test windows run off-screen by default. Use `--show-windows`
+deploying it separately. It checks the manifests, files on disk, and immediate
+activation in MWManager and `Morrowind.ini`. Test windows run off-screen by default. Use `--show-windows`
 to watch the automation or `--seed` to vary its choices.
 
 Add `--aatl-archive "D:\downloads\AATL Data 50647 0.8a1 2026-08-25T04-12Z 5VduVa45.7z"`

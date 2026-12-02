@@ -1,11 +1,4 @@
-"""Plugins of the mods "Install mods your options need" deploys (option-choice mods) go into the active load
-order as soon as they are deployed, so the checks that follow see them and Generate Patches' save never turns
-them off (before, the save moved them to MWManager\\disabled_plugins and --full's first step moved them back:
-CR-25 stress run, error K). Left out: a plugin not at the Data Files root, an MGE XE grass plugin (it belongs in
-Data Files\\Grass, never in the content list), one listed as disabled (the user turned it off, or a deployment
-turned it off for a conflict, such as Siege at Firemoth.esp with Tamriel Rebuilt) and one already in the order.
-Nothing here moves a game file: the load-order file is MWManager's own state, and Morrowind.ini follows at the
-next sort (journaled there). The change is recorded as a journal run so rollback history explains it."""
+"""Activate approved plugins on deployment, preserving disabled, merged and grass plugins."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -68,12 +61,16 @@ def plugins_to_enable(data_dir, names, order, disabled, merged=()) -> tuple[list
     return enable, skipped
 
 
-def enable_option_plugins(data_dir, names, sort_file, disabled_record, journal_dir=None,
-                          merged=()) -> tuple[list[str], dict[str, str]]:
-    """Add the deployed option-choice plugins to the load-order file (masters before plugins, after what is
-    there). Returns (enabled, skipped)."""
+def enable_deployed_plugins(data_dir, names, sort_file, disabled_record, journal_dir=None,
+                            merged=(), *, ini=None) -> tuple[list[str], dict[str, str]]:
+    """Add deployed plugins to the active order and, when supplied, sync the game's INI."""
+    if not names:
+        return [], {}
     sort_file = Path(sort_file)
     order = _read_lines(sort_file)
+    if ini is not None and not sort_file.exists() and ini.is_file():
+        from mwdialog_loadorder import ini_game_files
+        order = ini_game_files(ini)
     enable, skipped = plugins_to_enable(data_dir, names, order, read_disabled_names(Path(disabled_record)),
                                         merged)
     if not enable:
@@ -87,13 +84,19 @@ def enable_option_plugins(data_dir, names, sort_file, disabled_record, journal_d
         import mwmanager_journal
         ledger = mwmanager_journal.Journal(Path(journal_dir))
         if ledger.has_baseline():
-            run = ledger.start_run("mwmanager_gui.py", {"operation": "enable option-choice plugins",
+            run = ledger.start_run("mwmanager_gui.py", {"operation": "enable deployed plugins",
                                                          "plugins": enable})
     try:
         lines = ["; MWManager active load order. Core masters are fixed at the top.", "", *new_order, ""]
         temporary = sort_file.with_name(sort_file.name + ".tmp")
         temporary.write_bytes("\n".join(lines).encode("utf-8"))
         temporary.replace(sort_file)
+        if ini is not None and ini.is_file():
+            from mwdialog_loadorder import ini_game_files, write_ini_game_files
+            disk_names = {p.name.casefold() for p in Path(data_dir).iterdir() if p.is_file()}
+            ini_order = [name for name in new_order if name.casefold() in disk_names]
+            if [name.casefold() for name in ini_game_files(ini)] != [name.casefold() for name in ini_order]:
+                write_ini_game_files(str(ini), ini_order)
     finally:
         if run:
             ledger.finish_run(run)

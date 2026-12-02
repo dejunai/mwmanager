@@ -3198,10 +3198,8 @@ class ManagerGUI(tk.Tk):
                    command=lambda: close_then_install([item for item in items if not item["blocked"]])).pack(side="right", padx=(0, 6))
         ttk.Button(footer, text="Skip", command=dialog.destroy).pack(side="right", padx=(0, 6))
 
-    def _install_plugin_archives(self, items, *, accept_staged=False, then=None, title=None, intro=None,
-                                 enable_plugins=False):
-        """enable_plugins: the mods 'Install mods your options need' installs (option-choice mods): their
-        plugins go into the active load order as each batch deploys (option_plugins.py), before the checks."""
+    def _install_plugin_archives(self, items, *, accept_staged=False, then=None, title=None, intro=None):
+        """Deploy and enable each approved batch before running its checks."""
         from plugin_install import (annotate_exclusive_conflicts, annotate_lua_conflicts, apply_plugin_compatibility,
                                     blocked_deploy_notice, check_deploy_path_lengths, count_bsa_assets,
                                     deploy_package, extract_archive, deployment_label, has_altered_assets,
@@ -3215,7 +3213,7 @@ class ManagerGUI(tk.Tk):
         game_dir = Path(self.settings["game_dir"])
         data_dir = game_dir / "Data Files"
         manager_script = APP_DIR / "mwmanager.py"
-        option_enabled = []                 # option-choice plugins put into the load order (enable_plugins)
+        activated = []                     # committed activations, including earlier batches of a paused job
         missing_needs = []                  # held-option needs not in the downloads: offer a search after the job
         merged_now = list(self.merge_inputs)
         py = self._console_python()
@@ -3323,6 +3321,7 @@ class ManagerGUI(tk.Tk):
                 _write_ready_plugin_stages(ready_items)
 
             def deploy_batch():
+                from option_plugins import enable_deployed_plugins
                 nonlocal pending
                 if not pending:
                     return True
@@ -3332,14 +3331,16 @@ class ManagerGUI(tk.Tk):
                     pass
                 from plugin_install import staged_deployment_plugins
                 contents = []
+                package_plugins = {}
                 for package, label in pending:
                     plugins = staged_deployment_plugins(package)
+                    package_plugins[package] = [name for name in plugins if "/" not in name]
                     contents.append(f"{label}\n" + "\n".join(f"  • {name}" for name in plugins or ["No plugins"]))
                 proceed = progress.ask_yes_no(
                     "Review staged mods before deployment",
                     f"Plugin files in the next batch of {len(pending)} mod(s):\n\n"
                     + "\n\n".join(contents) + f"\n\nStaging folder: {staging_root}\n\n"
-                    "Deploy also installs the staged assets. Leave Staged stops here so you can review "
+                    "Deploy installs the staged assets and enables the plugins. Leave Staged stops here so you can review "
                     "or change the selection before retrying.", deployment=True)
                 if not proceed:
                     return False
@@ -3352,10 +3353,11 @@ class ManagerGUI(tk.Tk):
                     transaction_root, [APP_DIR, data_dir.parent, staging_root])
                 transaction = DurableTransaction(
                     transaction_root, [APP_DIR, data_dir.parent, staging_root]).begin()
-                batch_plugins = []
+                ini = game_dir / "Morrowind.ini"
+                catalog_entries = []
                 try:
                     for path in (
-                            data_dir.parent / "Morrowind.ini",
+                            ini, SORT_FILE,
                             APP_DIR / "plugin_deployments.json",
                             APP_DIR / "protected_replacer_textures.json",
                             APP_DIR / "journal" / "install.jsonl",
@@ -3380,31 +3382,33 @@ class ManagerGUI(tk.Tk):
                             transaction=transaction)
                         archives = sorted(package.glob("*.bsa"), key=lambda path: path.name.casefold())
                         registrations = register_archives(data_dir.parent / "Morrowind.ini", archives, APP_DIR)
-                        plugins = item.get("selected_plugins", item.get("plugins", []))
-                        batch_plugins.extend(plugins)
+                        plugins = package_plugins[package]
+                        item["selected_plugins"] = plugins
                         record_deployment(APP_DIR, item, package, operations, archives, registrations, data_dir)
-                        index_deployment(APP_DIR, data_dir, plugins, archives)
+                        catalog_entries.append((plugins, archives))
                         _remove_ready_plugin_stage(package)
                         progress(deployed_files_line(label, linked, skipped))
+                    enabled, skipped = enable_deployed_plugins(
+                        data_dir, [name for plugins in package_plugins.values() for name in plugins],
+                        SORT_FILE, DISABLED_RECORD, APP_DIR / "journal", merged=merged_now, ini=ini)
+                    for plugins, archives in catalog_entries:
+                        index_deployment(APP_DIR, data_dir, plugins, archives)
                     transaction.commit()
                 except BaseException:
                     transaction.rollback()
                     raise
+                activated.extend(enabled)
+                if enabled:
+                    progress(f"Enabled plugins: {', '.join(enabled)}")
+                for name, why in skipped.items():
+                    if why != "already active":
+                        progress(f"Not enabled: {name} ({why})")
                 for deployed_label, choice in altered_choices:
                     count = settle_altered_assets(data_dir, deployed_label, choice)
                     if count:
                         progress(f"{'Restored' if choice == 'restore' else 'Deleted'} {count:,} altered "
                                  f"asset(s) of {deployed_label}.")
                 altered_choices.clear()
-                if enable_plugins and batch_plugins:
-                    from option_plugins import enable_option_plugins
-                    enabled, skipped = enable_option_plugins(data_dir, batch_plugins, SORT_FILE, DISABLED_RECORD,
-                                                             APP_DIR / "journal", merged=merged_now)
-                    option_enabled.extend(enabled)
-                    if enabled:
-                        progress(f"Enabled option-choice plugin(s) in the load order: {', '.join(enabled)}")
-                    for name, why in skipped.items():
-                        progress(f"Not enabled: {name} ({why})")
                 progress("Running --all checks and resolving newly surfaced cell conflicts…")
                 run_batch_check(progress)
                 pending = []
@@ -3626,7 +3630,25 @@ class ManagerGUI(tk.Tk):
                         return {"processed": processed, "stopped": True, "staging": str(staging_root)}
             return {"processed": processed, "stopped": not deploy_batch(), "staging": str(staging_root)}
 
+        def sync_activation():
+            if activated:
+                order = read_order()
+                if self.load_order_dirty:
+                    new_keys = {name.casefold() for name in activated}
+                    known = {name.casefold() for name in self.order}
+                    self.active_names.update(name.casefold() for name in order if name.casefold() in new_keys)
+                    self.order.extend(name for name in order if name.casefold() in new_keys - known)
+                else:
+                    self.order = order
+                    self.active_names = {name.casefold() for name in order}
+
+        def cancelled():
+            if activated:
+                sync_activation()
+                self.refresh()
+
         def completed(result, error):
+            sync_activation()
             if error:
                 log_install_phase(f"ERROR: {error}")
                 if isinstance(error, TidyPlanPaused):
@@ -3663,10 +3685,6 @@ class ManagerGUI(tk.Tk):
                     "No files from this batch were deployed. Inspect the staging folder before starting another deployment.",
                     parent=self)
                 return
-            if option_enabled:                 # already in the load-order file: active here too
-                self.active_names.update(name.casefold() for name in option_enabled)
-                known = {name.casefold() for name in self.order}
-                self.order += [name for name in option_enabled if name.casefold() not in known]
             self.refresh()
             self.gui_state["generated_signature"] = None
             write_gui_state(self.gui_state)
@@ -3705,7 +3723,7 @@ class ManagerGUI(tk.Tk):
 
         job_title = title or ("Accept staged files as ready" if accept_staged else "Deploy Plugins")
         self._run_progress_job(job_title, "Preparing staged plugin deployment…", worker, completed,
-                               description_override=intro)
+                               description_override=intro, on_cancel=cancelled)
 
     def remove_installed_plugins(self):
         from plugin_install import list_deployments
@@ -5311,7 +5329,7 @@ class ManagerGUI(tk.Tk):
 
             names = [Path(item["archive"]).name for item in items]
             self._install_plugin_archives(
-                items, then=put_options_in, title="Install mods your options need", enable_plugins=True,
+                items, then=put_options_in, title="Install mods your options need",
                 intro=(f"Options you chose for {', '.join(masters)} need other mods, so these {len(names)} are installed "
                        f"now: {', '.join(names[:6])}{' …' if len(names) > 6 else ''}. Their own options are asked "
                        "first, then they are staged and deployed; after that the waiting options go into the masters."))
@@ -5552,7 +5570,8 @@ class ManagerGUI(tk.Tk):
         render()
         dialog.wait_window()        # the caller's next prompt (run --full) waits until the review is closed
 
-    def _run_progress_job(self, title, initial_text, worker, on_complete, description_override=None):
+    def _run_progress_job(self, title, initial_text, worker, on_complete, description_override=None, *,
+                          on_cancel=None):
         """Run slow archive work away from Tk and keep the user informed while it runs."""
         running = getattr(self, "_active_job", None)
         if running:
@@ -5885,12 +5904,14 @@ class ManagerGUI(tk.Tk):
             self._job_control = None
             self._enable_job_buttons()
             self._refresh_distant_land_notice()
-            if isinstance(finished[1], JobCancelled):
-                self._pause_setup(finished[1])
-                if in_setup:
-                    view.stage.set(str(finished[1]))
-                return
             try:
+                if isinstance(finished[1], JobCancelled):
+                    self._pause_setup(finished[1])
+                    if in_setup:
+                        view.stage.set(str(finished[1]))
+                    if on_cancel is not None:
+                        on_cancel()
+                    return
                 on_complete(*finished)
             except Exception as exc:
                 self.status.set(f"{title} stopped with an error.")

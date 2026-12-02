@@ -46,7 +46,7 @@ class OptionPluginsEnabled(unittest.TestCase):
         return op._read_lines(self.sort)
 
     def test_deployed_option_plugins_are_enabled_masters_first(self):
-        enabled, skipped = op.enable_option_plugins(
+        enabled, skipped = op.enable_deployed_plugins(
             self.data, ["MW Containers Animated.esp", "Data Files/Glowing_Mines.ESP", "NOD - Core.esm"],
             self.sort, self.disabled)
         self.assertEqual(enabled, ["MW Containers Animated.esp", "Glowing_Mines.ESP", "NOD - Core.esm"])
@@ -56,7 +56,7 @@ class OptionPluginsEnabled(unittest.TestCase):
                                         "Glowing_Mines.ESP"])
 
     def test_grass_disabled_merged_missing_and_active_stay_out(self):
-        enabled, skipped = op.enable_option_plugins(
+        enabled, skipped = op.enable_deployed_plugins(
             self.data, ["Rem-Grass.esp", "Siege at Firemoth.esp", "Mine.esp", "Merged In.esp", "Gone.esp",
                         "Old Mod.esp", "readme.txt"], self.sort, self.disabled, merged=["Merged In.esp"])
         self.assertEqual(enabled, [])
@@ -70,7 +70,7 @@ class OptionPluginsEnabled(unittest.TestCase):
     def test_a_plugin_only_in_data_files_grass_is_not_enabled(self):
         (self.data / "Grass").mkdir()
         shutil.copy2(GRASS, self.data / "Grass" / "Rem-TOTSP.esp")
-        enabled, skipped = op.enable_option_plugins(self.data, ["Rem-TOTSP.esp"], self.sort, self.disabled)
+        enabled, skipped = op.enable_deployed_plugins(self.data, ["Rem-TOTSP.esp"], self.sort, self.disabled)
         self.assertEqual(enabled, [])
         self.assertEqual(skipped["Rem-TOTSP.esp"], "not at the Data Files root")
 
@@ -80,14 +80,14 @@ class OptionPluginsEnabled(unittest.TestCase):
 
     def test_nothing_new_leaves_the_file_untouched(self):
         before = self.sort.read_bytes()
-        op.enable_option_plugins(self.data, ["Old Mod.esp"], self.sort, self.disabled)
+        op.enable_deployed_plugins(self.data, ["Old Mod.esp"], self.sort, self.disabled)
         self.assertEqual(self.sort.read_bytes(), before)
 
     def test_the_change_is_a_journal_run_and_no_game_file_moves(self):
         import mwmanager_journal
         journal = mwmanager_journal.Journal(self.manager / "journal")
         journal.capture_baseline(self.game)
-        op.enable_option_plugins(self.data, ["Glowing_Mines.ESP"], self.sort, self.disabled,
+        op.enable_deployed_plugins(self.data, ["Glowing_Mines.ESP"], self.sort, self.disabled,
                                  self.manager / "journal")
         runs = [json.loads(l) for l in (self.manager / "journal" / "runs.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
         self.assertTrue(any(r.get("tool") == "mwmanager_gui.py" for r in runs))
@@ -100,15 +100,14 @@ class GuiWiring(unittest.TestCase):
         self.src = (ROOT / "mwmanager_gui.py").read_text(encoding="utf-8")
 
     def test_install_mods_your_options_need_enables_its_plugins(self):
-        self.assertIn('title="Install mods your options need", enable_plugins=True', self.src)
+        self.assertIn('title="Install mods your options need"', self.src)
+        self.assertNotIn("enable_plugins=", self.src)
 
     def test_plugins_are_enabled_before_the_batch_checks(self):
         body = self.src[self.src.index("def deploy_batch("):]
-        self.assertLess(body.index("enable_option_plugins("), body.index("run_batch_check(progress)"))
+        self.assertLess(body.index("enable_deployed_plugins("), body.index("run_batch_check(progress)"))
         self.assertIn("SORT_FILE, DISABLED_RECORD", body[:body.index("run_batch_check(progress)")])
 
-    def test_plain_deploy_plugins_does_not(self):
-        self.assertIn("enable_plugins=False", self.src)
 
 
 if __name__ == "__main__":

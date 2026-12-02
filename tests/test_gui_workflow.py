@@ -341,6 +341,7 @@ class WorkflowGuiTests(unittest.TestCase):
     def test_cancel_waits_for_safe_boundary_and_all_actions_restore(self):
         started, release = threading.Event(), threading.Event()
         done = []
+        cancelled = mock.Mock()
 
         def worker(report):
             started.set()
@@ -349,7 +350,8 @@ class WorkflowGuiTests(unittest.TestCase):
             return "should not finish"
 
         self.app.settings["init_complete"] = 0
-        self.app._run_progress_job("Initial setup", "Working", worker, lambda r, e: done.append(r))
+        self.app._run_progress_job("Initial setup", "Working", worker, lambda r, e: done.append(r),
+                                   on_cancel=cancelled)
         for _ in range(100):                         # the worker thread can start late on a loaded machine
             self.pump(0.05)
             if started.is_set():
@@ -361,6 +363,7 @@ class WorkflowGuiTests(unittest.TestCase):
         release.set()
         self.finish_job()
         self.assertEqual(done, [])
+        cancelled.assert_called_once_with()
         # Setup is still incomplete: mutations remain disabled, but Resume and
         # Options are available instead of stranding the entire application.
         self.assertTrue(self.app.generate_button.instate(["disabled"]))
@@ -676,6 +679,65 @@ class WorkflowGuiTests(unittest.TestCase):
         self.assertNotIn("Unchosen.esp", manifest)
         deploy.assert_not_called()
         self.assertTrue((stage / "Final.esp").is_file())
+
+    def test_deployment_activates_staged_plugins_before_checks_and_rolls_back_if_ini_write_fails(self):
+        from mwdialog_loadorder import ini_game_files
+
+        game = Path(self.app.settings["game_dir"])
+        data = game / "Data Files"
+        ini = game / "Morrowind.ini"
+        initial = b"[Game Files]\nGameFile0=Morrowind.esm\nGameFile1=A Mod.esp\n"
+        ini.write_bytes(initial)
+        from mwmanager_journal import Journal
+        Journal(self.g.APP_DIR / "journal").capture_baseline(game)
+        self.g.write_order(["Morrowind.esm", "A Mod.esp"])
+        original_order = self.g.SORT_FILE.read_bytes()
+        self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
+        stage = self.g.APP_DIR / "staging" / "plugins" / "Ready"
+        (stage / "OFF").mkdir(parents=True)
+        for path in (stage / "Chosen.esp", stage / "OFF" / "New Mod.esp"):
+            path.write_bytes(b"TES3")
+        item = {"archive": str(game / "Ready.zip"), "staging_package": str(stage),
+                "plugins": ["New Mod.esp"], "selected_plugins": ["New Mod.esp"]}
+        self.g._write_ready_plugin_stages([item])
+        jobs = []
+        self.app._run_progress_job = lambda title, initial, worker, complete, **_kw: jobs.append((worker, complete))
+        self.app._install_plugin_archives([dict(item)])
+
+        def check(*args, **kwargs):
+            expected = ["Morrowind.esm", "A Mod.esp", "Chosen.esp"]
+            self.assertEqual(self.g.read_order(), expected)
+            self.assertEqual(ini_game_files(ini), expected)
+            return types.SimpleNamespace(stdout=[], wait=lambda: 0)
+
+        progress = mock.Mock()
+        progress.ask_yes_no.return_value = True
+        worker, complete = jobs[0]
+        with mock.patch.object(self.g.os, "startfile", create=True), \
+                mock.patch.object(self.g, "plan_needed_archives", return_value=[]), \
+                mock.patch("plugin_install.index_deployment"), \
+                mock.patch.object(self.g, "_popen", side_effect=check) as checks:
+            with mock.patch("mwdialog_loadorder.write_ini_game_files", side_effect=OSError("INI locked")):
+                with self.assertRaisesRegex(OSError, "INI locked"):
+                    worker(progress)
+            checks.assert_not_called()
+            self.assertEqual(ini.read_bytes(), initial)
+            self.assertEqual(self.g.SORT_FILE.read_bytes(), original_order)
+            self.assertFalse((data / "Chosen.esp").exists())
+            self.assertTrue(self.g._read_ready_plugin_stages())
+
+            # The same completed staging folder can be retried after the write failure.
+            self.app._install_plugin_archives([dict(item)])
+            worker, complete = jobs[1]
+            result = worker(progress)
+            self.assertGreater(checks.call_count, 0)
+
+        with mock.patch.object(self.g.messagebox, "showinfo"), \
+                mock.patch.object(self.g.messagebox, "showwarning"):
+            complete(result, None)
+        self.assertTrue((data / "Chosen.esp").is_file())
+        self.assertIn("chosen.esp", self.app.active_names)
+        self.assertNotIn("new mod.esp", self.app.active_names)
 
     def test_plugins_deployed_with_a_master_stay_active(self):
         self.stage()

@@ -449,6 +449,10 @@ def main(run):
             assert set(first + declined) == expected_plugins and installed == set(first), installed
             state["installed"] = installed
             state["declined"] = declined[0]
+            order = {name.casefold() for name in gui.read_order()}
+            assert {name.casefold() for name in installed} <= order, order
+            assert state["declined"].casefold() not in order, order
+            assert {name.casefold() for name in installed} <= root.active_names, root.active_names
             assert not any((data / x).exists() for x in dropped_plugins)
             print("FIRST BATCH DEPLOYED, SECOND DECLINED", sorted(installed), flush=True)
             state["phase"] = "second_picker"
@@ -474,8 +478,12 @@ def main(run):
             assert set(state["expected_masters"]) <= set(order), order
             choice = next(name for name in order if name in {"g6 choice a.esp", "g6 choice b.esp"})
             assert order.index("g6 master alpha.esm") < order.index(choice), order
-            # Deploy Plugins puts ordinary archives on disk. Enabling them is a separate choice.
-            assert not {name.casefold() for name in expected_plugins | dropped_plugins} & set(order), order
+            assert {name.casefold() for name in installed} <= set(order), order
+            assert not {name.casefold() for name in dropped_plugins} & set(order), order
+            from mwdialog_loadorder import ini_game_files
+            ini_order = {name.casefold() for name in ini_game_files(game / "Morrowind.ini")}
+            assert {name.casefold() for name in installed} <= ini_order, ini_order
+            assert not {name.casefold() for name in dropped_plugins} & ini_order, ini_order
             print("SECOND DEPLOYMENT CONFIRMED", state["last_plugin"], flush=True)
             state["phase"] = "done"
 
