@@ -5,6 +5,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 import xml.etree.ElementTree as ET
+import zipfile
 
 import mock_fomod
 
@@ -116,6 +117,18 @@ def _discover(mod: Path):
 
 
 class FomodRequirementTests(unittest.TestCase):
+    def test_regular_plugin_stage_records_archive_identity(self):
+        import plugin_install
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "Mod.zip"
+            with zipfile.ZipFile(archive, "w") as payload:
+                payload.writestr("Patch.esp", b"plugin")
+            package = plugin_install.extract_archive({"archive": str(archive), "nexus_mod_id": "12345"},
+                                                     root / "staged", root)
+            self.assertEqual(mock_fomod._selection_identity(package),
+                             "nexus:12345:sha256:" + plugin_install._sha256_file(archive))
+
     def test_dependency_pattern_recommended_names_the_required_plugin(self):
         with tempfile.TemporaryDirectory() as tmp:
             mod = _write_fomod(Path(tmp) / "mod", FOMOD_PATTERN)
@@ -142,8 +155,68 @@ class FomodRequirementTests(unittest.TestCase):
                       and el.attrib.get('name') == 'Incompatible extra')
         self.assertEqual(mock_fomod._fomod_option_needed_files(plugin), [])
         with tempfile.TemporaryDirectory() as tmp:
-            records, _log = _discover(_write_fomod(Path(tmp) / 'mod', FOMOD_PATTERN))
-            self.assertFalse(any(item['label'] == 'Incompatible extra' for item in records))
+            mod = _write_fomod(Path(tmp) / "mod", FOMOD_PATTERN)
+            records = mock_fomod._discover_fomod(mod, set())
+            types = {item["label"]: item["option_type"] for item in records}
+            self.assertEqual(types["Incompatible extra"], "Optional")
+            self.assertEqual(types["Without that land"], "Recommended")
+            self.assertEqual(types["Tamriel Data patch"], "Optional")
+            records = mock_fomod._discover_fomod(mod, {"incompatible.esm", "tamriel_data.esm"})
+            types = {item["label"]: item["option_type"] for item in records}
+            self.assertNotIn("Incompatible extra", types)
+            self.assertEqual(types["Tamriel Data patch"], "Recommended")
+            self.assertEqual(types["Without that land"], "Optional")
+
+    def test_optional_plugin_and_conditional_files_use_one_priority_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = _write_fomod(root / "mod", """<config>
+              <installSteps><installStep><optionalFileGroups><group><plugins>
+                <plugin name="Patch"><files>
+                  <file source="patch/Patch.esp" destination="Patch.esp" priority="9"/>
+                </files></plugin>
+              </plugins></group></optionalFileGroups></installStep></installSteps>
+              <conditionalFileInstalls><patterns><pattern>
+                <dependencies><fileDependency file="Base.esm" state="Active"/></dependencies>
+                <files><file source="fallback/patch.esp" destination="patch.esp" priority="1"/>
+                       <file source="fallback/extra.esp" destination="extra.esp"/></files>
+              </pattern></patterns></conditionalFileInstalls>
+            </config>""")
+            for rel, content in [("patch/Patch.esp", b"selected"), ("fallback/patch.esp", b"fallback"),
+                                 ("fallback/extra.esp", b"conditional")]:
+                path = package / rel
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(content)
+            records = mock_fomod._discover_fomod(package, {"base.esm"})
+            chosen = {records[0]["key"]}
+            backup = root / "backup"
+            state = mock_fomod._activate(package, "Pack", records, chosen, {}, backup, {"base.esm"})
+            self.assertEqual((package / "Patch.esp").read_bytes(), b"selected")
+            self.assertEqual((package / "extra.esp").read_bytes(), b"conditional")
+            self.assertEqual(set(state["files"]), {"Patch.esp", "extra.esp"})
+            mock_fomod._activate(package, "Pack", records, set(), state, backup, {"base.esm"}, set())
+            self.assertFalse((package / "Patch.esp").exists())
+            self.assertFalse((package / "extra.esp").exists())
+
+    def test_flag_dependent_step_and_required_option_follow_choices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = _write_fomod(Path(tmp) / "mod", """<config><installSteps>
+              <installStep><group><plugin name="Enable">
+                <conditionFlags><flag name="enabled">yes</flag></conditionFlags>
+              </plugin></group></installStep>
+              <installStep><visible><flagDependency flag="enabled" value="yes"/></visible>
+                <group><plugin name="Patch"><typeDescriptor><dependencyType>
+                  <defaultType name="NotUsable"/><patterns><pattern>
+                    <dependencies><flagDependency flag="enabled" value="yes"/></dependencies>
+                    <type name="Required"/>
+                  </pattern></patterns>
+                </dependencyType></typeDescriptor></plugin></group>
+              </installStep>
+            </installSteps></config>""")
+            enable, patch = mock_fomod._discover_fomod(package, set())
+            resolve = mock_fomod._resolve_fomod_choices
+            self.assertEqual(resolve([enable, patch], {patch["key"]})[0], set())
+            self.assertEqual(resolve([enable, patch], {enable["key"]})[0], {enable["key"], patch["key"]})
 
     def test_module_dependencies_and_option_text_are_detected(self):
         with tempfile.TemporaryDirectory() as tmp:

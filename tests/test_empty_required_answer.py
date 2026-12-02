@@ -92,12 +92,35 @@ class EmptyRequiredAnswerTests(unittest.TestCase):
         self.assertFalse({"fomod:1:0:0", "fomod:1:0:1"} & set(chosen))
 
     def test_reuse_path_does_not_replay_an_empty_required_group(self):
-        source = Path(mock_fomod.__file__).read_text(encoding="utf-8")
-        reuse_checks = [line for line in source.splitlines() if "_reuse_saved_answers() and" in line]
-        self.assertEqual(len(reuse_checks), 2)
-        follow = source.split("_reuse_saved_answers() and")
-        for part in follow[1:]:
-            self.assertIn("not _empty_required_groups(records, previous)", part[:200])
+        output = self.mod / "outputs"
+        identity = mock_fomod._selection_identity(self.mod)
+        previous = {"fomod:1:0:0"}
+        mock_fomod._save_answer_file(output, identity, previous, self.records)
+        with mock.patch.object(mock_fomod, "_has_fomod", return_value=True), \
+                mock.patch.object(mock_fomod, "_discover_fomod", return_value=self.records), \
+                mock.patch.object(mock_fomod, "_ask_only", return_value=True), \
+                mock.patch.object(mock_fomod, "_reuse_saved_answers", return_value=True), \
+                mock.patch.object(mock_fomod, "_show_selector", return_value=None) as selector, \
+                mock.patch("nexus_updates.check_and_offer_update", return_value=False):
+            with self.assertRaises(mock_fomod.OptionsCancelled):
+                mock_fomod.process_staging(self.mod.parent, self.mod / "Data Files", output)
+        self.assertEqual(selector.call_args.args[2], previous)
+
+    def test_another_archive_at_the_same_stage_path_does_not_inherit_choices(self):
+        output = self.mod / "outputs"
+        key = str(self.mod.resolve()).casefold()
+        mock_fomod._save_journal(output / "mwmanager_compatibility_journal.json", {"mods": {key: {
+            "mod_dir": str(self.mod), "selection_identity": "nexus:12345:file:1000001",
+            "selected": ["fomod:0:0:0"],
+        }}})
+        with mock.patch.object(mock_fomod, "_selection_identity", return_value="nexus:12345:file:1000002"), \
+                mock.patch.object(mock_fomod, "_has_fomod", return_value=True), \
+                mock.patch.object(mock_fomod, "_discover_fomod", return_value=self.records), \
+                mock.patch.object(mock_fomod, "_show_selector", return_value=None) as selector, \
+                mock.patch("nexus_updates.check_and_offer_update", return_value=False):
+            with self.assertRaises(mock_fomod.OptionsCancelled):
+                mock_fomod.process_staging(self.mod.parent, self.mod / "Data Files", output, reopen_existing=True)
+        self.assertEqual(selector.call_args.args[2], set())
 
 
 if __name__ == "__main__":

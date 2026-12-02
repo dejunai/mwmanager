@@ -339,14 +339,44 @@ def _xml_local(element: ET.Element, name: str) -> list[ET.Element]:
     return [child for child in element.iter() if child.tag.rsplit("}", 1)[-1].casefold() == name.casefold()]
 
 
-def _fomod_payload(mod_dir: Path, plugin: ET.Element, payload_root: Path | None = None) -> dict[str, Path]:
+def _fomod_target_key(rel):
+    return rel.replace("\\", "/").casefold()
+
+
+def _add_fomod_file(payload, ranks, rel, source, priority):
+    key = _fomod_target_key(rel)
+    old_rank, old_rel = ranks.get(key, (priority, rel))
+    if priority >= old_rank:
+        if old_rel != rel:
+            del payload[old_rel]
+        payload[rel] = source
+        ranks[key] = (priority, rel)
+
+
+def _merge_fomod_files(payload, ranks, files, priorities):
+    for rel, source in files.items():
+        _add_fomod_file(payload, ranks, rel, source, priorities.get(_fomod_target_key(rel), 0))
+
+
+def _fomod_priorities(ranks):
+    return {key: rank for key, (rank, _rel) in ranks.items()}
+
+
+def _fomod_payload(mod_dir: Path, plugin: ET.Element, payload_root: Path | None = None,
+                   *, ranks=None) -> dict[str, Path]:
     """Resolve a FOMOD plugin's file and folder declarations to safe staged payload paths."""
     payload: dict[str, Path] = {}
+    if ranks is None:
+        ranks = {}
     source_root = payload_root or mod_dir
     for element in plugin.iter():
         tag = element.tag.rsplit("}", 1)[-1].casefold()
         if tag not in {"file", "folder"}:
             continue
+        try:
+            priority = int(element.attrib.get("priority", "0"))
+        except ValueError:
+            priority = 0
         source_text = element.attrib.get("source", "")
         destination_text = element.attrib.get("destination", "")
         source = (source_root / Path(source_text.replace("\\", os.sep))).resolve()
@@ -383,7 +413,7 @@ def _fomod_payload(mod_dir: Path, plugin: ET.Element, payload_root: Path | None 
             relative = Path(*parts, source.name) if parts else Path(source.name)
             if relative.parts and relative.parts[0].casefold() == "sounds":
                 relative = Path("Sound", *relative.parts[1:])
-            payload[str(relative)] = source
+            _add_fomod_file(payload, ranks, str(relative), source, priority)
         elif tag == "folder" and source.is_dir():
             def walk_error(exc):
                 print(f"  Could not inspect FOMOD payload folder {exc.filename}: {exc}; continuing with readable files.",
@@ -404,7 +434,7 @@ def _fomod_payload(mod_dir: Path, plugin: ET.Element, payload_root: Path | None 
                     relative = Path(*parts, *relative_parts) if parts else Path(*relative_parts)
                     if relative.parts and relative.parts[0].casefold() == "sounds":
                         relative = Path("Sound", *relative.parts[1:])
-                    payload[str(relative)] = file
+                    _add_fomod_file(payload, ranks, str(relative), file, priority)
     return payload
 
 
@@ -448,53 +478,102 @@ def _flags_from_chosen(records: list[dict], chosen: set[str]) -> dict[str, str]:
     return flags
 
 
-def _fomod_dependencies_match(node: ET.Element | None, flags: dict[str, str]) -> bool:
-    """True when a pattern's <dependencies> are satisfied by the flags chosen options set."""
+def _fomod_dependencies_match(node: ET.Element | None, flags: dict[str, str],
+                              installed=frozenset(), active=None) -> bool:
     if node is None:
         return True
-    operator = (node.attrib.get("operator") or "And").casefold()
-    results: list[bool] = []
-    children = list(node)
-    if not children and node.tag.rsplit("}", 1)[-1].casefold() == "flagdependency":
+    tag = node.tag.rsplit("}", 1)[-1].casefold()
+    if tag == "flagdependency":
         return flags.get(node.attrib.get("flag") or "") == (node.attrib.get("value") or "Active")
-    for child in children:
-        tag = child.tag.rsplit("}", 1)[-1].casefold()
-        if tag == "flagdependency":
-            results.append(flags.get(child.attrib.get("flag") or "") == (child.attrib.get("value") or "Active"))
-        elif tag == "dependencies":
-            results.append(_fomod_dependencies_match(child, flags))
-        else:
-            results.append(False)
-    if not results:
-        return True
-    return all(results) if operator != "or" else any(results)
+    if tag == "filedependency":
+        name = (node.get("file") or node.get("File") or "").strip().casefold()
+        if not name:
+            return False
+        enabled = installed if active is None else active
+        state = "active" if name in enabled else "inactive" if name in installed else "missing"
+        return state == (node.get("state") or node.get("State") or "Active").strip().casefold()
+    if tag not in {"dependencies", "visible", "moduledependencies"}:
+        return False
+    match = any if (node.get("operator") or "And").casefold() == "or" else all
+    return len(node) == 0 or match(_fomod_dependencies_match(child, flags, installed, active) for child in node)
 
 
-def _fomod_source_root(mod_dir: Path, config: Path) -> Path:
-    shipped = config.parent == SHIPPED_FOMODS
-    if shipped:
-        try:
-            root = parse_fomod_config(config)
-        except (OSError, ET.ParseError):
-            return mod_dir
+def _fomod_option_type(plugin, flags, installed, active=None):
+    descriptor = next(iter(_xml_local(plugin, "typeDescriptor")), None)
+    if descriptor is None:
+        return "Optional"
+    for node in descriptor:
+        tag = node.tag.rsplit("}", 1)[-1].casefold()
+        if tag == "type":
+            return node.get("name", "Optional")
+        if tag == "dependencytype":
+            for pattern in _xml_local(node, "pattern"):
+                dependencies = next(iter(_xml_local(pattern, "dependencies")), None)
+                if _fomod_dependencies_match(dependencies, flags, installed, active):
+                    return next(iter(_xml_local(pattern, "type")), pattern).get("name", "Optional")
+            return next(iter(_xml_local(node, "defaultType")), node).get("name", "Optional")
+    return "Optional"
+
+
+_UNUSABLE_FOMOD_TYPES = {"notusable", "not usable", "unusable"}
+
+
+def _conditional_choices(records, chosen):
+    """Resolve option types and step visibility against the current selection."""
+    flags = _flags_from_chosen(records, chosen)
+    result = {}
+    for item in records:
+        if "fomod_conditions" not in item:
+            continue
+        plugin, visible, installed, active = item["fomod_conditions"]
+        result[item["key"]] = (_fomod_option_type(plugin, flags, installed, active).casefold()
+                               if _fomod_dependencies_match(visible, flags, installed, active)
+                               else "notusable")
+    return result
+
+
+def _resolve_fomod_choices(records, chosen):
+    chosen = set(chosen)
+    seen = set()
+    while frozenset(chosen) not in seen:
+        seen.add(frozenset(chosen))
+        types = _conditional_choices(records, chosen)
+        updated = chosen - {key for key, kind in types.items() if kind in _UNUSABLE_FOMOD_TYPES}
+        for item in records:
+            key = item["key"]
+            if types.get(key) != "required" and not (
+                    item.get("required") and str(item.get("group_key", "")).startswith("fomod:")):
+                continue
+            if item["selection_type"].casefold() in {"selectexactlyone", "selectatmostone"}:
+                updated.difference_update(other["key"] for other in records
+                                          if other.get("group_key") == item["group_key"])
+            updated.add(key)
+        if updated == chosen:
+            return chosen, types
+        chosen = updated
+    raise ValueError("FOMOD option conditions do not settle on a consistent selection.")
+
+
+def _fomod_source_root(mod_dir: Path, config: Path, root: ET.Element) -> Path:
+    if config.parent == SHIPPED_FOMODS:
         return _shipped_source_root(mod_dir, root)
     return config.parent.parent if config.parent.name.casefold() == "fomod" else config.parent
 
 
-def _conditional_install_payloads(mod_dir: Path, records: list[dict], chosen: set[str]) -> dict[str, Path]:
+def _conditional_install_payloads(mod_dir: Path, records: list[dict], chosen: set[str],
+                                  installed=frozenset(), active=None, *, ranks=None) -> dict[str, Path]:
     """Files a FOMOD installs only when chosen options have set the matching flags."""
     config = _fomod_config(mod_dir) or _shipped_fomod(mod_dir)
     if not config:
         return {}
     flags = _flags_from_chosen(records, chosen)
-    if not flags:
-        return {}
     try:
         root = parse_fomod_config(config)
     except (OSError, ET.ParseError):
         return {}
-    source_root = _fomod_source_root(mod_dir, config)
+    source_root = _fomod_source_root(mod_dir, config, root)
     payload: dict[str, Path] = {}
+    ranks = {} if ranks is None else ranks
     for block in root.iter():
         if block.tag.rsplit("}", 1)[-1].casefold() != "conditionalfileinstalls":
             continue
@@ -503,16 +582,18 @@ def _conditional_install_payloads(mod_dir: Path, records: list[dict], chosen: se
                 continue
             dependencies = next((child for child in pattern
                                  if child.tag.rsplit("}", 1)[-1].casefold() == "dependencies"), None)
-            if not _fomod_dependencies_match(dependencies, flags):
+            if not _fomod_dependencies_match(dependencies, flags, installed, active):
                 continue
             files = next((child for child in pattern
                           if child.tag.rsplit("}", 1)[-1].casefold() == "files"), None)
             if files is not None:
-                payload.update(_fomod_payload(mod_dir, files, source_root))
+                local_ranks = {}
+                files_to_install = _fomod_payload(mod_dir, files, source_root, ranks=local_ranks)
+                _merge_fomod_files(payload, ranks, files_to_install, _fomod_priorities(local_ranks))
     return payload
 
 
-def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
+def _discover_fomod(mod_dir: Path, installed: set[str], active=None) -> list[dict]:
     """Translate a FOMOD ModuleConfig into the same choice records used by the mock installer UI."""
     config = _fomod_config(mod_dir) or _shipped_fomod(mod_dir)
     if not config:
@@ -523,13 +604,13 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
         return []
     shipped = config.parent == SHIPPED_FOMODS
     shared_docs = _read_docs([mod_dir / "Docs", mod_dir / "docs"])
+    option_docs = ("" if shipped else _read_docs([config.parent])) or shared_docs
     module_image_node = next(iter(_xml_local(root, "moduleImage")), None)
     module_image = _fomod_image_path(
         mod_dir, config, module_image_node.attrib.get("path") if module_image_node is not None else None)
     steps = _xml_local(root, "installStep")
     records = []
-    source_root = (_shipped_source_root(mod_dir, root) if shipped
-                   else config.parent.parent if config.parent.name.casefold() == "fomod" else config.parent)
+    source_root = _fomod_source_root(mod_dir, config, root)
     module_needed = []
     module_node = next((child for child in root
                         if child.tag.rsplit("}", 1)[-1].casefold() == "moduledependencies"), None)
@@ -545,7 +626,8 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
             print(f"MWMANAGER-DETAIL: this package requires {name} (family prefix)",
                   flush=True)
     for block in _xml_local(root, "requiredInstallFiles"):
-        payload = _fomod_payload(mod_dir, block, source_root)
+        ranks = {}
+        payload = _fomod_payload(mod_dir, block, source_root, ranks=ranks)
         if not payload:
             continue
         plugins = [src for src in payload.values() if src.suffix.casefold() in PLUGIN_EXTS]
@@ -556,24 +638,14 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
                         "targets": sorted(targets), "compatible": sorted(targets & installed),
                         "missing_masters": sorted(targets - installed), "docs": "", "fomod_description": "",
                         "image_path": module_image, "all_payload_files": payload, "payload_files": payload,
-                        "option_type": "Required", "has_plugin_payload": bool(plugins), "mod_dir": mod_dir})
-    if module_needed:
-        required_records = [item for item in records if item.get("key") == "fomod:required"]
-        if required_records:
-            for item in required_records:
-                item["targets"] = sorted(set(item.get("targets") or []) | {n.casefold() for n in module_needed})
-        else:
-            records.append({"key": "fomod:required", "group_key": "fomod:required",
-                            "group_label": "Required files", "selection_type": "SelectAll",
-                            "path": config.parent, "number": -1, "label": "Installer requirements",
-                            "required": True, "recommended": False,
-                            "targets": sorted({n.casefold() for n in module_needed}),
-                            "compatible": [], "missing_masters": sorted({n.casefold() for n in module_needed}),
-                            "docs": "", "fomod_description": "", "image_path": module_image,
-                            "all_payload_files": {}, "payload_files": {},
-                            "option_type": "Required", "has_plugin_payload": False, "mod_dir": mod_dir})
+                        "option_type": "Required", "has_plugin_payload": bool(plugins), "mod_dir": mod_dir,
+                        "priorities": _fomod_priorities(ranks)})
     for step_index, step in enumerate(steps):
         step_name = step.attrib.get("name", f"Option step {step_index + 1}")
+        visible = next(iter(_xml_local(step, "visible")), None)
+        dynamic_step = visible is not None and bool(_xml_local(visible, "flagDependency"))
+        if not dynamic_step and not _fomod_dependencies_match(visible, {}, installed, active):
+            continue
         for group_index, group in enumerate(_xml_local(step, "group")):
             group_name = group.attrib.get("name", f"Options {group_index + 1}")
             if re.search(r"\b(?:documentation|readmes?|changelog|manuals?)\b",
@@ -592,15 +664,13 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
                                    if node.tag.rsplit("}", 1)[-1].casefold() == "image"), None)
                 image = _fomod_image_path(
                     mod_dir, config, image_node.attrib.get("path") if image_node is not None else None) or module_image
-                type_node = next((node for node in plugin.iter()
-                                  if node.tag.rsplit("}", 1)[-1].casefold() == "type"), None)
-                option_type = (type_node.attrib.get("name", "Optional") if type_node is not None else "Optional")
-                if option_type.casefold() in {"notusable", "not usable", "unusable"}:
+                option_type = _fomod_option_type(plugin, {}, installed, active)
+                dynamic = dynamic_step or bool(_xml_local(plugin, "flagDependency"))
+                if not dynamic and option_type.casefold() in _UNUSABLE_FOMOD_TYPES:
                     # FOMOD authors sometimes encode readmes/changelogs as NotUsable entries.
                     continue
-                if not shipped:
-                    source_root = config.parent.parent if config.parent.name.casefold() == "fomod" else config.parent
-                payload = _fomod_payload(mod_dir, plugin, source_root)
+                ranks = {}
+                payload = _fomod_payload(mod_dir, plugin, source_root, ranks=ranks)
                 option_plugins = [src for src in payload.values() if src.suffix.casefold() in PLUGIN_EXTS]
                 masters = set().union(*(_plugin_masters(path) for path in option_plugins)) if option_plugins else set()
                 targets = masters - BASE_GAME_MASTERS
@@ -619,26 +689,40 @@ def _discover_fomod(mod_dir: Path, installed: set[str]) -> list[dict]:
                         installed.add(target)
                 missing = sorted(targets - installed)
                 compatible = sorted(targets & installed)
-                docs = _relevant_doc_excerpt(
-                    (None if shipped else _read_docs([config.parent])) or shared_docs, label,
-                    [Path(rel).name for rel in payload])
+                docs = _relevant_doc_excerpt(option_docs, label, [Path(rel).name for rel in payload])
                 records.append({"key": f"{key}:{choice_index}", "group_key": key,
                                 "group_label": f"{step_name} — {group_name}",
                                 "selection_type": group_type, "path": config.parent,
                                 "number": step_index * 100 + group_index, "label": label,
-                                "required": option_type.casefold() == "required",
+                                "required": option_type.casefold() == "required" and not dynamic,
                                 "recommended": option_type.casefold() == "recommended",
                                 "targets": sorted(targets), "compatible": compatible,
                                 "missing_masters": missing, "docs": docs,
                                 "fomod_description": fomod_description,
                                 "image_path": image,
                                 "all_payload_files": payload,
-                                "payload_files": (payload if option_type.casefold() == "required"
-                                                  else {rel: src for rel, src in payload.items()
-                                                        if src.suffix.casefold() not in {".esp", ".esm", ".omwaddon"}}),
+                                "payload_files": payload,
+                                "priorities": _fomod_priorities(ranks),
                                 "option_type": option_type, "has_plugin_payload": bool(option_plugins),
                                 "condition_flags": _condition_flags_from_plugin(plugin),
                                 "mod_dir": mod_dir})
+                if dynamic:
+                    records[-1]["fomod_conditions"] = (plugin, visible, installed, active)
+    if module_needed or (not records and _xml_local(root, "conditionalFileInstalls")):
+        required_records = [item for item in records if item["key"] == "fomod:required"]
+        if required_records:
+            for item in required_records:
+                item["targets"] = sorted(set(item["targets"]) | {n.casefold() for n in module_needed})
+        else:
+            records.insert(0, {"key": "fomod:required", "group_key": "fomod:required",
+                               "group_label": "Required files", "selection_type": "SelectAll",
+                               "path": config.parent, "number": -1, "label": "Installer requirements",
+                               "required": True, "recommended": False,
+                               "targets": sorted({n.casefold() for n in module_needed}),
+                               "compatible": [], "missing_masters": sorted({n.casefold() for n in module_needed}),
+                               "docs": "", "fomod_description": "", "image_path": module_image,
+                               "all_payload_files": {}, "payload_files": {},
+                               "option_type": "Required", "has_plugin_payload": False, "mod_dir": mod_dir})
     return records
 
 
@@ -1657,7 +1741,6 @@ def _represented_option_sources(records: list[dict]) -> set[Path]:
         payload = record.get("payload_files")
         if payload is None:
             payload = _payload_files(record)
-        # a FOMOD option's plugin files are in all_payload_files only (payload_files leaves plugins out)
         for source in list(payload.values()) + list((record.get("all_payload_files") or {}).values()):
             try:
                 represented.add(Path(source).resolve())
@@ -2538,6 +2621,8 @@ def _is_hidden_required_option(item: dict) -> bool:
     # hidden for this game and the MWSE payload is selected without a dialog.
     if item.get("preset_technology") == "mwse":
         return True
+    if "fomod_conditions" in item:
+        return False
     if item.get("informational_utility") or item.get("always_optional"):
         return False
     if item.get("required"):
@@ -2620,8 +2705,6 @@ def _select_vanilla_technology(records: list[dict]) -> list[dict]:
             elif kind == "mwse" and has_openmw:
                 item["required"] = True
                 item["preset_technology"] = "mwse"
-                # Optional FOMOD records normally omit plugin files from their
-                # activation payload. The selected MWSE variant needs all declared files.
                 if item.get("all_payload_files") is not None:
                     item["payload_files"] = item["all_payload_files"]
     return [item for item in records if item["key"] not in hidden]
@@ -2710,6 +2793,10 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
         {item["key"] for item in records if _is_hidden_required_option(item)}
         | _sole_data_files_choices(records)
     )
+    hidden_required.difference_update(item["key"] for item in records if item.get("required")
+                                      and item.get("selection_type", "").casefold()
+                                      in {"selectexactlyone", "selectatmostone"}
+                                      and not item.get("preset_technology"))
     records = [item for item in records if item["key"] not in hidden_required]
     if not records:
         return hidden_required
@@ -2811,6 +2898,7 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
     detail.pack(side="left", fill="both", expand=True)
     detail_scrollbar.pack(side="right", fill="y")
     states, selected = {}, set(hidden_required)
+    controls = {}
     grouped = {}
     for item in records:
         group_key = item.get("group_key", f"bain:{item['number']:02d}")
@@ -3359,8 +3447,10 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
             states[group_key] = ("radio", variable, items)
             for i, item in enumerate(items):
                 row = option_row(box, item)
-                ttk.Radiobutton(row, text=item["label"], value=i, variable=variable,
-                                command=lambda item=item: show(item)).pack(side="left", fill="x", expand=True)
+                button = ttk.Radiobutton(row, text=item["label"], value=i, variable=variable,
+                                         command=lambda item=item: show(item))
+                controls[item["key"]] = button
+                button.pack(side="left", fill="x", expand=True)
         elif required:
             for i, item in enumerate(items):
                 row = option_row(box, item)
@@ -3369,10 +3459,11 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                     ttk.Button(row, text="✓ " + item["label"] + "  (required)",
                                command=lambda item=item: show(item)).pack(side="left", fill="x", expand=True)
                 else:
-                    variable = tk.BooleanVar(value=(items.index(item) in defaults))
+                    variable = tk.BooleanVar(value=(i in defaults))
                     states[item["key"]] = ("check", variable, item)
-                    ttk.Checkbutton(row, variable=variable,
-                                    command=lambda item=item: show(item)).pack(side="left")
+                    button = ttk.Checkbutton(row, variable=variable, command=lambda item=item: show(item))
+                    controls[item["key"]] = button
+                    button.pack(side="left")
                     label = ttk.Label(row, text=item["label"], anchor="w", cursor="hand2")
                     label.pack(side="left", fill="x", expand=True)
                     label.bind("<Button-1>", lambda _event, item=item: show(item))
@@ -3394,8 +3485,10 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                 row = option_row(box, item)
                 variable = tk.BooleanVar(value=(i in defaults))
                 states[item["key"]] = ("check", variable, item)
-                ttk.Checkbutton(row, variable=variable,
-                                command=lambda item=item, sync=sync_every: (show(item), sync())).pack(side="left")
+                button = ttk.Checkbutton(row, variable=variable,
+                                         command=lambda item=item, sync=sync_every: (show(item), sync()))
+                controls[item["key"]] = button
+                button.pack(side="left")
                 label = ttk.Label(row, text=item["label"], anchor="w", cursor="hand2")
                 label.pack(side="left", fill="x", expand=True)
                 label.bind("<Button-1>", lambda _event, item=item: show(item))
@@ -3445,7 +3538,7 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                 return
             messagebox.showerror("Could not open Nexus page", str(exc), parent=root)
 
-    def accept():
+    def take_selection():
         chosen = set(selected)
         for key, (kind, variable, items) in states.items():
             if kind == "check":
@@ -3453,9 +3546,46 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                     chosen.add(key)
             elif 0 <= variable.get() < len(items):
                 chosen.add(items[variable.get()]["key"])
-        for group_key, items in grouped.items():
+        return chosen
 
+    # Tk writes its variable before running the button command.
+    syncing = False
+
+    def update_conditions(*_args):
+        nonlocal syncing
+        if syncing:
+            return
+        syncing = True
+        try:
+            chosen, types = _resolve_fomod_choices(records, take_selection())
+            for key, (kind, variable, items) in states.items():
+                value = (key in chosen if kind == "check" else
+                         next((i for i, item in enumerate(items) if item["key"] in chosen), -1))
+                if variable.get() != value:
+                    variable.set(value)
+            for key, control in controls.items():
+                unavailable = types.get(key) in _UNUSABLE_FOMOD_TYPES | {"required"}
+                control.state(["disabled" if unavailable else "!disabled"])
+        except ValueError:
+            pass  # Apply explains the contradictory conditions without closing the window.
+        finally:
+            syncing = False
+
+    if any("fomod_conditions" in item for item in records):
+        for _kind, variable, _items in states.values():
+            variable.trace_add("write", update_conditions)
+        update_conditions()
+
+    def accept():
+        try:
+            chosen, types = _resolve_fomod_choices(records, take_selection())
+        except ValueError as exc:
+            messagebox.showwarning("FOMOD conditions conflict", str(exc), parent=root)
+            return
+        for group_key, items in grouped.items():
             rule = items[0].get("selection_type", "")
+            if all(types.get(item["key"]) in _UNUSABLE_FOMOD_TYPES for item in items):
+                continue
             if rule.casefold() in {"selectexactlyone", "selectatleastone"} \
                     and not any(item["key"] in chosen for item in items):
                 messagebox.showwarning("Choose a required option",
@@ -3849,38 +3979,42 @@ def _numbered_folders(root: Path, record: dict, mod_dir: Path) -> list[dict]:
     return records
 
 
-def _companion_options(root: Path, record: dict, mod_dir: Path, output_dir, installed: set) -> dict | None:
+def _companion_options(root: Path, record: dict, mod_dir: Path, output_dir, installed: set, active=None) -> dict | None:
     """A companion with options of its own (a FOMOD, or numbered folders): its own options window. Returns what
     to install (its 00 folders always, plus what was chosen), or None when it has no options."""
-    records = _discover_fomod(root, installed) if _has_fomod(root) else _numbered_folders(root, record, mod_dir)
+    has_fomod = _has_fomod(root)
+    records = _discover_fomod(root, installed, active) if has_fomod else _numbered_folders(root, record, mod_dir)
     records.extend(_discover_grass_plugins(root, records, installed))
     if root.resolve() != Path(mod_dir).resolve():
         records.extend(_discover_grass_plugins(mod_dir, records, installed))
-    if not any(not r.get("required") for r in records):
+    if not records or (not has_fomod and all(r.get("required") for r in records)):
         return None
+    records = [item for item in _select_vanilla_technology(records)
+               if not _is_openmw_normal_map_option(item)]
     _mark_grass_options(records, mod_dir)
     identity = "companion:" + Path(record["companion"]["archive"]).name
     answer = _load_answer_file(Path(output_dir), identity) if output_dir else None
     previous = set(answer.get("selected", [])) if answer else set()
     answered = set(answer.get("answered_groups", [])) if answer else set()
-    if answer is not None and _reuse_saved_answers() and _legacy_answer_groups(records) <= answered \
-            and not _empty_required_groups(records, previous):
-        chosen = previous
-    else:
+    chosen = _reusable_fomod_choices(records, previous, answered) if answer and _reuse_saved_answers() else None
+    if chosen is None:
         chosen = _show_selector(f"{mod_dir.name}: {record['label']}", records, previous, installed, answered)
     if chosen is None:
         raise OptionsCancelled(f"Option selection cancelled for {record['label']}; {mod_dir.name} is not ready.")
     if output_dir:
         _save_answer_file(Path(output_dir), identity, set(chosen), records, answer)
-    payload = {}
+    payload, ranks = {}, {}
     for item in records:                                 # ascending number: later groups win overlaps
         if item.get("required") or item["key"] in chosen:
-            payload.update(item.get("all_payload_files") or _payload_files(item))
+            _merge_fomod_files(payload, ranks, _payload_files(item), item.get("priorities", {}))
+    conditional_ranks = {}
+    files = _conditional_install_payloads(root, records, chosen, installed, active, ranks=conditional_ranks)
+    _merge_fomod_files(payload, ranks, files, _fomod_priorities(conditional_ranks))
     return payload
 
 
 def _materialize_companions(mod_dir: Path, records: list[dict], chosen: set[str],
-                            output_dir=None, installed=None) -> None:
+                            output_dir=None, installed=None, active=None) -> None:
     """Extract each chosen companion to staging/companions (outside the master staging that Tidy treats as
     packages, and outside the package, so it is not deployed as is); its record gets the payload to activate."""
     from plugin_install import LARGE_ARCHIVE_BYTES, extract_archive
@@ -3903,7 +4037,7 @@ def _materialize_companions(mod_dir: Path, records: list[dict], chosen: set[str]
             print(f"  {mod_dir.name}: extracted {archive.name} in {int(time.monotonic() - started)} s.", flush=True)
         record["path"] = _data_root(target)
         # a companion with options of its own: its own window, and only what is chosen there goes in
-        own = _companion_options(record["path"], record, mod_dir, output_dir, set(installed or ()))
+        own = _companion_options(record["path"], record, mod_dir, output_dir, set(installed or ()), active)
         record["payload_files"] = own if own is not None else _payload_files({"path": record["path"]})
         if companion.get("warning"):
             print(f"  {mod_dir.name}: {companion['warning']}")
@@ -3966,7 +4100,7 @@ def _prune_option_backups(backup_root: Path, activation: dict) -> None:
 
 
 def _activate(mod_dir: Path, plugin: str, records: list[dict], chosen: set[str], prior_state: dict,
-              backup_root: Path) -> dict:
+              backup_root: Path, installed=frozenset(), active=None) -> dict:
     reusable = _restore_activation(mod_dir, prior_state)
     for rel, backup_name in list(reusable.items()):
         if not backup_name:
@@ -3997,16 +4131,21 @@ def _activate(mod_dir: Path, plugin: str, records: list[dict], chosen: set[str],
                 parent = parent.parent
         except OSError:
             pass
-    desired = {}
+    desired, ranks = {}, {}
+
+    def add_files(files, priorities):
+        for rel, source in files.items():
+            priority = priorities.get(_fomod_target_key(rel), 0)
+            if _is_grass_plugin(source):
+                rel = str(Path("Grass") / Path(rel).name)
+            _add_fomod_file(desired, ranks, rel, source, priority)
+
     for option in records:
         if option["key"] in chosen and not option.get("plugin_choice"):
-            for rel, source in _payload_files(option).items():   # ascending number: higher groups win
-                # an MGE XE grass plugin goes to Grass\, even when the option left it in a numbered
-                # folder: the game must not load it, and unused-option placement must not win
-                if _is_grass_plugin(source):
-                    rel = str(Path("Grass") / Path(rel).name)
-                desired[rel] = source
-    desired.update(_conditional_install_payloads(mod_dir, records, chosen))
+            add_files(_payload_files(option), option.get("priorities", {}))
+    conditional_ranks = {}
+    files = _conditional_install_payloads(mod_dir, records, chosen, installed, active, ranks=conditional_ranks)
+    add_files(files, _fomod_priorities(conditional_ranks))
     new_state = {}
     kept_in_extras = None
     made_dirs = set()                 # one mkdir per folder, not per file: a voice pack puts thousands in each
@@ -4073,6 +4212,9 @@ def _restore_activation(mod_dir: Path, prior_state: dict) -> dict[str, str | Non
         destination = mod_dir / rel
         backup = mod_dir / info["backup"] if info.get("backup") else None
         source = Path(info.get("source", ""))
+        if backup is None and os.path.normcase(os.path.abspath(source)) == \
+                os.path.normcase(os.path.abspath(destination)):
+            continue
         # Tidy may consolidate an identical option source into its active target.
         # Keep that sole surviving copy instead of deleting data we cannot reapply.
         if destination.exists() and not (source.is_file() or (backup and backup.is_file())):
@@ -4105,32 +4247,30 @@ def _save_journal(path: Path, state: dict) -> None:
 
 
 def _selection_identity(mod_dir: Path) -> str:
-    """Key saved choices to the Vortex/Nexus package, not a shared plugin filename."""
+    """Key saved choices and backups to one archive, including optional downloads on the same Nexus page."""
     try:
         from mwdialog_assets import nexus_id, vortex_mod_metadata
         metadata = vortex_mod_metadata(str(mod_dir))
         mod_id = metadata.get("mod_id") or nexus_id(str(mod_dir))
     except (ImportError, AttributeError, OSError):
         mod_id = None
-    if mod_id:
-        return "nexus:" + str(mod_id).casefold()
-
-    marker = {}
-    for path in _safe_rglob(mod_dir):
-        if path.is_file() and path.name.casefold() == ".mwmanager-stage.json":
-            try:
-                marker = json.loads(path.read_text(encoding="utf-8"))
-                break
-            except (OSError, ValueError):
-                continue
+    from core_addons import _read_staged_archive_marker
+    from plugin_install import _nexus_ids_from_archive_name
+    marker = _read_staged_archive_marker(mod_dir)
     digest = str(marker.get("sha256", "")).casefold()
-    mod_id = marker.get("NEXUS_MOD_ID") or marker.get("NEXUS_MODID") or marker.get("NEXUS_ID")
+    archive = Path(str(marker.get("archive") or mod_dir.name))
+    archive_mod, archive_file = _nexus_ids_from_archive_name(archive if marker.get("archive") else
+                                                            archive.with_name(archive.name + ".zip"))
+    mod_id = marker.get("NEXUS_MOD_ID") or marker.get("NEXUS_MODID") or marker.get("NEXUS_ID") or mod_id or archive_mod
     page = str(marker.get("NEXUS_MOD_PAGE") or "")
     page_match = re.search(r"/mods/(\d+)(?:\D|$)", page, re.I)
     if not mod_id and page_match:
         mod_id = page_match.group(1)
     if mod_id:
-        return "nexus:" + str(mod_id).casefold()
+        file_id = marker.get("NEXUS_FILE_ID") or marker.get("nexus_file_id") or archive_file
+        package = ("file:" + str(file_id)) if file_id else ("sha256:" + digest) if digest else (
+            "stage:" + hashlib.sha256(mod_dir.name.casefold().encode("utf-8")).hexdigest())
+        return f"nexus:{mod_id}:{package}"
     if digest:
         return "sha256:" + digest
     masters = sorted(Path(name).name.casefold() for name in marker.get("selected_masters", []) if name)
@@ -4277,6 +4417,17 @@ def _legacy_answer_groups(records: list[dict]) -> set[str]:
     return {item.get("group_key", f"bain:{item.get('number', 0):02d}") for item in records}
 
 
+def _reusable_fomod_choices(records, previous, answered_groups):
+    if not _legacy_answer_groups(records) <= answered_groups:
+        return None
+    chosen = previous & {item["key"] for item in records}
+    chosen.update(item["key"] for item in records if _is_hidden_required_option(item)
+                  or item.get("required") or item.get("selection_type", "").casefold() == "selectall")
+    chosen, types = _resolve_fomod_choices(records, chosen)
+    available = [item for item in records if types.get(item["key"]) not in _UNUSABLE_FOMOD_TYPES]
+    return None if _empty_required_groups(available, chosen) else chosen
+
+
 def _ask_only() -> bool:
     """MWMANAGER_OPTIONS_ASK_ONLY=1: a batch's first pass. Each package's options are asked and the answers saved;
     nothing is staged or unpacked, companions included (the second pass applies the answers without asking, with
@@ -4313,6 +4464,14 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
     # What is in Data Files now, never the journal's list from earlier runs: a master removed since (a rollback,
     # a different major-master set) must count as missing, or options that need it deploy without it.
     installed = _installed_plugins(data_files, set())
+    from mwdialog_loadorder import read_ini_sections
+    try:
+        game_files = read_ini_sections(data_files.parent / "Morrowind.ini").get("game files")
+    except OSError:
+        game_files = None
+    inactive = (installed - {value.casefold() for key, value in game_files
+                             if key.casefold().startswith("gamefile")}
+                if game_files is not None else set())
     # Required staged masters may still be nested under Extras before activation.
     for candidate in staging.iterdir():
         if candidate.is_dir() and candidate.name.casefold() not in STAGING_RESERVED:
@@ -4362,7 +4521,8 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
         mod_dir = Path(entry.get("mod_dir", ""))
         if not newly_relevant or not mod_dir.is_dir() or key in eligible_keys:
             continue
-        records = (_discover_fomod(mod_dir, installed) if _has_fomod(mod_dir)
+        active = installed - inactive
+        records = (_discover_fomod(mod_dir, installed, active) if _has_fomod(mod_dir)
                    else _discover(mod_dir, installed))
         records.extend(_discover_plugin_choices(mod_dir, installed, _represented_option_sources(records)))
         records.extend(_companion_records(mod_dir))
@@ -4399,11 +4559,12 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
                 answered = set(answer.get("answered_groups", [])) if answer else _legacy_answer_groups(records)
                 chosen = _show_selector(mod_dir.name, records, selected | held, newly_relevant, answered)
             if chosen is not None:
+                chosen, _types = _resolve_fomod_choices(records, chosen)
                 still = held_options(records, chosen, installed)
                 backup_root = _option_backup_root(output_dir, identity)
-                _materialize_companions(mod_dir, records, chosen - still, output_dir, installed)
+                _materialize_companions(mod_dir, records, chosen - still, output_dir, installed, active)
                 applied = _activate(mod_dir, entry.get("plugin", mod_dir.name), records, chosen - still,
-                                    entry.get("activation", {}), backup_root)
+                                    entry.get("activation", {}), backup_root, installed, active)
                 # Chosen plugin-choices stay at the package root even when held for a missing
                 # master; parking them as unused-at-install would deploy nothing.
                 _apply_plugin_choices(mod_dir, records, chosen)
@@ -4428,8 +4589,10 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
                 continue
         except Exception as exc:
             print(f"  {mod_dir.name}: Nexus update check unavailable: {exc}")
-        if _has_fomod(mod_dir):
-            records = _discover_fomod(mod_dir, installed)
+        has_fomod = _has_fomod(mod_dir)
+        active = installed - inactive
+        if has_fomod:
+            records = _discover_fomod(mod_dir, installed, active)
             if not records:
                 print(f"  {mod_dir.name}: FOMOD config was found but could not be parsed into options; left unchanged.")
                 continue
@@ -4437,7 +4600,7 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
         else:
             records = _discover(mod_dir, installed)
         records.extend(_discover_plugin_choices(mod_dir, installed, _represented_option_sources(records)))
-        if not _has_fomod(mod_dir) and len(records) == 1 and records[0].get("has_master_payload"):
+        if not has_fomod and len(records) == 1 and records[0].get("has_master_payload"):
             # A sole ESP/ESM-bearing BAIN folder is the package's core payload, not
             # an optional installer choice. Mark it required so it is activated
             # automatically and _show_selector can return without opening a window.
@@ -4455,6 +4618,9 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
         key = str(mod_dir.resolve()).casefold()
         entry = mods.get(key, {})
         selection_identity = _selection_identity(mod_dir)
+        old_identity = entry.get("selection_identity")
+        legacy_nexus = ":".join(selection_identity.split(":")[:2]) if selection_identity.startswith("nexus:") else None
+        legacy_entry = reopen_existing and (old_identity is None or old_identity == legacy_nexus)
         # The staging directory is freshly extracted between install attempts. Only the
         # answer file carries choices forward; activation paths/backups belong to that
         # old extraction and must never suppress this installer's selection pass.
@@ -4464,7 +4630,7 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
         if answer is None and selection_identity in saved_selections:
             answered_groups = _legacy_answer_groups(records)
         if answer is None and selection_identity not in saved_selections and entry.get("selection_identity") == selection_identity:
-            previous = set(entry.get("selected", []))
+            previous = set(entry.get("selected", [])) | set(entry.get("held", []))
             answered_groups = _legacy_answer_groups(records)
         legacy_identity = _legacy_master_identity(mod_dir)
         if (answer is None and not previous and legacy_identity
@@ -4473,23 +4639,24 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
             previous = set(saved_selections[legacy_identity])
             saved_selections[selection_identity] = sorted(previous)
             answered_groups = _legacy_answer_groups(records)
-        if answer is None and not previous and entry.get("mod_dir") and \
-                str(Path(entry["mod_dir"]).resolve()).casefold() == str(mod_dir.resolve()).casefold():
-            # Migrate path-specific choices from the previous journal format. Never migrate its
-            # activation/backup paths: a clean archive extraction has fresh payload files.
-            previous = set(entry.get("selected", []))
+        if answer is None and not previous and legacy_entry and entry.get("mod_dir"):
+            # The same staged files can carry forward legacy choices. Another archive can reuse this folder.
+            previous = set(entry.get("selected", [])) | set(entry.get("held", []))
             saved_selections[selection_identity] = sorted(previous)
             answered_groups = _legacy_answer_groups(records)
-        if answer is not None and _reuse_saved_answers() and _legacy_answer_groups(records) <= answered_groups \
-                and not _empty_required_groups(records, previous):
-            chosen = sorted(previous)       # every group already answered and nothing new: no window
+        records = [item for item in _select_vanilla_technology(records)
+                   if not _is_openmw_normal_map_option(item)]
+        chosen = (_reusable_fomod_choices(records, previous, answered_groups)
+                  if answer is not None and _reuse_saved_answers() else None)
+        if chosen is not None:
             print(f"{mod_dir.name}: saved option choices applied")
         else:
             chosen = _show_selector(mod_dir.name, records, previous, installed, answered_groups)
         if chosen is None:
             raise OptionsCancelled(f"Option selection cancelled for {mod_dir.name}; this package is not ready.")
+        chosen, _types = _resolve_fomod_choices(records, chosen)
         prior_activation = (entry.get("activation", {}) if reopen_existing
-                            and entry.get("selection_identity") == selection_identity else {})
+                            and (old_identity == selection_identity or legacy_entry) else {})
         backup_root = _option_backup_root(output_dir, selection_identity)
         held = held_options(records, set(chosen), installed)      # chosen, but what it needs isn't here yet
         # Keep the answers even if a long companion extraction below fails.
@@ -4500,8 +4667,8 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
             record_pending_options(output_dir, mod_dir, records, set(chosen), installed)
             print(f"  {mod_dir.name}: {len(chosen)} option(s) chosen; staged after the batch's other choices")
             continue
-        _materialize_companions(mod_dir, records, set(chosen) - held, output_dir, installed)
-        applied = _activate(mod_dir, plugin, records, set(chosen) - held, prior_activation, backup_root)
+        _materialize_companions(mod_dir, records, chosen - held, output_dir, installed, active)
+        applied = _activate(mod_dir, plugin, records, chosen - held, prior_activation, backup_root, installed, active)
         # Chosen plugin-choices stay at the package root even when held for a missing
         # master; parking them as unused-at-install would deploy nothing.
         changed_plugins = _apply_plugin_choices(mod_dir, records, set(chosen))

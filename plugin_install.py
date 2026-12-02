@@ -1513,6 +1513,14 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
                 raise RuntimeError((result.stderr or result.stdout or
                                     f"7-Zip exited {result.returncode}")[-3000:])
         _assert_no_links(temporary)
+        archive_mod, archive_file = _nexus_ids_from_archive_name(archive)
+        mod_id = item.get("nexus_mod_id") or archive_mod
+        if mod_id:
+            file_id = item.get("nexus_file_id") or archive_file
+            marker = {"archive": archive.name, "archive_path": str(archive.resolve()),
+                      "NEXUS_MOD_ID": str(mod_id), "nexus_file_id": file_id,
+                      "sha256": "" if file_id else _sha256_file(archive)}
+            (temporary / ".mwmanager-stage.json").write_text(json.dumps(marker), encoding="utf-8")
         # Defender or the indexer can still hold freshly extracted files; renaming the folder then fails.
         for attempt in range(10):
             try:

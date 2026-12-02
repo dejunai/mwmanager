@@ -1721,16 +1721,37 @@ class ManagerGUI(tk.Tk):
 
         self._run_progress_job("Update MWSE", "Checking the installed MWSE build…", worker, completed)
 
-    def show_integrity_report(self):
-
-        import mwmanager_integrity
-        try:
-            report = mwmanager_integrity.inspect(
-                APP_DIR, Path(self.settings["game_dir"]) / "Data Files", include_untracked=False)
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Integrity report failed", str(exc), parent=self)
+    def _scan_for_report(self, title, work, show):
+        if getattr(self, "_report_scan_running", False):
             return
-        self._show_tool_report("MWManager integrity report", mwmanager_integrity.render(report))
+        self._report_scan_running = True
+        game_dir = self.settings["game_dir"]
+        self.status.set(f"Working on {title.lower()}…")
+
+        def finished(result, error):
+            self._report_scan_running = False
+            if self.settings["game_dir"] != game_dir:
+                return
+            if error is not None:
+                self.status.set(f"{title} failed.")
+                messagebox.showerror(f"{title} failed", str(error), parent=self)
+                return
+            self.status.set(f"{title} ready.")
+            show(result)
+
+        run_in_background(self, work, finished, name=f"MWManager {title.lower()}")
+
+    def show_integrity_report(self):
+        import mwmanager_integrity
+        data_dir = Path(self.settings["game_dir"]) / "Data Files"
+
+        def work():
+            report = mwmanager_integrity.inspect(
+                APP_DIR, data_dir, include_untracked=False)
+            return mwmanager_integrity.render(report)
+
+        self._scan_for_report("Integrity report", work,
+                              lambda lines: self._show_tool_report("MWManager integrity report", lines))
 
     def show_record_conflicts(self):
         import mwmanager_record_report
@@ -1871,13 +1892,17 @@ class ManagerGUI(tk.Tk):
 
     def show_recovery_center(self):
         import mwmanager_recovery
-        try:
-            inventory = mwmanager_recovery.build_recovery_inventory(
-                APP_DIR, self.settings["game_dir"],
-                APP_DIR / "staging" / "major_masters")
-        except (OSError, ValueError, TypeError) as exc:
-            messagebox.showerror("Recovery scan failed", str(exc), parent=self)
-            return
+        game_dir = self.settings["game_dir"]
+
+        def work():
+            return mwmanager_recovery.build_recovery_inventory(
+                APP_DIR, game_dir, APP_DIR / "staging" / "major_masters")
+
+        self._scan_for_report("Recovery scan", work, self._show_recovery_inventory)
+
+    def _show_recovery_inventory(self, inventory):
+        import mwmanager_recovery
+        game_dir = self.settings["game_dir"]
         dialog = tk.Toplevel(self)
         dialog.title("MWManager recovery center")
         dialog.transient(self)
@@ -1912,6 +1937,9 @@ class ManagerGUI(tk.Tk):
         footer.pack(fill="x")
 
         def recover_selected():
+            if self.settings["game_dir"] != game_dir:
+                dialog.destroy()
+                return
             selection = tree.selection()
             if not selection:
                 return
@@ -1930,7 +1958,7 @@ class ManagerGUI(tk.Tk):
                 return
             try:
                 result = mwmanager_recovery.recover_item(
-                    APP_DIR, self.settings["game_dir"], item["id"],
+                    APP_DIR, game_dir, item["id"],
                     APP_DIR / "staging" / "major_masters")
             except (OSError, KeyError, RuntimeError, ValueError) as exc:
                 messagebox.showerror("Recovery failed", str(exc), parent=dialog)
@@ -2015,24 +2043,22 @@ class ManagerGUI(tk.Tk):
                                           initialdir=str(initial))
         if not package:
             return
-        package_path = Path(package).resolve()
-        plugins = sorted(path.name for path in package_path.rglob("*")
-                         if path.suffix.casefold() in {".esp", ".esm"})
-        try:
+        data_dir = Path(self.settings["game_dir"]) / "Data Files"
+
+        def work():
+            package_path = Path(package).resolve()
+            plugins = sorted(path.name for path in package_path.rglob("*")
+                             if path.suffix.casefold() in {".esp", ".esm"})
             plan = mwmanager_install_plan.build(
-                {"selected_plugins": plugins}, package_path,
-                Path(self.settings["game_dir"]) / "Data Files", APP_DIR)
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Preview failed", str(exc), parent=self)
-            return
-        lines = mwmanager_install_plan.render(plan)
-        lines.extend([
-            "",
-            "Operations:",
-            *[f"  {op['action']}: {op['relative_target']} ({op['size']:,} bytes)"
-              for op in plan["operations"][:500]],
-        ])
-        self._show_tool_report("Staged files preview", lines)
+                {"selected_plugins": plugins}, package_path, data_dir, APP_DIR)
+            return mwmanager_install_plan.render(plan) + [
+                "", "Operations:",
+                *(f"  {op['action']}: {op['relative_target']} ({op['size']:,} bytes)"
+                  for op in plan["operations"][:500]),
+            ]
+
+        self._scan_for_report("Staged files preview", work,
+                              lambda lines: self._show_tool_report("Staged files preview", lines))
 
     def compare_staged_update(self):
         import mwmanager_update_impact
@@ -2045,27 +2071,26 @@ class ManagerGUI(tk.Tk):
                                       initialdir=str(old))
         if not new:
             return
-        try:
+        def work():
             report = mwmanager_update_impact.compare(Path(old), Path(new))
-        except (OSError, ValueError) as exc:
-            messagebox.showerror("Update comparison failed", str(exc), parent=self)
-            return
-        files = report["files"]
-        lines = [
-            f"Risk score: {mwmanager_update_impact.risk_score(report)}",
-            f"Files added: {len(files['added'])}",
-            *(f"  + {path}" for path in files["added"]),
-            f"Files removed: {len(files['removed'])}",
-            *(f"  - {path}" for path in files["removed"]),
-            f"Files changed: {len(files['changed'])}",
-            *(f"  ~ {path}" for path in files["changed"]),
-            "",
-            "Plugins:",
-            *[f"  {item['plugin']}: {item['status']}, +{item.get('records_added', 0)} "
-              f"-{item.get('records_removed', 0)} ~{item.get('records_changed', 0)} records"
-              for item in report["plugins"]],
-        ]
-        self._show_tool_report("Staged update impact", lines)
+            files = report["files"]
+            return [
+                f"Risk score: {mwmanager_update_impact.risk_score(report)}",
+                f"Files added: {len(files['added'])}",
+                *(f"  + {path}" for path in files["added"]),
+                f"Files removed: {len(files['removed'])}",
+                *(f"  - {path}" for path in files["removed"]),
+                f"Files changed: {len(files['changed'])}",
+                *(f"  ~ {path}" for path in files["changed"]),
+                "",
+                "Plugins:",
+                *(f"  {item['plugin']}: {item['status']}, +{item.get('records_added', 0)} "
+                  f"-{item.get('records_removed', 0)} ~{item.get('records_changed', 0)} records"
+                  for item in report["plugins"]),
+            ]
+
+        self._scan_for_report("Staged update impact", work,
+                              lambda lines: self._show_tool_report("Staged update impact", lines))
 
     def _ensure_archive_downloads(self):
         """Make sure an Archive Downloads folder is set: a detected mod manager's folder, or one the user chose."""

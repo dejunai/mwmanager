@@ -433,7 +433,19 @@ class TotspOptionTests(unittest.TestCase):
         }), encoding="utf-8")
         with mock.patch("mwdialog_assets.vortex_mod_metadata", return_value={}), \
                 mock.patch("mwdialog_assets.nexus_id", return_value=None):
-            self.assertEqual(mock_fomod._selection_identity(self.mod), "nexus:46810")
+            self.assertEqual(mock_fomod._selection_identity(self.mod), "nexus:46810:sha256:archive-hash")
+
+    def test_downloads_on_one_nexus_page_keep_separate_answers_and_backups(self):
+        marker = self.mod / ".mwmanager-stage.json"
+        marker.write_text(json.dumps({"NEXUS_MOD_ID": "46810", "nexus_file_id": "1000001"}), encoding="utf-8")
+        first = mock_fomod._selection_identity(self.mod)
+        marker.write_text(json.dumps({"NEXUS_MOD_ID": "46810", "nexus_file_id": "1000002"}), encoding="utf-8")
+        second = mock_fomod._selection_identity(self.mod)
+        output = self.mod / "outputs"
+        mock_fomod._save_answer_file(output, first, {"fomod:0:0:0"}, [])
+        self.assertIsNone(mock_fomod._load_answer_file(output, second))
+        self.assertNotEqual(mock_fomod._option_backup_root(output, first),
+                            mock_fomod._option_backup_root(output, second))
 
     def test_selected_patch_for_purists_master_replaces_totsp_patch_option(self):
         self.mod.joinpath("TOTSP_Patch_for_Purists_5.0.6.esp").unlink()

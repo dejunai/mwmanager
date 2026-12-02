@@ -19,6 +19,24 @@ import test_gui_smoke as smoke
 
 
 class WorkflowLogicTests(unittest.TestCase):
+    def test_integrity_report_scans_in_background_and_discards_an_old_games_result(self):
+        import mwmanager_gui as gui
+        owner = types.SimpleNamespace(settings={"game_dir": "old"}, status=mock.Mock(),
+                                      _show_tool_report=mock.Mock())
+        owner._scan_for_report = types.MethodType(gui.ManagerGUI._scan_for_report, owner)
+        with mock.patch.object(gui, "run_in_background") as background, \
+                mock.patch("mwmanager_integrity.inspect") as inspect, \
+                mock.patch("mwmanager_integrity.render", return_value=["report"]):
+            gui.ManagerGUI.show_integrity_report(owner)
+            inspect.assert_not_called()
+            _, work, finished = background.call_args.args
+            self.assertEqual(work(), ["report"])
+            inspect.assert_called_once_with(gui.APP_DIR, Path("old") / "Data Files", include_untracked=False)
+            owner.settings["game_dir"] = "new"
+            finished(["report"], None)
+        owner._show_tool_report.assert_not_called()
+        self.assertFalse(owner._report_scan_running)
+
     def test_bsa_build_reports_file_progress_and_packer_wait(self):
         from major_master_deploy import _pack_assets
         with tempfile.TemporaryDirectory() as tmp:
