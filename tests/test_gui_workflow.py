@@ -739,6 +739,54 @@ class WorkflowGuiTests(unittest.TestCase):
         self.assertIn("chosen.esp", self.app.active_names)
         self.assertNotIn("new mod.esp", self.app.active_names)
 
+    def test_major_master_check_uses_only_plugins_selected_by_the_installer(self):
+        self.app.major_masters = ["Missing.esm"]
+        Path(self.app.settings["archive_downloads_dir"]).mkdir()
+        from plugin_install import deduplicate_and_order
+        items = deduplicate_and_order([
+            {"archive": "Installer.zip", "plugins": ["Optional.esp"], "rank": (0,),
+             "plugin_masters": {"Optional.esp": ["Missing.esm"]}, "has_fomod": True},
+            {"archive": "Plain.zip", "plugins": ["Plain.esp"], "rank": (1,),
+             "plugin_masters": {"Plain.esp": ["Missing.esm"]}},
+        ], set(), self.g.APP_DIR)
+        with mock.patch.object(self.g.messagebox, "askyesnocancel", return_value=True), \
+                mock.patch.object(self.app, "_run_progress_job",
+                                  side_effect=lambda _title, _initial, _worker, complete: complete(items, None)), \
+                mock.patch.object(self.app, "_show_plugin_archive_picker") as picker:
+            self.app.install_plugins()
+        installer, plain = picker.call_args.args[0]
+        self.assertFalse(installer.get("blocked", False))
+        self.assertIn("checked after options", installer["problem"])
+        self.assertTrue(plain["blocked"])
+        self.assertIn("Missing.esm", plain["problem"])
+
+        self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
+        stage = self.g.APP_DIR / "staging" / "plugins" / "Installer"
+        (stage / "Extras").mkdir(parents=True)
+        (stage / "Base.esp").write_bytes(b"TES3")
+        master = b"Missing.esm\0"
+        body = b"MAST" + struct.pack("<I", len(master)) + master
+        optional = stage / "Extras" / "Optional.esp"
+        optional.write_bytes(b"TES3" + struct.pack("<III", len(body), 0, 0) + body)
+        item = {"archive": "Installer.zip", "staging_package": str(stage), "plugins": ["Base.esp", "Optional.esp"]}
+        jobs = []
+        self.app._run_progress_job = lambda title, initial, worker, complete, **_kw: jobs.append(worker)
+        self.app._install_plugin_archives([item], accept_staged=True)
+        progress = mock.Mock()
+        progress.ask_yes_no.return_value = False
+
+        with mock.patch.object(self.g.os, "startfile", create=True), \
+                mock.patch.object(self.g, "plan_needed_archives", return_value=[]), \
+                mock.patch("plugin_install.deploy_package") as deploy:
+            self.assertTrue(jobs[0](progress)["stopped"])
+            self.assertNotIn("Optional.esp", progress.ask_yes_no.call_args.args[1])
+            progress.reset_mock()
+            optional.rename(stage / optional.name)
+            with self.assertRaisesRegex(ValueError, "must be deployed first: missing.esm"):
+                jobs[0](progress)
+            progress.ask_yes_no.assert_not_called()
+            deploy.assert_not_called()
+
     def test_plugins_deployed_with_a_master_stay_active(self):
         self.stage()
         self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])

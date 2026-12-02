@@ -1206,8 +1206,12 @@ def deduplicate_and_order(items: list[dict], installed_plugins: set[str], manage
                     deps[id(item)].add(id(parent))
     for item in filtered:
         if missing[id(item)]:
-            item["blocked"] = True
-            note = "Missing required master(s): " + ", ".join(sorted(set(missing[id(item)]), key=str.casefold))
+            names = ", ".join(sorted(set(missing[id(item)]), key=str.casefold))
+            if item.get("has_fomod") or item.get("has_bain"):
+                note = f"Master requirements are checked after options: {names}"
+            else:
+                item["blocked"] = True
+                note = f"Missing required master(s): {names}"
             item["problem"] = "; ".join(filter(None, (item.get("problem"), note)))
 
     # Stable topological ordering: requirements first, otherwise preserve the auto-install score.
@@ -1563,8 +1567,8 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
     return destination
 
 
-def staged_deployment_plugins(package: Path) -> list[str]:
-    """List plugins in the processed package, using the deployment path rules."""
+def staged_deployment_plugin_files(package: Path) -> dict[str, Path]:
+    """Map plugin destinations to their sources using the deployment path rules."""
     plugins = {}
     for base, dirs, files in os.walk(package):
         dirs[:] = [name for name in dirs if name.casefold() not in SKIP_DIRS
@@ -1577,8 +1581,8 @@ def staged_deployment_plugins(package: Path) -> list[str]:
                 continue
             rel = source.relative_to(package)
             rel = Path("..") / rel if _operation_root_kind(rel) == "game" else Path(name)
-            plugins[rel.as_posix().casefold()] = rel.as_posix()
-    return sorted(plugins.values(), key=str.casefold)
+            plugins[rel.as_posix().casefold()] = (rel.as_posix(), source)
+    return dict(sorted(plugins.values(), key=lambda item: item[0].casefold()))
 
 
 def deploy_package(package: Path, data_dir: Path, plugin_label: str,

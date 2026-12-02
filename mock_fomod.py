@@ -560,6 +560,14 @@ def _fomod_source_root(mod_dir: Path, config: Path, root: ET.Element) -> Path:
     return config.parent.parent if config.parent.name.casefold() == "fomod" else config.parent
 
 
+def _conditional_file_patterns(root):
+    for block in _xml_local(root, "conditionalFileInstalls"):
+        for pattern in _xml_local(block, "pattern"):
+            children = {child.tag.rsplit("}", 1)[-1].casefold(): child for child in pattern}
+            if "files" in children:
+                yield children.get("dependencies"), children["files"]
+
+
 def _conditional_install_payloads(mod_dir: Path, records: list[dict], chosen: set[str],
                                   installed=frozenset(), active=None, *, ranks=None) -> dict[str, Path]:
     """Files a FOMOD installs only when chosen options have set the matching flags."""
@@ -574,22 +582,11 @@ def _conditional_install_payloads(mod_dir: Path, records: list[dict], chosen: se
     source_root = _fomod_source_root(mod_dir, config, root)
     payload: dict[str, Path] = {}
     ranks = {} if ranks is None else ranks
-    for block in root.iter():
-        if block.tag.rsplit("}", 1)[-1].casefold() != "conditionalfileinstalls":
-            continue
-        for pattern in block.iter():
-            if pattern.tag.rsplit("}", 1)[-1].casefold() != "pattern":
-                continue
-            dependencies = next((child for child in pattern
-                                 if child.tag.rsplit("}", 1)[-1].casefold() == "dependencies"), None)
-            if not _fomod_dependencies_match(dependencies, flags, installed, active):
-                continue
-            files = next((child for child in pattern
-                          if child.tag.rsplit("}", 1)[-1].casefold() == "files"), None)
-            if files is not None:
-                local_ranks = {}
-                files_to_install = _fomod_payload(mod_dir, files, source_root, ranks=local_ranks)
-                _merge_fomod_files(payload, ranks, files_to_install, _fomod_priorities(local_ranks))
+    for dependencies, files in _conditional_file_patterns(root):
+        if _fomod_dependencies_match(dependencies, flags, installed, active):
+            local_ranks = {}
+            files_to_install = _fomod_payload(mod_dir, files, source_root, ranks=local_ranks)
+            _merge_fomod_files(payload, ranks, files_to_install, _fomod_priorities(local_ranks))
     return payload
 
 
@@ -723,6 +720,12 @@ def _discover_fomod(mod_dir: Path, installed: set[str], active=None) -> list[dic
                                "docs": "", "fomod_description": "", "image_path": module_image,
                                "all_payload_files": {}, "payload_files": {},
                                "option_type": "Required", "has_plugin_payload": False, "mod_dir": mod_dir})
+    if records:
+        records[0]["conditional_plugin_sources"] = {
+            source for _dependencies, files in _conditional_file_patterns(root)
+            for source in _fomod_payload(mod_dir, files, source_root).values()
+            if source.suffix.casefold() in PLUGIN_EXTS
+        }
     return records
 
 
@@ -1741,7 +1744,8 @@ def _represented_option_sources(records: list[dict]) -> set[Path]:
         payload = record.get("payload_files")
         if payload is None:
             payload = _payload_files(record)
-        for source in list(payload.values()) + list((record.get("all_payload_files") or {}).values()):
+        for source in (list(payload.values()) + list((record.get("all_payload_files") or {}).values())
+                       + list(record.get("conditional_plugin_sources", ()))):
             try:
                 represented.add(Path(source).resolve())
             except (OSError, TypeError):
@@ -4469,9 +4473,13 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
         game_files = read_ini_sections(data_files.parent / "Morrowind.ini").get("game files")
     except OSError:
         game_files = None
-    inactive = (installed - {value.casefold() for key, value in game_files
-                             if key.casefold().startswith("gamefile")}
-                if game_files is not None else set())
+    try:
+        order = (output_dir.parent / "mwmanager_sort_order.txt").read_text(encoding="utf-8-sig").splitlines()
+        active_names = {name.strip().casefold() for name in order if not name.lstrip().startswith(";")}
+    except (OSError, UnicodeError):
+        active_names = ({value.casefold() for key, value in game_files if key.casefold().startswith("gamefile")}
+                        if game_files is not None else installed)
+    inactive = installed - active_names
     # Required staged masters may still be nested under Extras before activation.
     for candidate in staging.iterdir():
         if candidate.is_dir() and candidate.name.casefold() not in STAGING_RESERVED:
@@ -4479,19 +4487,8 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
     for entry in mods.values():
         if entry.get("mod_dir"):
             installed.update(_available_staged_plugins(Path(entry["mod_dir"])))
-    # Masters later in this install batch (TR, PC, SHotN, ...) are not staged yet but will be installed.
-    try:
-        plan = json.loads((output_dir / "mwmanager_core_addon_plan.json").read_text(encoding="utf-8"))
-        planned = {m.casefold() for m in plan.get("ordered_install_masters", [])}
-    except (OSError, ValueError, AttributeError):
-        planned = set()
-    coming = _batch_selected_masters(output_dir)
-    if coming is not None:
-        # the plan lists every master the downloads scan found, also the ones unticked in Review major masters:
-        # only the masters the running batch stages are coming (CR-27 loop 1: Wares 'OAAB to Wares' / PC options
-        # deployed without OAAB_Data / Cyr_Main because the plan still listed them)
-        planned &= coming
-    installed.update(planned)
+    # Only the running, approved major-master batch can promise a master still to come.
+    installed.update(_batch_selected_masters(output_dir) or ())
     eligible = []
     for p in sorted(staging.iterdir(), key=lambda x: x.name.casefold()):
         if p.name.startswith("."):

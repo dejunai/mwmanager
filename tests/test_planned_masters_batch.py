@@ -73,11 +73,11 @@ class PlannedMastersTests(unittest.TestCase):
         self.assertIn("oaab_data.esm", seen)
         self.assertEqual(held, [])
 
-    def test_without_a_major_master_batch_the_plan_still_counts(self):
+    def test_without_an_approved_major_master_batch_the_downloads_plan_is_ignored(self):
         seen, _held = self.run_staging(lambda out: None)
-        self.assertIn("tr_mainland.esm", seen)
+        self.assertNotIn("tr_mainland.esm", seen)
         seen, _held = self.run_staging(lambda out: batch(out, ["Some.esp"], kind="plugins"))
-        self.assertIn("tr_mainland.esm", seen)
+        self.assertNotIn("tr_mainland.esm", seen)
 
     def test_batch_reader_ignores_missing_or_broken_manifests(self):
         with tempfile.TemporaryDirectory() as tmp:

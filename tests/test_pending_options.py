@@ -135,8 +135,11 @@ class PendingOptionsTests(unittest.TestCase):
             data.mkdir(parents=True)
             out = root / "outputs"
             out.mkdir()
-            (out / "mwmanager_core_addon_plan.json").write_text(json.dumps(
-                {"ordered_install_masters": ["Wares-base.esm", "TR_Mainland.esm"]}), encoding="utf-8")
+            (out / mock_fomod.ACTIVE_BATCH_FILE).write_text(json.dumps({
+                "kind": "major_masters", "packages": {
+                    "wares": {"selected_masters": ["Wares-base.esm"]},
+                    "tr": {"selected_masters": ["TR_Mainland.esm"]},
+                }}), encoding="utf-8")
             seen = []
             with mock.patch("nexus_updates.check_and_offer_update", return_value=False), \
                     mock.patch.object(mock_fomod, "_has_fomod", return_value=False), \

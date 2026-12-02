@@ -2,6 +2,7 @@
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -127,6 +128,37 @@ class ConditionalFlagInstalls(unittest.TestCase):
         package = _write_matrix(self.root, extras=False)
         _activate(package, {"Combo A"})
         self.assertFalse((package / "Textures" / "tx_sample.dds").exists())
+
+    def test_conditional_plugins_use_saved_active_order_and_do_not_appear_as_manual_choices(self):
+        package = self.root / "stage" / "Conditional"
+        data = self.root / "game" / "Data Files"
+        output = self.root / "outputs"
+        data.mkdir(parents=True)
+        (package / "fomod").mkdir(parents=True)
+        output.mkdir()
+        (data / "Current.esm").write_bytes(b"TES3")
+        (data / "Inactive.esm").write_bytes(b"TES3")
+        (data.parent / "Morrowind.ini").write_text("[Game Files]\nGameFile0=Inactive.esm\n", encoding="utf-8")
+        (self.root / "mwmanager_sort_order.txt").write_text("Current.esm\n", encoding="utf-8")
+        (output / "mwmanager_core_addon_plan.json").write_text(
+            '{"ordered_install_masters": ["Planned.esm"]}', encoding="utf-8")
+        patterns = []
+        for name in ("Current", "Inactive", "Planned"):
+            source = package / "Extras" / name / f"{name}.esp"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"TES3")
+            patterns.append(f'<pattern><dependencies><fileDependency file="{name}.esm" state="Active"/>'
+                            f'</dependencies><files><file source="Extras/{name}/{name}.esp" '
+                            f'destination="{name}.esp"/></files></pattern>')
+        (package / "fomod" / "ModuleConfig.xml").write_text(
+            "<config><conditionalFileInstalls><patterns>" + "".join(patterns)
+            + "</patterns></conditionalFileInstalls></config>", encoding="utf-8")
+
+        with mock.patch("nexus_updates.check_and_offer_update", return_value=False), \
+                mock.patch.object(mock_fomod, "_show_selector", return_value={"fomod:required"}) as selector:
+            mock_fomod.process_staging(package.parent, data, output)
+        self.assertEqual([row["key"] for row in selector.call_args.args[1]], ["fomod:required"])
+        self.assertEqual({file.name for file in package.glob("*.esp")}, {"Current.esp"})
 
     def test_patterns_resolve_after_tidy_moves_the_fomod_and_sources_into_extras(self):
         package = _write_matrix(self.root, extras=True)

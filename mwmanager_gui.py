@@ -3043,10 +3043,12 @@ class ManagerGUI(tk.Tk):
                 Path(self.settings["game_dir"]) / "Data Files")}
             for item in items:
                 note = major_master_note(item.get("plugin_masters", {}), major_keys, installed_now)
-                if note:
+                if item.get("has_fomod") or item.get("has_bain"):
+                    note = ""
+                elif note:
                     item["blocked"] = True
-                    if note not in (item.get("problem") or ""):
-                        item["problem"] = "; ".join(filter(None, (item.get("problem"), note)))
+                if note and note not in (item.get("problem") or ""):
+                    item["problem"] = "; ".join(filter(None, (item.get("problem"), note)))
             unsafe_items = [item for item in items
                             if item.get("blocked_payloads") and not item.get("payload_choice")]
             if unsafe_items:
@@ -3216,6 +3218,7 @@ class ManagerGUI(tk.Tk):
         activated = []                     # committed activations, including earlier batches of a paused job
         missing_needs = []                  # held-option needs not in the downloads: offer a search after the job
         merged_now = list(self.merge_inputs)
+        major_keys = {name.casefold() for name in self.major_masters}
         py = self._console_python()
         quiet = {}
         if os.name == "nt":
@@ -3329,13 +3332,25 @@ class ManagerGUI(tk.Tk):
                     os.startfile(str(staging_root))
                 except (AttributeError, OSError):
                     pass
-                from plugin_install import staged_deployment_plugins
+                from major_master_deploy import esm_master_names
+                from plugin_install import staged_deployment_plugin_files
+                installed = {name.casefold() for name in plugins_in_data(data_dir)}
+                manifests = {package: staged_deployment_plugin_files(package) for package, _label in pending}
+                package_plugins = {package: [name for name in plugins if "/" not in name]
+                                   for package, plugins in manifests.items()}
+                available = installed | {name.casefold() for names in package_plugins.values() for name in names}
                 contents = []
-                package_plugins = {}
                 for package, label in pending:
-                    plugins = staged_deployment_plugins(package)
-                    package_plugins[package] = [name for name in plugins if "/" not in name]
-                    contents.append(f"{label}\n" + "\n".join(f"  • {name}" for name in plugins or ["No plugins"]))
+                    plugins = manifests[package]
+                    requirements = {name: sorted(esm_master_names(plugins[name])) for name in package_plugins[package]}
+                    note = major_master_note(requirements, major_keys, installed)
+                    if note:
+                        raise ValueError(f"{label}: {note}")
+                    missing = sorted({master for masters in requirements.values() for master in masters
+                                      if master not in available})
+                    if missing:
+                        raise ValueError(f"{label}: Missing required master(s): {', '.join(missing)}")
+                    contents.append(f"{label}\n" + "\n".join(f"  • {name}" for name in (list(plugins) or ["No plugins"])))
                 proceed = progress.ask_yes_no(
                     "Review staged mods before deployment",
                     f"Plugin files in the next batch of {len(pending)} mod(s):\n\n"
