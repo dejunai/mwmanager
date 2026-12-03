@@ -1,5 +1,5 @@
 --[[
-    mwconsole quick toggles: ResetActors, ToggleCollision, ToggleMenus on keys. Off by default with no keys bound.
+    mwconsole quick toggles: ResetActors, ToggleCollision, ToggleMenus and clearing stuck combat on keys. Off by default with no keys bound.
     Never fire while typing or in any menu (tes3.menuMode() covers the console and every text field), and only on an
     exact modifier match. Style "press": one press runs the command. Style "hold": key-down runs it, key-up runs it
     again (collision and menus only), so the state can't drift.
@@ -9,10 +9,25 @@ local guard = require("mwconsole.guard")
 
 local toggles = {}
 
+--- the engine can leave the player "in combat" (no resting, no saving near enemies) after every fight is over: some
+--- actor, often one far away or in a cell no longer loaded, keeps the player on its hostile list. Every actor on the
+--- player's hostile list stops fighting, then the player; one that really is hostile and sees you starts again.
+function toggles.clearCombat()
+    local mp = tes3.mobilePlayer
+    if not mp then return end
+    local actors = {}
+    for _, actor in ipairs(mp.hostileActors) do actors[#actors + 1] = actor end    -- copy: stopCombat edits the list
+    for _, actor in ipairs(actors) do actor:stopCombat(true) end
+    mp:stopCombat(true)
+    tes3.messageBox("Combat cleared (%d actor%s).", #actors, #actors == 1 and "" or "s")
+end
+
 toggles.LIST = {
     { key = "ra", command = "ResetActors", hold = false, label = "Reset actors" },
     { key = "tcl", command = "ToggleCollision", hold = true, label = "Toggle collision" },
     { key = "tm", command = "ToggleMenus", hold = true, label = "Toggle HUD" },
+    { key = "cc", fn = toggles.clearCombat, hold = false, label = "Clear stuck combat",
+      what = "stops combat for every actor fighting you, then you (they start again if really hostile)" },
 }
 
 local registered = { down = false, up = false }
@@ -47,7 +62,7 @@ function toggles.onKeyDown(e)
     if not config.enabled or not config.toggles.on or blocked() then return end
     for _, t in ipairs(toggles.LIST) do
         if matches(t, e) and not held[t.key] then
-            guard.run("run " .. t.command, toggles.run, t.command)
+            if t.fn then guard.run(t.label, t.fn) else guard.run("run " .. t.command, toggles.run, t.command) end
             if config.toggles.style == "hold" and t.hold then held[t.key] = true end
         end
     end

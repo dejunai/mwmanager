@@ -23,6 +23,8 @@
     setting needs a restart. When it is off, nothing is registered here.
 ]]--
 
+local logInfo = require("suitelog").info
+
 local config = require("mwexitguard.config")
 
 local this = {}
@@ -104,7 +106,7 @@ function this.onLoad(e)
     if e.newGame ~= true or not active() then return end
     toast()
     pcall(restoreMainMenu)
-    mwse.log("[mwexitguard] New Game blocked: a game was already loaded in this session; restart Morrowind.")
+    logInfo("[mwexitguard] New Game blocked: a game was already loaded in this session; restart Morrowind.")
     return false
 end
 
@@ -120,7 +122,7 @@ function this.init()
     event.register("loaded", this.onLoaded)
     event.register("uiActivated", this.onUiActivated, { filter = MENU })
     event.register("menuEnter", this.onMenuEnter)
-    mwse.log("[mwexitguard] New Game will be blocked once a game is loaded (restart Morrowind to start another).")
+    logInfo("[mwexitguard] New Game will be blocked once a game is loaded (restart Morrowind to start another).")
     return true
 end
 

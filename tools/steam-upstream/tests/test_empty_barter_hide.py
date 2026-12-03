@@ -80,6 +80,7 @@ tes3 = {
   end,
   checkMerchantTradesItem = function(p)
     local item, ref = p.item, p.reference
+    if item and item.objectType == OT.leveledItem then LIST_ASKED = (LIST_ASKED or 0) + 1; error("Invalid item parameter provided: Can't be nil.") end
     local actor = ref and (ref.object or ref.baseObject or ref) or p.actor
     if actor and actor.tradesItemType and item and item.objectType then
       return actor:tradesItemType(item.objectType)
@@ -114,7 +115,8 @@ local gold = { id = "gold_001", objectType = OT.miscItem, isGold = true, name = 
 local goldLoose = { id = "gold_100", objectType = OT.miscItem, name = "100 Gold" }
 local boundSword = { id = "bound_longsword", objectType = OT.weapon, name = "Bound Longsword" }
 local sword = { id = "iron longsword", objectType = OT.weapon, name = "Iron Longsword" }
-local leveled = { id = "l_m_potion", objectType = OT.leveledItem, name = "Potion list" }
+local potion = { id = "p_restore_health_s", objectType = OT.alchemy, name = "Potion" }
+local leveled = { id = "l_m_potion", objectType = OT.leveledItem, name = "Potion list", list = { { object = potion } } }
 
 local function trader(opts)
   opts = opts or {}
@@ -344,6 +346,20 @@ mobile = trader({ gold = 0, inventory = { { object = leveled, count = 1 } } })
 menu = makeMenu(mobile)
 fire("uiActivated", { element = menu })
 check(not hid(menu), "a leveled item counts as current stock")
+
+-- The engine takes real items only. Keep Barter if any entry can be sold.
+destroyed = 0
+mobile = trader({ gold = 0, inventory = { { object = leveled, count = 1 } }, trades = { [OT.clothing] = true } })
+menu = makeMenu(mobile)
+fire("uiActivated", { element = menu })
+check(hid(menu), "a leveled list of potions is no stock for a merchant who trades no potions")
+local stock = { objectType = OT.leveledItem, list = { { object = potion }, { object = leveled } } }
+stock.list[2].object = { objectType = OT.leveledItem, list = { { object = { id = "robe", objectType = OT.clothing } } } }
+mobile = trader({ gold = 0, inventory = { { object = stock, count = 1 } }, trades = { [OT.clothing] = true } })
+menu = makeMenu(mobile)
+fire("uiActivated", { element = menu })
+check(not hid(menu), "a later nested tradeable entry keeps Barter visible")
+check(LIST_ASKED == nil, "the engine is never asked about a leveled list (it logs an error each time)")
 
 -- Nil gold is not treated as zero: keep Barter.
 destroyed = 0

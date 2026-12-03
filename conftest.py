@@ -22,6 +22,9 @@ os.environ.setdefault("MWMANAGER_JOURNAL_REDIRECT", tempfile.mkdtemp(prefix="mwm
 ROOT = Path(__file__).resolve().parent
 UP = ROOT / "tools" / "steam-upstream"
 UP_TESTS = UP / "tests"
+LUAJIT = ROOT / "tools" / "luajit" / "luajit.exe"
+if os.name == "nt" and LUAJIT.is_file():
+    os.environ.setdefault("MWMANAGER_LUAJIT", str(LUAJIT))
 NAMES = {p.stem for p in UP.glob("*.py")} | {"conftest"}
 _sets = {"mwm": {}, "up": {}}
 _state = {"side": "mwm", "split": False}

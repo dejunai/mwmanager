@@ -795,6 +795,8 @@ def mip_pairs(A, tree, data_dir, m, cache, generated=(), ini_path=None, game_dir
     for existing models is covered here (tidy only judges a mod's textures by its own models).
     Returns (loose [(rel under Data Files, full, [models])], in_bsa [(rel, bsa name, [models])], stats)."""
     rules = mip_rules(game_dir)
+    relative = MP.relative_to(data_dir)
+    root = os.path.join(os.path.normcase(os.path.abspath(data_dir)), "")
     taf = read_try_archive_first(ini_path)
     bsas = list(getattr(A, "bsa_paths", ()))
     st_of = tree.stat if tree is not None else os.stat
@@ -817,10 +819,9 @@ def mip_pairs(A, tree, data_dir, m, cache, generated=(), ini_path=None, game_dir
         tn = []
         if win[0] == "loose":
             full = win[1]
-            root = os.path.normcase(os.path.abspath(data_dir)) + os.sep
             if os.path.normcase(os.path.abspath(full)).startswith(root):
                 try:
-                    f = model_facts_cached(cache, norm_rel(os.path.relpath(full, data_dir)), full, st_of(full), m,
+                    f = model_facts_cached(cache, norm_rel(relative(full)), full, st_of(full), m,
                                            generated, need_tn=True)
                 except OSError:
                     f = None
@@ -858,7 +859,7 @@ def mip_pairs(A, tree, data_dir, m, cache, generated=(), ini_path=None, game_dir
             except OSError:
                 continue
             if needs_mips(tf):
-                loose_out.append((os.path.relpath(full, data_dir), full, users[trel]))
+                loose_out.append((relative(full), full, users[trel]))
         else:
             b, off, size = win[1]
             tf = bsa_texture_facts(cache, b, off, size, trel, m)
@@ -1096,37 +1097,23 @@ def _asset_top_dirs(data_dir, tops):
         yield want[key], fn, full
 
 
-def _walk(data_dir, tops):
-    """Each file under the asset tops of data_dir: (canonical top, relative path, full path).
+def _walk(data_dir, tops, empty_dirs=None):
+    """Yield (canonical top, relative path, full path) for files under the asset tops.
 
-    Tops are matched by exact name or by ascii_name(), so a non-ASCII spelling of an asset
-    folder is walked."""
+    Tops are matched by exact name or by ascii_name(). When requested, collect empty
+    directories whose relative path needs an ASCII rename during the same walk.
+    """
+    relative = MP.relative_to(data_dir)
     for top, _fn, folder in _asset_top_dirs(data_dir, tops):
         for dp, ds, fs in os.walk(folder):
+            if empty_dirs is not None and not ds and not fs:
+                rel = relative(dp)
+                if not rel.isascii():
+                    empty_dirs.append((rel, dp))
             ds[:] = [d for d in ds if d.lower() not in (".orphaned", "off")]
             for f in fs:
                 full = os.path.join(dp, f)
-                yield top, os.path.relpath(full, data_dir), full
-
-
-def _walk_empty_dirs(data_dir, tops):
-    """Empty directories under the asset tops of data_dir, including an empty non-ASCII top.
-
-    Off and .Orphaned trees are skipped. A path is yielded when listdir is empty and the
-    relative path has a non-ASCII character (a plain empty Meshes folder is left alone)."""
-    for top, _fn, folder in _asset_top_dirs(data_dir, tops):
-        for dp, ds, _fs in os.walk(folder):
-            ds[:] = [d for d in ds if d.lower() not in (".orphaned", "off")]
-            try:
-                if os.listdir(dp):
-                    continue
-            except OSError:
-                continue
-            rel = os.path.relpath(dp, data_dir)
-            if rel in (".", os.curdir):
-                continue
-            if any(ord(c) > 127 for c in rel):
-                yield top, rel, dp
+                yield top, relative(full), full
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1157,17 +1144,24 @@ def _tga_width(path):
 
 
 def _tga_read(data):
-    """(width, height, bytes per pixel, rows top to bottom) of an uncompressed or RLE true-colour TGA."""
+    """(width, height, bytes per pixel, rows top to bottom) of an uncompressed or RLE TGA: true-colour (24/32-bit),
+    or 8-bit with a 24/32-bit colour map (palette), expanded to the palette's colours."""
     id_len, cmap_type, kind = data[0], data[1], data[2]
-    cmap_len, cmap_depth = struct.unpack_from("<H", data, 5)[0], data[7]
+    first, cmap_len, cmap_depth = struct.unpack_from("<HHB", data, 3)
     w, h = struct.unpack_from("<HH", data, 12)
     depth, desc = data[16], data[17]
-    if cmap_type or kind not in (2, 10) or depth not in (24, 32):
-        raise ValueError(f"not a 24/32-bit true-colour TGA (type {kind}, {depth} bits)")
+    paletted = kind in (1, 9) and cmap_type == 1 and depth == 8 and cmap_depth in (24, 32)
+    if not paletted and (cmap_type or kind not in (2, 10) or depth not in (24, 32)):
+        raise ValueError(f"not a 24/32-bit true-colour or 8-bit palette TGA (type {kind}, {depth} bits)")
     bpp = depth // 8
-    pos = 18 + id_len + cmap_len * ((cmap_depth + 7) // 8)
+    pos = 18 + id_len                         # true colour: no colour map, its spec fields are junk if set
+    palette = None
+    if paletted:
+        eb = cmap_depth // 8
+        palette = [data[pos + i * eb:pos + (i + 1) * eb] for i in range(cmap_len)]
+        pos += cmap_len * eb
     need = w * h * bpp
-    if kind == 2:
+    if kind in (1, 2):
         pixels = data[pos:pos + need]
     else:
         out = bytearray()
@@ -1182,6 +1176,10 @@ def _tga_read(data):
                 out += data[pos:pos + count * bpp]
                 pos += count * bpp
         pixels = bytes(out[:need])
+    if palette is not None:
+        if pixels and (min(pixels) < first or max(pixels) - first >= len(palette)):
+            raise ValueError("a pixel's colour index is outside the colour map")
+        pixels, bpp = b"".join(palette[i - first] for i in pixels), eb
     rows = [pixels[i * w * bpp:(i + 1) * w * bpp] for i in range(h)]
     if not desc & 0x20:                       # stored bottom row first
         rows.reverse()
@@ -2205,6 +2203,28 @@ def _plan_ascii(rel, full, root, data_dir, issues, fixes, is_dir=False):
     fixes.append(("ascii", full, rel, new_rel))
 
 
+def _image_size(path):
+    """(width, height, bits per pixel) of a TGA or BMP, zeros when unreadable."""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(30)
+        if path.lower().endswith(".bmp"):
+            w, ht = struct.unpack_from("<ii", h, 18)
+            return w, abs(ht), struct.unpack_from("<H", h, 28)[0]
+        return struct.unpack_from("<HH", h, 12) + (h[16],)
+    except (OSError, struct.error):
+        return 0, 0, 0
+
+
+def _dds_exists(full, rel, data_dir, bsa_names):
+    """Whether a .dds at rel ('textures\\...dds') exists beside `full`, in a BSA, or in Data Files / staging."""
+    if os.path.exists(os.path.splitext(full)[0] + ".dds") or (bsa_names and rel in bsa_names):
+        return True
+    if isinstance(data_dir, MS.StagedData):
+        return data_dir.exists(rel)
+    return bool(data_dir) and os.path.exists(os.path.join(data_dir, rel))
+
+
 def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
     """(issues [(severity, rel, message)], fixes [(kind, full, rel, job)]) for one mod folder. data_dir and
     bsa_meshes (lowercase paths under Meshes in every BSA) let an animation's model be found elsewhere.
@@ -2260,7 +2280,8 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
                 rec["f"] = facts
             rec.update(pending[5])             # a texture's facts ("t"), mipmaps missing but not needed ("m")
             cache.put(key, stamp, rec)
-    for top, rel, full in _walk(root, tops):
+    empty_dirs = []
+    for top, rel, full in _walk(root, tops, empty_dirs):
         settle()
         pending = None
         low = rel.lower()
@@ -2274,7 +2295,8 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
         got = cache.get(key, stamp)
         if got is not None and got.get("c") and (top != "splash" or got.get("sr") == splash_rule()) \
                 and not (top in TEX_DIRS and _over_texture_cap(got.get("t"), m)) \
-                and not (low.endswith(".nif") and "past" not in (got.get("f") or {})):   # from before that check
+                and not (low.endswith(".nif") and "past" not in (got.get("f") or {})) \
+                and not (top == "textures" and low.endswith((".tga", ".bmp")) and "d" not in got):   # from before that check
             if top == "meshes":
                 tn = (got.get("f") or {}).get("tn")
                 if tn is None and low.endswith(".nif"):        # an older record: the model is read once
@@ -2339,6 +2361,28 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
                 continue
             issues += [(s, rel, t) for s, t in msgs]
             if job:
+                fixes.append(("tex", full, rel, job))
+        elif top == "textures" and low.endswith((".tga", ".bmp")):
+            # the game loads a .dds of the same name in its place: a world model's TGA/BMP gets a DXT DDS with
+            # mipmaps beside it, unless a .dds of that name exists anywhere (it would change what is shown)
+            pending[5]["d"] = 1
+            if _dds_exists(full, os.path.splitext(_dfrel(rel))[0] + ".dds", data_dir, bsa_meshes):
+                pass
+            elif not want_mips(rel):
+                pending[5]["m"] = True
+                if stats is not None:
+                    stats["mips_skipped"] = stats.get("mips_skipped", 0) + 1
+            else:
+                w, h, bpp = _image_size(full)
+                job = {"convert": ".dds", "alpha": bpp == 32}
+                pw, ph = _pow2(w), _pow2(h)
+                while max(pw, ph) > m.TEXTURE_MAX_EDGE:
+                    pw, ph = max(4, pw // 2), max(4, ph // 2)
+                if w and (pw, ph) != (w, h):
+                    job["size"] = (pw, ph)
+                issues.append(("WARN", rel, f"{low[-3:].upper()} a world model draws, without mipmaps (shimmers at a "
+                                            f"distance) -> a DXT DDS with mipmaps, which the game loads in its "
+                                            f"place (the original kept in Off)"))
                 fixes.append(("tex", full, rel, job))
         elif top == "meshes" and low.endswith((".nif", ".kf")):
             try:
@@ -2443,7 +2487,12 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
                 issues.append(("WARN", rel, ", ".join(why) + " -> converted"))
                 fixes.append(("snd", full, rel, job))
     settle()
-    for _top, rel, full in _walk_empty_dirs(root, tops):
+    for rel, full in empty_dirs:
+        try:
+            if os.listdir(full):
+                continue
+        except OSError:
+            continue
         _plan_ascii(rel, full, root, data_dir, issues, fixes, is_dir=True)
     cache.flush()
     return issues, fixes
@@ -2846,7 +2895,7 @@ def apply_folder(root, fixes, m, game_dir, plugin_name, data_dir=None, run_id=No
                     os.makedirs(tmp, exist_ok=True)
                     a = [texconv, "-nologo", "-y", "-dx9", "-o", tmp, "-m", "1" if job.get("nomips") else "0"]
                     if job.get("convert"):
-                        a += ["-ft", job["convert"][1:], "-f", "BC3_UNORM"]
+                        a += ["-ft", job["convert"][1:], "-f", "BC3_UNORM" if job.get("alpha", True) else "BC1_UNORM"]
                     if job.get("dxt"):
                         a += ["-f", "BC3_UNORM" if job.get("alpha", True) else "BC1_UNORM"]
                     w, h = job.get("size") or (None, None)
@@ -2861,6 +2910,16 @@ def apply_folder(root, fixes, m, game_dir, plugin_name, data_dir=None, run_id=No
                     res = run_tool(a + [full])
                     out = os.path.join(tmp, os.path.splitext(os.path.basename(full))[0] + job["convert"]
                                        if job.get("convert") else os.path.basename(full))
+                    if (res.returncode or not os.path.exists(out)) and full.lower().endswith(".tga"):
+                        # texconv refuses some TGAs (junk colour-map fields): read it ourselves, hand it a clean copy
+                        try:
+                            clean = os.path.join(tmp, "clean", os.path.basename(full))
+                            os.makedirs(os.path.dirname(clean), exist_ok=True)
+                            with open(clean, "wb") as f:
+                                f.write(_tga_write(*_tga_read(data)))
+                            res = run_tool(a + [clean])
+                        except (ValueError, IndexError, struct.error):
+                            pass
                     if res.returncode or not os.path.exists(out):
                         skipped.append(f"{rel} (texconv: {(res.stdout + res.stderr).strip()[-100:]})")
                         continue
@@ -2900,8 +2959,15 @@ def apply_folder(root, fixes, m, game_dir, plugin_name, data_dir=None, run_id=No
                 os.remove(full)
                 done += 1
                 continue
-            if kind == "tex" and job.get("keep"):        # the original stays; only the DDS beside it is new
-                m.replace_asset_in_place(os.path.splitext(full)[0] + job["convert"], new)
+            if kind == "tex" and job.get("convert"):     # a TGA/BMP: the DDS takes its place, the original goes to Off
+                target = os.path.splitext(full)[0] + job["convert"]
+                if os.path.exists(target):
+                    skipped.append(f"{rel} (a {job['convert'][1:].upper()} of that name exists already)")
+                    continue
+                _backup_in_mod(root, orig_rel.get(full, rel), full, plugin_name, FEATURE_OF[kind])
+                with open(target, "wb") as f:
+                    f.write(new)
+                os.remove(full)
                 done += 1
                 continue
             # only the original is kept: a backup that exists already (an earlier fix of this run, or a run

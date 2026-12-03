@@ -28,7 +28,7 @@ local defaults = {
         vfxWords = "vfx, magic, shield, spell, aura, effect",
         logToMWSE = false,
     },
-    toggles = { on = false, style = "press", ra = {}, tcl = {}, tm = {} },   -- keys unbound
+    toggles = { on = false, style = "press", ra = {}, tcl = {}, tm = {}, cc = {} },   -- keys unbound
     compat = { useMwcompanions = true, useMwexitguard = true },
     userScripts = { on = false, safeMode = true, allowOverride = false, maxInstructions = 5,
                     inlineLimit = 500, warningShown = false, consoleWarned = false, unsafeWarned = false },

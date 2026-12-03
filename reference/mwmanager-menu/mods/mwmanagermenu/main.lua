@@ -10,6 +10,8 @@
     mwhangwatch has no tab of its own: its settings are in mwguard's "Guard & Hang Watch" menu.
 ]]
 
+local logInfo = require("suitelog").info
+
 local NAME = "MW Conflict Tools"
 local PER_ROW = 4
 -- The game supplies these slots. Font replacers can override them in Morrowind.ini.
@@ -21,7 +23,7 @@ local tabLabels = {
     mwwarnsuppression = "Warnings", mwconsole = "Console", mwpluginpatches = "Patches",
     mwfloatfix = "Floating Items", mwcollide = "Doubled Objects", mwstranded = "Stranded Objects",
     mwperformers = "Performers", mwinfoloop = "Dialogue Loops", mwsoundguard = "Sound Guard",
-    mwsoundfix = "Sound Repairs", mwguard = "Guard & Watch", mwexitguard = "Exit Guard",
+    mwscriptfix = "Script Repairs", mwguard = "Guard & Watch", mwexitguard = "Exit Guard",
     mwquicktoggle = "Quick Keys", mwcustomclasspersistence = "Custom Classes",
     mwcriminal = "Crime & Locks", mwcompanions = "Companions",
     mwdialogtrace = "Dialogue Trace",
@@ -66,7 +68,7 @@ end
 local SUITE = {
     "mwsaveguard", "mwteleportguard", "mwmouseguard", "mwwarnsuppression",
     "mwconsole", "mwpluginpatches", "mwfloatfix", "mwcollide", "mwstranded",
-    "mwperformers", "mwinfoloop", "mwsoundguard", "mwsoundfix", "mwguard",
+    "mwperformers", "mwinfoloop", "mwsoundguard", "mwscriptfix", "mwguard",
     "mwexitguard", "mwquicktoggle", "mwcustomclasspersistence",
     "mwcriminal", "mwcompanions", "mwdialogtrace",
 }
@@ -226,7 +228,7 @@ event.register("modConfigReady", function()
         end
         combined.template = aggregate
         register(NAME, combined)
-        mwse.log("[mwmanagermenu] %d suite mod(s) under one Mod Config Menu entry: %s", table.size(captured), NAME)
+        logInfo("[mwmanagermenu] %d suite mod(s) under one Mod Config Menu entry: %s", table.size(captured), NAME)
     end
 end, { priority = -1000 })
 

@@ -891,6 +891,22 @@ class TidySteps(unittest.TestCase):
         self.assertIn("review the new plan", lowered, out)
         self.assertEqual(self.files(), start)
 
+    def test_force_plan_cannot_apply_a_plan_from_older_tools(self):
+        rc, out = self.run_tidy()
+        self.assertEqual(rc, 0, out)
+        plan = Path(self.t.PLAN)
+        reviewed = plan.read_text(encoding="utf-8")
+        stamp = self.t.plan_stamp(reviewed)
+        self.assertEqual(stamp, self.t.tools_stamp())
+        plan.write_text(reviewed.replace(self.t.STAMP_PREFIX + stamp,
+                                         self.t.STAMP_PREFIX + "vortex_tidy older code"), encoding="utf-8")
+        start = self.files()
+        rc, out = self.run_tidy("--apply", "--yes", "--force-plan")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("the plan was made by vortex_tidy older code", out)
+        self.assertEqual(self.files(), start)
+        self.assertEqual(self.t.plan_stamp(plan.read_text(encoding="utf-8")), stamp)
+
     def test_options_cannot_skip_the_review(self):
         with self.assertRaises(SystemExit):
             with contextlib.redirect_stderr(io.StringIO()):

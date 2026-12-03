@@ -7,6 +7,8 @@
     is hidden while picked).
 --]]
 
+local logInfo = require("suitelog").info
+
 local config = require("mwpluginpatches.config")
 
 local this = {}
@@ -93,7 +95,7 @@ function this.init()
     -- after Graphic Herbalism's own handlers (priority 0), which reset a restocked herb
     event.register("cellChanged", onCellChanged, { priority = -100 })
     event.register("referenceActivated", onReferenceActivated, { priority = -100 })
-    mwse.log("[mwpluginpatches] Graphic Herbalism respawn delay patch active (cooldown: %d days).", respawnDays())
+    logInfo("[mwpluginpatches] Graphic Herbalism respawn delay patch active (cooldown: %d days).", respawnDays())
 end
 
 this.enforce = enforce                                 -- for tests

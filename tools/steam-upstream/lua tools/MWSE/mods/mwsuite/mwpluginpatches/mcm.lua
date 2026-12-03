@@ -241,24 +241,29 @@ mabrCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "mabrDistSuppressionEnabled", table = config }),
 })
 
--- SECTION 11: CLEAN TALES OF SEYDA NEEN
-local talesCategory = quests:createCategory(string.format("Clean Tales of Seyda Neen: Dialogue Fix%s",
-    getStatusText(config.isTalesOfSeydaNeenActive())))
+-- SECTION 11: QUEST TIDY
+local questTidyCategory = quests:createCategory("Quest Tidy (all quest plugins)")
 
-talesCategory:createYesNoButton({
-    label = "Filter 'Illegible Handwriting' Topic",
-    description = "Once you have finished the message-in-a-bottle quest, people stop offering the 'illegible handwriting' topic. If you started the quest while the topic was hidden, you get the topic back. Needs a restart.",
-    variable = mwse.mcm.createTableVariable({ id = "talesHandwritingFixEnabled", table = config }),
+questTidyCategory:createYesNoButton({
+    label = "Hide Finished Quests' Topics, Close Quests No One Can Finish",
+    description = "A topic that only one quest teaches and talks about stops being offered once that quest is "
+        .. "finished. A started quest that only named people can finish is closed when all of them are dead, "
+        .. "or have been taken out of the world for three game days (another plugin removed them); it opens "
+        .. "again if one of them comes back. Both lists come from MWSE\\config\\mwpluginpatches_quests.json, "
+        .. "which mwdialog_check --fix writes from your load order. No plugin is edited. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "questTidyEnabled", table = config }),
 })
 
--- SECTION 11b: BITTER AND BLIGHTED
-local bitterCategory = quests:createCategory(string.format("Bitter and Blighted: Dialogue Fix%s",
-    getStatusText(config.isBitterAndBlightedActive())))
+local typoCategory = quests:createCategory("Typo Fixes (all plugins)")
 
-bitterCategory:createYesNoButton({
-    label = "Hide 'Abaesen-Pulu Egg Mine' Topic After the Quest",
-    description = "Once you have finished Bitter and Blighted (cured the queen, killed her, or turned Arrille down), people in Seyda Neen stop offering the 'Abaesen-Pulu Egg Mine' topic. Needs a restart.",
-    variable = mwse.mcm.createTableVariable({ id = "bitterAndBlightedTopicFixEnabled", table = config }),
+typoCategory:createYesNoButton({
+    label = "Fix Dialogue and Journal Typos",
+    description = "Corrects misspelled dialogue and journal lines as the game shows them; no plugin is edited. "
+        .. "The suite's fixes are in Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\typos.txt (replaced when the "
+        .. "suite is updated). Add your own to Data Files\\MWSE\\config\\mwpluginpatches_typos.txt, one per line: "
+        .. "plugin | topic | wrong text | right text (the file explains it, and is never overwritten). A fix only "
+        .. "changes a line that still comes from that plugin and still holds the wrong text. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "textFixesEnabled", table = config }),
 })
 
 -- SECTION 11c: GUILD OF VAMPIRE HUNTERS
@@ -277,6 +282,13 @@ mertaCategory:createYesNoButton({
         .. "and from speakers whose script has a NoLore local, as vanilla rumors are. Guild of Vampire "
         .. "Hunters' files are not edited. Off unless that plugin is installed. Needs a restart.",
     variable = mwse.mcm.createTableVariable({ id = "killMertaFixEnabled", table = config }),
+})
+
+page:createOnOffButton({
+    label = "Skip missing SSQN quest icons",
+    description = "Uses SSQN's normal fallback icon when a configured quest icon is missing. "
+        .. "Icons supplied as loose files or in archives still work. Restart after changing this setting.",
+    variable = mwse.mcm.createTableVariable({ id = "ssqnIconsEnabled", table = config }),
 })
 
 -- SECTION 12: TRAINER LOG
@@ -329,6 +341,22 @@ gitdLightsCategory:createYesNoButton({
         .. "window light is unchanged. Glow in the Dahrk's files are not edited. Off unless Glow in the Dahrk is "
         .. "installed. Needs a restart.",
     variable = mwse.mcm.createTableVariable({ id = "gitdWindowLightsEnabled", table = config }),
+})
+
+-- Let There Be Darkness: rebuilt interiors (patches/ltbdRebuiltCells)
+local ltbdCategory = behavior:createCategory(string.format("Let There Be Darkness: Rebuilt Interiors%s",
+    getStatusText(config.isLetThereBeDarknessInstalled())))
+
+ltbdCategory:createYesNoButton({
+    label = "Rebuilt Interiors Keep Their Own Lighting",
+    description = "Let There Be Darkness sets each interior's ambient, fog and sun colour from its own table "
+        .. "by place name, made for the place as the original game builds it. Where mwdialog_check's Cell "
+        .. "Fixes uses another mod's rebuilt version of a place, those colours light a different room, so "
+        .. "parts of it go too dark and its lamps glare. With this on, those places are taken out of the "
+        .. "table and Let There Be Darkness scales the rebuilt room's own colours with its sliders, as it "
+        .. "does for any place not in its table. Let There Be Darkness's files are not edited. Off unless "
+        .. "Let There Be Darkness is installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "ltbdRebuiltCellsEnabled", table = config }),
 })
 
 -- Store Entrance Chimes: ring on exit
@@ -397,6 +425,45 @@ itHoursCategory:createYesNoButton({
         .. "alone. Immersive Travel's files are not edited. Off unless Immersive Travel is "
         .. "installed. Needs a restart.",
     variable = mwse.mcm.createTableVariable({ id = "immersiveTravelHoursEnabled", table = config }),
+})
+
+-- Immersive Travel: no fights reach the player during a trip
+local erCategory = behavior:createCategory("Enchanting Realism: No Paralysis From Enchanters")
+
+erCategory:createYesNoButton({
+    label = "Take Back Spells That Act Just by Being Had",
+    description = "To fill the enchanting menu, Enchanting Realism gives you every Magicka Expanded spell while you "
+        .. "ask an enchanter, including ones that aren't cast: the Weather Magic pack's Ash Shell Paralysis is a "
+        .. "disease, and it froze the player after the conversation. With this on, any disease, ability, curse or "
+        .. "blight it gives is taken back at once; the castable spells stay for the menu. Its files are not edited. "
+        .. "Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "enchantingRealismSpellsEnabled", table = config }),
+})
+
+local rnhCategory = behavior:createCategory("Robe-n-Hood: Keep Given Helmets")
+
+rnhCategory:createYesNoButton({
+    label = "Never Remove a Helmet That Isn't Robe-n-Hood's",
+    description = "Robe-n-Hood removes, and so deletes, whatever helmet an NPC wears when it decides the NPC "
+        .. "never owned one, then puts on a hood or weather hat. A helmet you gave a companion vanished that way. "
+        .. "With this on, an NPC wearing a helmet that isn't one of Robe-n-Hood's hoods or weather hats is marked as "
+        .. "owning it, so Robe-n-Hood leaves it on (and adds no hat over it). Robe-n-Hood's files are not edited. "
+        .. "Helmets already lost don't come back. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "robenHoodHelmetsEnabled", table = config }),
+})
+
+local itBubbleCategory = behavior:createCategory(string.format("Immersive Travel: Safe Trips%s",
+    getStatusText(config.isImmersiveTravelInstalled())))
+
+itBubbleCategory:createYesNoButton({
+    label = "Calm Hostile Actors Near the Mount",
+    description = "Immersive Travel (rfuzzo) takes away fighting and activating while you ride a silt strider, "
+        .. "boat, or other mount, but an actor that is already fighting (a cliff racer, say) can still attack you. "
+        .. "With this on, while a trip is in progress any actor within about half a cell of you, or hostile to "
+        .. "you, gets Fight 0 and its combat stopped. Its own Fight comes back when the trip ends or it is left "
+        .. "behind. Your companions and Immersive Travel's own crew and passengers are left alone. Immersive "
+        .. "Travel's files are not edited. Off unless Immersive Travel is installed. Needs a restart.",
+    variable = mwse.mcm.createTableVariable({ id = "immersiveTravelBubbleEnabled", table = config }),
 })
 
 -- Potion drinking sound: gulp samples, or the game's Drink sound

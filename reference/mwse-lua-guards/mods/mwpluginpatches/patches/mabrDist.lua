@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Mabrigash Distribution's mabDist script hands out the helmets once and sets gv_mabrDist to 1, showing a
 -- "Distributing Mabrigash" popup; that popup is held back here. The popup handlers are only registered while the
 -- loaded game still has gv_mabrDist at 0, and come off once the popup has been held back. A thin loaded hook stays
@@ -51,7 +53,7 @@ local function disarm(reason)
     for _, filter in ipairs(FILTERS) do
         event.unregister(tes3.event.uiActivated, onUIActivated, { filter = filter, priority = 1000 })
     end
-    if reason then mwse.log("[mwpluginpatches] Mabrigash Distribution: %s", reason) end
+    if reason then logInfo("[mwpluginpatches] Mabrigash Distribution: %s", reason) end
 end
 
 local function arm()
@@ -91,7 +93,7 @@ function mabrDist.init()
     event.register(tes3.event.loaded, onLoaded)
     ready = true
     if tes3.player then onLoaded() end
-    mwse.log("[mwpluginpatches] Mabrigash Distribution popup suppression will arm on a load that has not distributed yet.")
+    logInfo("[mwpluginpatches] Mabrigash Distribution popup suppression will arm on a load that has not distributed yet.")
     return true
 end
 

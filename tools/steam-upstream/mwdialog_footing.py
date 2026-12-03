@@ -555,6 +555,7 @@ def find_float_drops(world, grids, patched, tag_of, model_of, shapes, ours_name,
 ADRIFT_GAP = 8192.0
 ADRIFT_NOTE = 2048.0
 ADRIFT_STASH = 4                                # this many of one plugin's objects at one height: a stash, on purpose
+ADRIFT_BUILD = 2048.0                           # ...or this close to each other, at any heights: a build in the sky
 ADRIFT_TAGS = frozenset(("STAT", "ACTI", "CONT", "DOOR", "LIGH") + tuple(FLOAT_ITEM_TAGS))
 
 
@@ -582,7 +583,9 @@ def find_adrift(world, patched, tag_of, model_of, scripted, named, shapes, gap=A
     more than `note` over it is listed in `left`, not deleted.
     Left alone on purpose: markers and objects without a model, objects with a script or that any script or
     dialogue names (named(), called only when something is found), actors, objects moved between cells, and
-    stashes (ADRIFT_STASH or more of one plugin's objects at one height, out of sight until a script brings them).
+    stashes (ADRIFT_STASH or more of one plugin's objects at one height, out of sight until a script brings them)
+    and builds (ADRIFT_STASH or more of one plugin's high objects within ADRIFT_BUILD of each other: a sky island's
+    lowest piece is part of it, though the pieces above stand on it and it stands on nothing).
       gone: (ref key, cell key, group, object id, line) to delete in the patch
       left: what looks adrift and is not deleted, as text
     patched: what the patch already changes, cell key -> {ref key: (group, block)}."""
@@ -602,13 +605,27 @@ def find_adrift(world, patched, tag_of, model_of, scripted, named, shapes, gap=A
     if not high:
         return [], []
     height = defaultdict(int)
+    near = defaultdict(list)                       # (plugin, box of ADRIFT_BUILD) -> positions of its high objects
     for bk, _v, pos, _s, _o in high:
         height[(bk[0], round(pos[2] / 256))] += 1
+        near[(bk[0],) + tuple(math.floor(c / ADRIFT_BUILD) for c in pos[:3])].append(pos[:3])
+
+    def build(plugin, pos):
+        """ADRIFT_STASH or more of the plugin's high objects (this one counted) within ADRIFT_BUILD of it"""
+        bx, by, bz = (math.floor(c / ADRIFT_BUILD) for c in pos[:3])
+        n = 0
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    n += sum(1 for p in near.get((plugin, bx + dx, by + dy, bz + dz), ())
+                             if math.dist(p, pos[:3]) <= ADRIFT_BUILD)
+        return n >= ADRIFT_STASH
+
     names = named()
     surfaces = surfaces_of(world, patched, tag_of, model_of, shapes)
     gone, left = [], []
     for bk, (_pi, cell, grp, _blk), pos, scale, oid in sorted(high, key=lambda h: (str(h[0][0]), h[0][1])):
-        if height[(bk[0], round(pos[2] / 256))] >= ADRIFT_STASH or oid in names:
+        if height[(bk[0], round(pos[2] / 256))] >= ADRIFT_STASH or oid in names or build(bk[0], pos):
             continue
         x, y, z = pos[:3]
         where = f"{oid} at ({x:.0f}, {y:.0f}, {z:.0f}), placed by {bk[0]}"

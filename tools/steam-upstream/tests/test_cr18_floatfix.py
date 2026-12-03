@@ -47,6 +47,7 @@ lfs = { attributes = function(p)
           local size = f:seek("end"); f:close(); return { size = size, modification = 1 }
         end, mkdir = function() end }
 mwse = { log = function(fmt, ...) logged[#logged + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
          loadConfig = function(name, defaults)
     if name == "mwfloatfix" then defaults.enabled = true; defaults.log = true; return defaults end
     if name == "mwfloatfix_data" then return @DATA@ end

@@ -43,8 +43,21 @@ Vanilla Morrowind sorts masters first, then by file modification date; the
 tool reproduces that for the ini and folder-scan modes.
 """
 
+import sys
+
+if sys.version_info < (3, 9):
+    sys.exit("mwdialog_check needs Python 3.9 or newer; this is Python %d.%d (%s)"
+             % (sys.version_info[0], sys.version_info[1], sys.executable))
+
 import argparse
 import bisect
+# Also imported here because other code reads them through mwdialog_check (the tests, mwdialog_assets, # vortex_tidy,
+# mwdialog_longpaths, MWManager): BACKUP_DIR, CONFLICT_BLACKLIST_MARK, DUMMY_DIR, DUMMY_KF, FULLSIZE_DIR,
+# NORMAL_MAP_RE, PLUGIN_EXTS, REPAIRED_SIDECAR, _ASSET_BACKUP_OF, _BSA_MEMO, _OBJECT_INFO, _READ_CACHE, _sha256_file,
+# backup_candidates, bak_home, bsa_file_names, dds_level_size, dds_reduce, dec, enc, fix_item_body, game_dir_of,
+# keep_new_original, merge_fields, merge_levlist, mp3_first_frame, nif_texture_names, nif_texture_refs, off_dest,
+# parse_levlist, placeholder_dds, placeholder_icon, plugin_summary, read_float_settled, record_bases, record_repair,
+# sound_names_under, stand_in_bytes.
 from contextlib import redirect_stderr
 import json
 import math
@@ -66,6 +79,7 @@ from mwdialog_tes3 import check_unchanged, content_id  # noqa: E402
 from mwdialog_cellorder import WHY as CELL_WHY, cell_filter_rules, lost_cell_filter  # noqa: E402
 import mwdialog_text as MT  # noqa: E402
 import mwdialog_hashes as MH  # noqa: E402  (registers the patch-hash hook)
+import mwdialog_logcapture as LC  # noqa: E402
 import mwdialog_tes3  # noqa: E402
 print = MT.printer()  # noqa: A001
 
@@ -76,72 +90,75 @@ if sys.modules.get(__name__) is not None:
 
 # The reusable parts live in smaller modules; every name is imported back, so mwdialog_check.X still works.
 from mwdialog_tes3 import (  # noqa: E402,F401
-    atomic_open,
-    ACTOR_TAGS, ASSET_SUBS, cell_key, COMPARE_OPS, CONDITION_TYPES, cstr, dec,
-    DIAL_TYPES, digest, ENAM_TAGS, enc, first_sub, forget_cached, FormatError,
-    has_sub, ICON_TAGS, ID_TAGS, ITEM_TAGS, iter_records, iter_subs, JOURNAL,
-    MODEL_TAGS, _mw_bytes_errors, MW_ERRORS, pack_str, pack_sub, plugin_masters, _READ_CACHE,
-    _READ_CACHE_MAX, read_header_masters, read_plugin_bytes, record_id, REF_TAGS, safe_write_bytes, set_hedr_count,
-    set_link, SUBTYPE_AT, _tag, _TAGS, validate_plugin_bytes, write_plugin_bytes)
-from mwdialog_bsa import (  # noqa: E402,F401
-    _bsa_directory, _bsa_file_names, bsa_file_names, _bsa_index, bsa_index, _BSA_MEMO, _bsa_memo)
+    atomic_open, ACTOR_TAGS, ASSET_SUBS, cell_key, COMPARE_OPS, CONDITION_TYPES, cstr, dec, DIAL_TYPES, digest, enc,
+    first_sub, forget_cached, FormatError, has_sub, ID_TAGS, ITEM_TAGS, iter_records, iter_subs, JOURNAL, MW_ERRORS,
+    pack_str, pack_sub, plugin_masters, _READ_CACHE, read_header_masters, read_plugin_bytes, record_id, REF_TAGS,
+    safe_write_bytes, set_hedr_count, set_link, SUBTYPE_AT, validate_plugin_bytes, write_plugin_bytes
+)
+from mwdialog_bsa import bsa_file_names, bsa_index, _BSA_MEMO  # noqa: E402,F401
 from mwdialog_media import (  # noqa: E402,F401
-    DDS_BLOCK_FOURCC, DDS_DXGI_BLOCK, DDS_DXGI_BPP, dds_info, dds_level_size, dds_reduce, DUMMY_DIR, DUMMY_KF, dummy_dir, dummy_path,
-    DUMMY_NIF, mp3_first_frame, _NIF_EXT_RE, nif_is_empty, _NIF_TEX_CHARS, _NIF_TEX_OK, nif_text_keys_lf,
-    nif_texture_names, nif_texture_refs, placeholder_dds, placeholder_icon, silent_audio, sound_file_problem, _SOUND_PROBLEMS,
-    SOUND_ROOTS, stand_in_bytes, TEXT_KEY_TAG, TEXTURE_MAX_EDGE)
+    dds_info, dds_level_size, dds_reduce, DUMMY_DIR, DUMMY_KF, dummy_dir, dummy_path, DUMMY_NIF, mp3_first_frame,
+    _NIF_TEX_CHARS, _NIF_TEX_OK, nif_text_keys_lf, nif_texture_names, nif_texture_refs, placeholder_dds,
+    placeholder_icon, sound_file_problem, _SOUND_PROBLEMS, SOUND_ROOTS, stand_in_bytes, TEXT_KEY_TAG, TEXTURE_MAX_EDGE
+)
 from mwdialog_backup import (  # noqa: E402,F401
     backup_candidates, BACKUP_DIR, backup_path, bak_home, chain_tail, game_dir_of, stamped_backup,
     index_dir)
 from mwdialog_loadorder import (  # noqa: E402,F401
-    BAD_RULE_ENTRIES, default_ini, game_files_overflow, ini_game_files, INI_SECTION_LIMIT, LOAD_ORDER_FILE, LOAD_ORDER_WRITTEN,
-    name_matcher, parse_rules, PLUGIN_EXTS, read_ini_sections, read_load_order, rule_entry_lines, rule_entry_ok,
-    RULE_TAG, set_game_files, sort_vanilla, truncated_game_files, warn_overflow, write_ini_game_files, write_load_order)
+    BAD_RULE_ENTRIES, default_ini, game_files_overflow, ini_game_files, INI_SECTION_LIMIT, LOAD_ORDER_FILE,
+    LOAD_ORDER_WRITTEN, name_matcher, parse_rules, PLUGIN_EXTS, read_ini_sections, read_load_order, rule_entry_lines,
+    set_game_files, sort_vanilla, truncated_game_files, write_ini_game_files, write_load_order
+)
 from mwdialog_records import (  # noqa: E402,F401
-    block_digest, block_key, clean_cell, COND_KINDS, defined_names, extract_record, height_at,
-    index_masters, JUNKCELL_SUBTYPES, land_heights, merge_fields, MERGE_FILE_FIELDS, MERGE_GROUPS, merge_levlist,
-    MERGE_LISTS, merge_object, MERGE_REF_FIELDS, parse_levlist, plugin_references, record_refs, remap_frmr,
-    rewrite_cell_refs, SPEAKER_SUBS, split_cell, unresolved_refs,
-    late_scales, misplaced_duplicates, drop_cell_refs, deleted_refs_cell)
+    block_digest, block_key, clean_cell, defined_names, extract_record, height_at, index_masters, land_heights,
+    merge_fields, merge_levlist, parse_levlist, plugin_references, record_refs, remap_frmr, rewrite_cell_refs,
+    split_cell, unresolved_refs, late_scales, misplaced_duplicates, drop_cell_refs, deleted_refs_cell
+)
 from mwdialog_state import (  # noqa: E402,F401
-    add_conflict_blacklist, add_incompatible_loser, ADDED_MASTERS_RECORD, CELL_WINNER_PATCH, CELL_WINNERS_FILE, CONFLICT_ANSWERS_FILE, CONFLICT_BLACKLIST_FILE, CONFLICT_BLACKLIST_MARK,
-    conflict_blacklisted, INCOMPATIBLE_LOSERS_FILE, migrate_conflict_blacklist, read_incompatible_losers,
-    CONFLICT_RULE_NOTE, CONFLICT_RULES_HEADER, DISABLED_RECORD, mark_merge_rebuild, MERGE_REBUILD_RECORD, MERGE_RECORD, merged_away,
-    NORMAL_MAP_RE, note_promoted_rules, PROMOTED_END, PROMOTED_START, read_added_masters, read_cell_winners, read_conflict_answers,
-    read_conflict_blacklist, read_disabled, read_generated_record, read_merge_rebuild, read_merge_record, read_redundant, record_bases,
-    REDUNDANT_RECORD, RULES_FILE, split_conflict_rules, write_added_masters, write_cell_winners, write_conflict_answers, write_disabled,
-    write_generated_record, write_merge_rebuild, write_merge_record, write_redundant)
+    add_conflict_blacklist, add_incompatible_loser, ADDED_MASTERS_RECORD, CELL_WINNER_PATCH, CELL_WINNERS_FILE,
+    CONFLICT_ANSWERS_FILE, CONFLICT_BLACKLIST_FILE, CONFLICT_BLACKLIST_MARK, conflict_blacklisted,
+    INCOMPATIBLE_LOSERS_FILE, read_incompatible_losers, CONFLICT_RULES_HEADER, DISABLED_RECORD, mark_merge_rebuild,
+    MERGE_REBUILD_RECORD, MERGE_RECORD, merged_away, NORMAL_MAP_RE, read_added_masters, read_cell_winners,
+    read_conflict_answers, read_conflict_blacklist, read_disabled, read_merge_rebuild, read_merge_record,
+    read_redundant, record_bases, REDUNDANT_RECORD, RULES_FILE, split_conflict_rules, write_added_masters,
+    write_cell_winners, write_conflict_answers, write_disabled, write_merge_rebuild, write_merge_record,
+    write_redundant
+)
 from mwdialog_cellmods import (  # noqa: E402,F401
-    COLLIDE_SWAP_RADIUS, COLLIDE_DATA, COLLIDE_RADIUS, COLLIDE_SKIP_TAGS, COLLIDE_STRUCTURE_RE, INVISIBLE_RE, _OBJECT_INFO,
-    object_info, RELOCATE_MIN_NEW, report_rearranged, REWORK_FRACTION, REWORK_MIN_DELETED, STRANDED_DATA, STRANDED_DISTANCE,
-    STRANDED_KEEP_TAGS, STRANDED_MOVE_TAGS, doubled_objects, write_collide_data, write_float_data, write_stranded_data,
-    FLOAT_SETTLED_FILE, read_float_settled, write_float_settled,
-    PERFORMERS_DATA, write_performer_data)
+    COLLIDE_SWAP_RADIUS, COLLIDE_DATA, COLLIDE_RADIUS, _OBJECT_INFO, object_info, report_rearranged, STRANDED_DATA,
+    doubled_objects, overlap_objects, write_collide_data, write_float_data, write_stranded_data, FLOAT_SETTLED_FILE,
+    read_float_settled, write_float_settled, PERFORMERS_DATA, write_performer_data
+)
+from mwdialog_quests import QUESTS_DATA, write_quest_data  # noqa: E402
 from mwdialog_datatree import (  # noqa: E402,F401
-    asset_health_module, asset_owner_folder, collect_sound_files, DataTree, GENERATED_RECORD, generated_rels, hard_link_names,
-    IGNORED_MAP_RE, longpaths_module, mastercheck_module, ModelAssets, _real_dir, sound_names_under, VortexRepo)
+    asset_health_module, asset_owner_folder, collect_sound_files, DataTree, GENERATED_RECORD, generated_rels,
+    hard_link_names, IGNORED_MAP_RE, longpaths_module, mastercheck_module, ModelAssets, sound_names_under, VortexRepo
+)
 from mwdialog_console import (  # noqa: E402,F401
-    ask, begin_count, cap_fix_log, console_interactive, count_title, end_count,
-    FIX_LOG_ARCHIVE, FIX_LOG_CAP, fix_log_line, set_title)
+    ask, begin_count, cap_fix_log, console_interactive, count_title, end_count, fix_log_line, set_title
+)
 from mwdialog_masters import (  # noqa: E402,F401
-    add_master, added_master_in_use, check_masters_for_play, covered_by_patches, FIXABLE_EXT, master_closure, _refs_use_master,
-    remove_master, write_inplace)
+    add_master, added_master_in_use, check_masters_for_play, covered_by_patches, FIXABLE_EXT, master_closure,
+    remove_master, write_inplace
+)
 from mwdialog_patchfile import (  # noqa: E402,F401
     apply_item_fixes, fix_item_body, next_free_date, PATCH_NAME, patch_supports, PLACEHOLDER_CELL, placeholder_cell,
     read_td_renames, renamed_copy,
     placeholder_record, write_patch)
 from mwdialog_redundant import (  # noqa: E402,F401
-    AUTO_SKIP_TAGS, describe_overlap, describe_plugin, disable_dependents, find_redundant, _id_text, lua_named_plugins, lua_required_plugins,
-    _OBJECT_USE, object_use, OUR_PATCHES, PATCH_WORD_RE, PERFORMER_PATCH, PLACE_PATCH_NAME, plugin_profile,
-    plugin_summary, read_checked_masters, REDUNDANT_MAX_VERSIONS, REDUNDANT_VARIANT_MIN, REDUNDANT_VARIANT_SAME, REDUNDANT_VARIANT_SHARE, relied_on, relied_on_text,
-    _same_mod_name, _type_text, USE_OBJ_TAGS, vortex_mod_name)
+    describe_overlap, describe_plugin, disable_dependents, find_redundant, lua_named_plugins, lua_required_plugins,
+    object_use, OUR_PATCHES, PERFORMER_PATCH, PLACE_PATCH_NAME, plugin_profile, plugin_summary, read_checked_masters,
+    relied_on, relied_on_text
+)
 from mwdialog_generated import (  # noqa: E402,F401
-    _ASSET_BACKUP_OF, backup_asset_original, find_vortex_root, FOLLOWUP_RE, FULLSIZE_DIR, keep_new_original, record_repair, off_dest,
-    original_mod_guess, reduce_textures, REDUCED_RECORD, _repaired_hashes, REPAIRED_SIDECAR, replace_asset_in_place, run_remove_generated,
-    run_restore_textures, _sha256_file, write_generated)
+    _ASSET_BACKUP_OF, backup_asset_original, FULLSIZE_DIR, keep_new_original, record_repair, off_dest,
+    original_mod_guess, reduce_textures, REDUCED_RECORD, REPAIRED_SIDECAR, replace_asset_in_place,
+    run_remove_generated, run_restore_textures, _sha256_file, write_generated
+)
 from mwdialog_restore import (  # noqa: E402,F401
-    BAK_RE, CLEANUP_BAK_RE, DATES_UNDO_FILE, restore_all, restore_backups, restore_dates, run_clean_up, run_clean_up_undo)
-from mwdialog_ownership import door_owner_verdicts, item_owner_verdicts  # noqa: E402,F401
+    DATES_UNDO_FILE, restore_all, restore_backups, restore_dates, run_clean_up, run_clean_up_undo
+)
+from mwdialog_ownership import door_owner_verdicts, item_owner_verdicts, unowned_added_verdicts  # noqa: E402,F401
 from mwdialog_footing import (  # noqa: E402,F401
     ADRIFT_GAP, find_adrift, find_float_drops, find_footing, ModelShapes, Placements, RESCUE_DATA, SUNK as ACTOR_SUNK, write_rescue_data,
     ref_history)
@@ -155,8 +172,6 @@ ENC = "cp1252"
 OFFICIAL_MASTERS = ("morrowind.esm", "tribunal.esm", "bloodmoon.esm")
 
 
-# master -> (wrong, right) in the text of its responses and journal entries. Whole phrases: "fried" is also a word
-TEXT_TYPOS = {"affresh.esm": (("his fried,", "his friend,"), ("He is true friend of", "He is a true friend of"))}
 REMAP_RADIUS = 64       # a renumbered master reference is the same object within this many units
 
 VANILLA_PLUGIN_LIMIT = 255   # the original engine loads at most this many plugins
@@ -2708,16 +2723,6 @@ class World:
         DELETE = ("delete",)
         never = "deleted response: its filter names something that doesn't exist, so it can never play"
 
-        found, text = [], info.text                 # one fix for all of a response's typos: set_text replaces it
-        for master in t.defined_by.get((info.id or "").lower(), []):
-            for wrong, right in TEXT_TYPOS.get(master, ()):
-                if wrong in text:
-                    text = text.replace(wrong, right)
-                    found.append((wrong, right))
-        if found:
-            add("ERROR", "typo: " + "; ".join(f"'{w}' should read '{r_}'" for w, r_ in found),
-                ("set_text", text), "corrected it to " + ", ".join(f"'{r_}'" for _w, r_ in found))
-
         # speaker filters
         if info.actor and not self._exists(ACTOR_TAGS, info.actor):
             add("ERROR", f"speaker ID (ONAM) '{info.actor}' is not an NPC or creature", DELETE, never,
@@ -3254,11 +3259,17 @@ def launch_game(args):
     if MH.failed(res) and not force:
         return MH.REFUSED
     try:
-        subprocess.Popen([exe], **kwargs)
+        proc = subprocess.Popen([exe], **kwargs)
     except OSError as e:
         print(f"--play: could not start {exe}: {e}", file=sys.stderr)
         return 2
     print(f"Started {args.exe} in {game_dir} (SteamAppId {args.steam_appid}, no Launcher).")
+    if getattr(args, "capture_logs", False):          # after the start: the capture never holds the game up
+        try:
+            out = LC.start_watcher(game_dir, proc.pid, args.exe)
+            print(f"--play: the game's logs will be saved to {os.path.join(out, '<date-time>')} when it exits.")
+        except OSError as e:
+            print(f"--play: could not start the log capture ({e}); the game runs without it.", file=sys.stderr)
     return 0
 
 
@@ -5513,6 +5524,7 @@ def write_suite_data(args, plugins, order, ref_hist, land_v, labels, name_of, de
                      ("the distant land overrides", lambda: write_ghost_statics(
                          os.path.dirname(os.path.abspath(args.data_dir)), args.data_dir, plugins)),
                      (PERFORMERS_DATA, lambda: write_performer_data(args, order, ref_hist, labels)),
+                     (QUESTS_DATA, lambda: write_quest_data(args, order)),
                      (STRANDED_DATA, lambda: write_stranded_data(args, order, lost))):
         try:
             fn()
@@ -5927,7 +5939,10 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
     if collect:
         return {"pairs": pairs, "name_of": name_of, "total_new": total_new, "pos": pos, "masters": masters,
                 "doubled": lambda: doubled_objects(args, order, new_objs, pos, name_of, deps, cells_of),
-                "edits": edits}
+                "overlaps": lambda: overlap_objects(order, new_objs, pos, name_of, deps, cells_of,
+                                                    doubled_objects(args, order, new_objs, pos, name_of, deps,
+                                                                    cells_of)),
+                "edits": edits, "ref_hist": ref_hist}
     doors_at, arrivals = defaultdict(list), defaultdict(list)
     for bk, (_pi, ckey, at, dest, to, dele) in door_final.items():
         if dele:
@@ -5955,6 +5970,10 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
             write_performer_data(args, order, ref_hist, labels)
         except (OSError, ValueError) as e:
             print(f"  (could not write {PERFORMERS_DATA}: {e})", file=sys.stderr)
+        try:
+            write_quest_data(args, order)
+        except (OSError, ValueError, FormatError) as e:
+            print(f"  (could not write {QUESTS_DATA}: {e})", file=sys.stderr)
         print("  Working through distant land (which hidden objects to leave out of it), please be patient...",
               file=sys.stderr, flush=True)
         try:
@@ -6698,6 +6717,139 @@ def head_with_final_name(key, head, plugin, named):
     return head
 
 
+CELL_SETTING_SUBS = (("AMBI",), ("WHGT", "INTV"))   # lighting and fog; water height (either form)
+REBUILT_DATA = "mwpluginpatches_rebuilt.json"     # Data Files\MWSE\config\: Cell Fixes' rebuilt interiors
+
+
+def settled_head(heads, winner=None):
+    """The last of heads (a cell's heads in load order, the loser's left out) as Cell Fixes writes it, with the
+    lighting and water of the winner's head (winner: that head, or None), as they go with its layout. A setting
+    the head would leave out is kept by the game from the plugin loaded before, which may be the loser, so
+    each one is written: the winner's, else the latest of heads that has it."""
+    head = [list(x) for x in heads[-1]]
+    for group in CELL_SETTING_SUBS:
+        src = next(([n, d] for h in [winner or []] + heads[::-1] for n, d in h if n in group), None)
+        if src:
+            head = [x for x in head if x[0] not in group] + [src]
+    return head
+
+
+def write_rebuilt_data(data_dir, cells):
+    """The interiors Cell Fixes rebuilt, for mwpluginpatches (a lighting table made for another layout of the
+    place is not used there)."""
+    out_dir = os.path.join(data_dir, "MWSE", "config")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, REBUILT_DATA)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"version": 1, "generated": time.strftime("%Y-%m-%d %H:%M:%S"), "cells": sorted(cells)}, f,
+                  ensure_ascii=False, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+MOVED_FAR, COPY_NEAR = 1.0, 8.0     # moved: further than this from the original spot; a copy: this close to it
+
+
+def _where(key):
+    return key[1] if key[0] == "i" else f"#{key[1]},{key[2]}"
+
+
+def moved_and_replaced(order, ctx, cells, out, heads, out_heads, put, edit_blocks, knows, ext_recs, int_recs,
+                       masters_of, name_of):
+    """A placed object one mod moved (same object, another spot) and another mod that isn't built on it
+    replaced in place (another object, the original spot): whichever loads last undoes the other. Its last
+    version is written with the replacement's object at the mover's spot. The mover's own copies of the
+    original object that it left at the original spot (to keep the look there) get the replacement too
+    (The Stolen Sweetrolls' house in Seyda Neen, with Shabby Seyda Neen and abotWindowsGlow). A plugin later
+    in the load order built on both (a hand-made patch) is left to decide. Chosen interiors are left to the
+    cell winners. Returns report lines."""
+    pos_of = ctx["pos"]
+    # our own patches are in the history (they load in game) but are rebuilt from it: the last Cell Fixes, made by
+    # this rule, would otherwise count as a plugin built on both and turn the rule off every other run. The
+    # auto-merge stays: the plugins merged into it are only there.
+    ours = {x.lower() for x in OUR_PATCHES} - {AUTO_MERGE_NAME.lower()}
+    rows, copies = [], defaultdict(list)         # (cell key, mover) -> [(old id, new NAME, original spot, renamer)]
+    for key, refs in ctx["ref_hist"].items():
+        if key[0] == "i" and key[1] in cells:
+            continue
+        for bk, vers in refs.items():
+            vers = [v for v in vers if v[1] not in ours]
+            if len(vers) < 3 or bk in out.get(key, {}):
+                continue
+            vers = sorted(vers, key=lambda v: pos_of.get(v[1], -1))
+            o = vers[0]
+            if o[1] != bk[0] or o[3] is None or o[5]:
+                continue
+            oid0, p0 = o[2].lower(), o[3]
+            mover = renamer = None
+            ok = True
+            for _ix, pl, oid, at, _sc, dele in vers[1:]:
+                if dele or at is None:
+                    ok = False
+                    break
+                moved = math.dist(at, p0) > MOVED_FAR
+                renamed = oid.lower() != oid0
+                if moved and renamed:
+                    ok = False                       # one mod did both: nothing to put together
+                    break
+                if moved:
+                    mover = pl
+                elif renamed:
+                    renamer = pl
+            if not ok or not mover or not renamer or knows(renamer, mover) or knows(mover, renamer):
+                continue
+            last = vers[-1][1]
+            if last not in (mover, renamer) or any(knows(v[1], mover) and knows(v[1], renamer) for v in vers):
+                continue
+            by = {pl: (grp, blk) for pl, grp, blk, _k in edit_blocks.get(bk, ())}
+            if last not in by or mover not in by or renamer not in by:
+                continue
+            grp, blk = by[last]
+            new_name = next(d for s_, d in by[renamer][1] if s_ == "NAME")
+            new_data = next((d for s_, d in by[mover][1] if s_ == "DATA" and len(d) >= 24), None)
+            if new_data is None:
+                continue
+            put(key, grp, bk, [[s_, new_name if s_ == "NAME" else new_data if s_ == "DATA" else d] for s_, d in blk])
+            out_heads.setdefault(key, heads.get(key))
+            rows.append(f"{cstr(new_name)} in {_where(key)}: moved by {name_of.get(mover, mover)}, replaced by "
+                        f"{name_of.get(renamer, renamer)}")
+            copies[(key, mover)].append((oid0, new_name, p0, renamer))
+    # the mover's copies at the original spot: read from its own cell record, changed by no one else
+    for (key, mover), wants in copies.items():
+        pi = next((i for i, (n, _p) in enumerate(order) if n.lower() == mover), None)
+        recs = ext_recs.get((key[1], key[2]), ()) if key[0] == "e" else int_recs.get(key[1], ())
+        offs = [off for rpi, off in recs if rpi == pi]
+        if pi is None or not offs:
+            continue
+        try:
+            data = open(order[pi][1], "rb").read()
+        except OSError:
+            continue
+        ms = masters_of.get(mover, [])
+        hist = ctx["ref_hist"].get(key, {})
+        for off in offs:
+            size = struct.unpack_from("<I", data, off + 4)[0]
+            _head, pers, _n0, temp = split_cell(data[off + 16:off + 16 + size], off)
+            for grp, blks in (("p", pers), ("t", temp)):
+                for blk in blks:
+                    bk = block_key(blk, ms, mover)
+                    if bk is None or bk[0] != mover or bk in out.get(key, {}) or \
+                            len([v for v in hist.get(bk, ()) if v[1] not in ours]) != 1:
+                        continue
+                    oid = next((cstr(d) for s_, d in blk if s_ == "NAME"), "").lower()
+                    dd = next((d for s_, d in blk if s_ == "DATA" and len(d) >= 24), None)
+                    if dd is None:
+                        continue
+                    at = struct.unpack_from("<3f", dd)
+                    hit = next((w for w in wants if w[0] == oid and math.dist(at, w[2]) <= COPY_NEAR), None)
+                    if not hit:
+                        continue
+                    put(key, grp, bk, [[s_, hit[1] if s_ == "NAME" else d] for s_, d in blk])
+                    out_heads.setdefault(key, heads.get(key))
+                    rows.append(f"{cstr(hit[1])} in {_where(key)}: {name_of.get(mover, mover)}'s copy left at the "
+                                f"original spot, replaced like the original by {name_of.get(hit[3], hit[3])}")
+    return rows
+
+
 def fix_cell_winners(args, plugins, report=None):
     """--fix: for each interior in CELL_WINNERS_FILE, the winning plugin's version of the place is used as if
     the losing plugin had never touched it, through CELL_WINNER_PATCH (rebuilt each time; no plugin changed):
@@ -6763,6 +6915,11 @@ def fix_cell_winners(args, plugins, report=None):
     all_pgrd = []                                # (name, grid, plugin index, offset) of every PGRD, in load order
     own_last, own_vanilla, door_ids = {}, {}, set()  # owned refs: ref key -> last version / official owner
     door_hist = defaultdict(list)                # ref key -> [(plugin, group, block, cell key)] of doors into them
+    base_owners = defaultdict(Counter)           # official interior -> owners of the official master's takeable things
+    added_last = {}                              # ref key -> (plugin, group, block, cell key): mods' objects there
+    carry_lights, scripted_ids, official_ids = set(), set(), set()   # object ids: carried lights / with a script /
+                                                                     # an official master's
+    edit_blocks = defaultdict(list)              # ref key -> [(plugin, group, block, cell key)]: the same changes
     revive_hist = defaultdict(list)              # ref key -> [(plugin, group, deleted, NAME, cell key)] of
                                                  # the changes later plugins make to another plugin's object
     for pi, (n, p) in enumerate(order):
@@ -6790,6 +6947,15 @@ def fix_cell_winners(args, plugins, report=None):
                 scri = first_sub(body, b"SCRI")
                 if scri:
                     active_scripts.add(cstr(scri).lower())
+                nm = first_sub(body, b"NAME")
+                if nm:
+                    (scripted_ids.add if scri else scripted_ids.discard)(cstr(nm).lower())
+                    if low in OFFICIAL_MASTERS:
+                        official_ids.add(cstr(nm).lower())
+                    if tag == "LIGH":
+                        ld = first_sub(body, b"LHDT")
+                        if ld and len(ld) >= 24 and struct.unpack_from("<I", ld, 20)[0] & 2:   # can be carried
+                            carry_lights.add(cstr(nm).lower())
             if tag in ("MISC", "BOOK", "WEAP", "ARMO", "CLOT", "ALCH", "INGR", "APPA", "LOCK", "PROB", "REPA",
                        "LEVI"):
                 nm = first_sub(body, b"NAME")
@@ -6853,6 +7019,7 @@ def fix_cell_winners(args, plugins, report=None):
                                     oid = next((cstr(d) for s_, d in blk if s_ == "NAME"), "").lower()
                                     iorig[(key[1], bk)] = (x, y, z, rz, oid)
                         if bk[0] != low:
+                            edit_blocks[bk].append((low, grp, blk, key))
                             revive_hist[bk].append((low, grp, any(s_ == "DELE" for s_, _d in blk),
                                                     next((d for s_, d in blk if s_ == "NAME"), b"\0"), key))
                         if bk in door_hist or any(s_ in ("DNAM", "DODT") for s_, _d in blk):
@@ -6860,6 +7027,11 @@ def fix_cell_winners(args, plugins, report=None):
                         # shortcut: an NPC_ record read after the CELL placing it (same plugin) is missed; the
                         # construction set writes NPC_ first, so only a hand-built plugin would do that
                         oid = next((cstr(d) for s_, d in blk if s_ == "NAME"), "").lower()
+                        if key[0] == "i" and low in OFFICIAL_MASTERS and bk[0] == low and (
+                                oid in item_ids or oid in cont_ids or oid in carry_lights):
+                            base_owners[key][next((cstr(d).lower() for s_, d in blk if s_ == "ANAM"), "")] += 1
+                        elif key[0] == "i" and key in base_owners and bk[0] not in OFFICIAL_MASTERS:
+                            added_last[bk] = (low, grp, blk, key)
                         if key[0] == "i" and (bk in own_last or any(s_ == "ANAM" for s_, _d in blk)):
                             own_last[bk] = (low, grp, blk, key)
                             if bk[0] == low and low in OFFICIAL_MASTERS:
@@ -6878,6 +7050,7 @@ def fix_cell_winners(args, plugins, report=None):
     out = defaultdict(dict)                      # cell key -> {(owner, index): (group, block to write)}
     out_heads, pgrds, used = {}, [], set()
     kept_bk = defaultdict(set)                   # interior -> the loser's objects left in
+    rebuilt = []                                 # the chosen interiors' names, as the winner's layout
 
     def put(key, grp, bk, blk):
         out[key][bk] = (grp, blk)
@@ -6890,7 +7063,8 @@ def fix_cell_winners(args, plugins, report=None):
             print(f"  '{cell}': no plugin has this interior any more; skipped")
             continue
         others = [h for pl, h in hs if pl != l]
-        out_heads[key] = others[-1] if others else hs[-1][1]
+        out_heads[key] = settled_head(others, next((h for pl, h in reversed(hs) if pl == w), None))             if others else hs[-1][1]
+        rebuilt.append(cell)
         removed, kept, restored, gone_doors = [], [], 0, []
         text = b"\n".join(loser_text[l])
         for (c, bk), vers in xver.items():
@@ -6934,6 +7108,12 @@ def fix_cell_winners(args, plugins, report=None):
                   f"layout's walls): {', '.join(sorted(set(kept))[:12])}{' ...' if len(set(kept)) > 12 else ''}")
         for dn in sorted(set(gone_doors)):
             print(f"      its door from here to '{dn}' goes too: check that place can still be reached")
+
+    if not args.dry_run:
+        try:
+            write_rebuilt_data(data_dir, rebuilt)
+        except OSError as e:
+            print(f"  (could not write {REBUILT_DATA}: {e})", file=sys.stderr)
 
     # doors into the chosen interiors
     good = defaultdict(list)                     # interior -> [(DODT, source cell key)]
@@ -7398,9 +7578,19 @@ def fix_cell_winners(args, plugins, report=None):
         if len(revived) > 20:
             print(f"    ... and {len(revived) - 20} more")
 
+    ctx = getattr(args, "_cell_ctx", None) or run_cell_conflicts(args, plugins, collect=True)
+    merged_rows = moved_and_replaced(order, ctx, cells, out, heads, out_heads, put, edit_blocks, knows,
+                                     ext_recs, int_recs, masters_of, name_of)
+    if merged_rows:
+        print(f"  Moved and replaced: {len(merged_rows)} object(s) one mod moved and another replaced in place, "
+              f"put together (the replacement where the mover put it):")
+        for row in merged_rows[:20]:
+            print("      " + row)
+        if len(merged_rows) > 20:
+            print(f"      ... and {len(merged_rows) - 20} more")
+
     # objects two mods that don't know each other both put in the same spot (what mwcollide hides in the
     # game): the earlier mod's copy is deleted here, so the patch's next rebuild brings it back
-    ctx = getattr(args, "_cell_ctx", None) or run_cell_conflicts(args, plugins, collect=True)
     doubled_rows = []
     for key, hide in ctx["doubled"]().items():
         if key[0] == "i" and key[1] in cells:
@@ -7710,6 +7900,37 @@ def fix_cell_winners(args, plugins, report=None):
     if things_fixed:
         print(f"  Owners of containers and objects: {things_fixed} cell(s) given to the one person living there "
               f"(listed in {DOOR_OWNERS_LIST})")
+    # things a mod added with no owner to a place one person owned: given to that person (unowned_added_verdicts)
+    named_text = b"\n".join(all_script_text).lower()
+    added = defaultdict(list)
+    for bk, (pl, grp, blk, ck) in added_last.items():
+        oid = name_in(blk).lower()
+        if (ck[1] in cells or not (oid in item_ids or oid in cont_ids or oid in carry_lights) or oid in scripted_ids
+                or any(has(blk, s_) for s_ in ("DELE", "ANAM", "CNAM", "BNAM"))
+                or (oid not in official_ids and oid.encode(ENC, MW_ERRORS) in named_text)):   # a mod's quest item
+            continue
+        added[ck].append(bk)
+    unowned_fixed = 0
+    for ck, owner, members in unowned_added_verdicts(base_owners, added, list(npc_refs.values()), npc_class,
+                                                     npc_dead):
+        by_pl = Counter(name_of.get(added_last[b][0], added_last[b][0]) for b in members)
+        for bk in members:
+            pl, grp, blk, _ck = added_last[bk]
+            base = out[ck][bk][1] if bk in out.get(ck, {}) else [list(x) for x in blk]
+            at = next((i for i, (s_, _d) in enumerate(base) if s_ not in ("FRMR", "NAME", "UNAM", "XSCL")),
+                      len(base))                       # ANAM goes where the construction set writes it
+            put(ck, grp, bk, base[:at] + [["ANAM", owner.encode(ENC, MW_ERRORS) + bytes(1)]] + base[at:])
+        out_heads.setdefault(ck, heads.get(ck))
+        for pl, n in sorted(by_pl.items()):
+            msg = (f"{n} thing(s) placed here with no owner, where the official game gives '{owner}' nearly "
+                   f"everything: --fix gives them to '{owner}'")
+            owners_fixed.append(f"{pl}: cell {ck[1]}: {msg}")
+            if report is not None:
+                report.add("WARN", pl, f"cell {ck[1]}", owner, msg, related_plugins=None)
+        unowned_fixed += len(members)
+    if unowned_fixed:
+        print(f"  Owners of things mods added with none: {unowned_fixed} given to the person who owns the rest of "
+              f"the place (listed in {DOOR_OWNERS_LIST})")
     if not args.dry_run:
         with open(MP.state_path(game_dir, DOOR_OWNERS_LIST), "w", encoding="utf-8") as f:
             f.write(f"; door owners, {time.strftime('%Y-%m-%d %H:%M:%S')}: changed in {CELL_WINNER_PATCH}, then the "
@@ -8888,19 +9109,58 @@ def _run_redundant(args):
 
 UNDO_ALL_STEPS = (("--restore-all", "plugins back to their originals"),
                   ("--redundant-undo", "plugins turned off as redundant back on"),
-                  ("--reenable", "plugins turned off as doubled back on"))
+                  ("--reenable", "plugins turned off as doubled back on"),
+                  ("--remove-generated", "stand-in files --fix made for missing assets taken out"),
+                  ("--restore-textures", "textures --fix reduced back to full size"))
+TIDY_JOURNAL = "vortex_tidy_journal.jsonl"     # vortex_tidy's record of each --apply, in the same state folder
+TIDY_UNDO_MAX = 100                            # --undo takes back one --apply at a time: at most this many
+
+
+def tidy_applies(game_dir):
+    """How many vortex_tidy --apply runs its journal still holds (each --undo takes back the last one)."""
+    try:
+        with open(MP.state_path(game_dir, TIDY_JOURNAL), encoding="utf-8") as f:
+            heads = [json.loads(ln) for ln in f if ln.strip().startswith('{"run"')]
+    except (OSError, ValueError):
+        return 0
+    return len({h.get("apply") or id(h) for h in heads})
+
+
+def undo_tidy(args):
+    """The last --undo-all step: vortex_tidy.py --undo, once for each --apply in its journal, newest first (its
+    asset repairs, Lua patches and moves). Returns (label, exit code)."""
+    game_dir = os.path.dirname(os.path.abspath(args.data_dir))
+    left = tidy_applies(game_dir)
+    if args.dry_run or not left:
+        print(f"vortex_tidy: {left} --apply run(s) to take back" + (" (--undo, newest first)" if left else ""))
+        return "vortex_tidy --undo", 0
+    tidy = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vortex_tidy.py")
+    for _ in range(TIDY_UNDO_MAX):
+        rc = subprocess.run([sys.executable, tidy, "--undo"], cwd=game_dir).returncode
+        now = tidy_applies(game_dir)
+        if rc != 0 or now >= left or now == 0:
+            break                                    # done, failed, or stuck on a file it won't put back
+        left = now
+    still = tidy_applies(game_dir)
+    if still:
+        print(f"vortex_tidy: {still} --apply run(s) not taken back (the reason is above); run "
+              f"vortex_tidy.bat --undo again once it is resolved")
+    return "vortex_tidy --undo", 2 if still else 0
 
 
 def run_undo_all(args):
-    """--undo-all: --restore-all, then --redundant-undo, then --reenable, each as its own run (with --yes,
-    --dry-run and --ini passed on). Every step runs; a step with nothing to do is not a failure. Exit 2 when
-    a step failed, else 0."""
+    """--undo-all: --restore-all, --redundant-undo, --reenable, --remove-generated and --restore-textures, each as
+    its own run (with --yes, --dry-run and --ini passed on), then vortex_tidy's --undo for every --apply it
+    journaled. Every step runs; a step with nothing to do is not a failure. Exit 2 when a step failed, else 0."""
     common = [args.data_dir] + (["--ini", args.ini] if args.ini else []) \
         + (["--yes"] if args.yes else []) + (["--dry-run"] if args.dry_run else [])
     results = []
+    total = len(UNDO_ALL_STEPS) + 1
     for n, (switch, what) in enumerate(UNDO_ALL_STEPS, 1):
-        print(f"\n--- undo-all {n}/{len(UNDO_ALL_STEPS)}: {switch} ({what})")
+        print(f"\n--- undo-all {n}/{total}: {switch} ({what})")
         results.append((switch, main(common + [switch])))
+    print(f"\n--- undo-all {total}/{total}: vortex_tidy --undo (its moves, Lua patches and asset repairs)")
+    results.append(undo_tidy(args))
     failed = [s for s, rc in results if rc and rc >= 2]
     print(f"\nundo-all{' (dry run)' if args.dry_run else ''}: "
           + ", ".join(f"{s} {'failed' if rc and rc >= 2 else 'done'}" for s, rc in results))
@@ -8954,6 +9214,37 @@ def run_redundant_undo(args):
         both = set()
     write_redundant(game_dir, off_rec, both)
     return 0
+
+
+def unfinished_writes(data_dir):
+    """Lines about the <plugin>.mwdtmp files safe_write_bytes left in Data Files: a write that failed or was cut
+    off, so the plugin itself may be half written. Says which copy reads as a whole plugin; changes nothing."""
+    # shortcut: Data Files' top level only, where plugins live; a walk of the whole folder on every run is too slow
+    try:
+        names = sorted(n for n in os.listdir(data_dir) if n.lower().endswith(".mwdtmp"))
+    except OSError:
+        return []
+
+    def whole(path):
+        try:
+            validate_plugin_bytes(read_plugin_bytes(path))
+            return True
+        except (OSError, FormatError):
+            return False
+    lines = []
+    for n in names:
+        tmp = os.path.join(data_dir, n)
+        plugin = tmp[:-len(".mwdtmp")]
+        if not os.path.exists(plugin):
+            what = "the plugin itself is missing; rename this file to it"
+        elif whole(plugin):
+            what = "the plugin reads whole, so this copy can be deleted (it holds a change that wasn't applied)"
+        elif whole(tmp):
+            what = "the plugin is damaged and this copy reads whole: rename this file over it"
+        else:
+            what = "neither reads as a whole plugin: restore the plugin from a backup or reinstall its mod"
+        lines.append(f"WARNING: {n} is left from a write that didn't finish; {what}.")
+    return lines
 
 
 def release_redundant(args):
@@ -9349,7 +9640,7 @@ def compute_order(plugins, rule_sets, current_order):
     if AUTO_MERGE_NAME not in merges:
         merges.insert(0, AUTO_MERGE_NAME)
     for want in list(ORDER_TAIL_EXTRA) + merges + [
-            PERFORMER_PATCH, CELL_WINNER_PATCH, PLACE_PATCH_NAME, "mwdialog_check - MWSoundFix.esp", MULTI_PATCH_NAME]:
+            PERFORMER_PATCH, CELL_WINNER_PATCH, PLACE_PATCH_NAME, "mwdialog_check - MWScriptFix.esp", MULTI_PATCH_NAME]:
         n = low.get(want.lower())
         if n not in order or n in tail:
             continue
@@ -10126,7 +10417,7 @@ FULL_FINAL_PASS = False         # --full's last --fix --multipatch: all generate
 
 def defer_generated_fixes(args=None):
     """True during --full before the last --fix --multipatch: skip Cell Fixes, ESM/place patches,
-    soundfix, Multipatch, and the MWSE aux/sound cache. A standalone --fix / --all still builds them.
+    scriptfix, Multipatch, and the MWSE aux/sound cache. A standalone --fix / --all still builds them.
     In-place ESP dialogue/item fixes still run in phase 1 so AutoMerge sees the same records."""
     return bool(IN_FULL and not FULL_FINAL_PASS and (args is None or getattr(args, "fix", False)))
 
@@ -10253,7 +10544,7 @@ def run_full(args):
         the asset check, sort again;
         stop and open the report if any error is left; otherwise auto-merge, sort, --clean, sort again
         (no follow-up), then --fix --multipatch so every generated patch (Cell Fixes, pathgrids, ESM
-        and placeholder patches, soundfix, Multipatch, MWSE aux and the sound cache) is built once,
+        and placeholder patches, scriptfix, Multipatch, MWSE aux and the sound cache) is built once,
         after the final --clean and the last sort;
         stop and open the report if any error is left; otherwise offer the interactive --cell-conflicts.
     It doesn't start at all while a plugin's master is missing from Data Files."""
@@ -10426,6 +10717,7 @@ def run_full(args):
         print("\n--full: starting the game")
         return main([args.data_dir, "--play"] + (["--play-anyway"] if args.play_anyway else [])
                     + (["--play-force"] if getattr(args, "play_force", False) else [])
+                    + (["--capture-logs"] if getattr(args, "capture_logs", False) else [])
                     + (["--ini", args.ini] if args.ini else []))
     return 0
 
@@ -10682,6 +10974,10 @@ def check_parser():
     gm.add_argument("--play-force", action="store_true",
                     help="with --play: start the game even when a core file (Morrowind/Tribunal/Bloodmoon .esm/.bsa) "
                          "or one of our patches no longer matches its recorded hash; the warning is still printed")
+    gm.add_argument("--capture-logs", action="store_true",
+                    help="with --play: when the game exits, copy its logs (MWSE.log, MWSE\\logs, MGE XE, Warnings.txt, "
+                         "Morrowind.ini, Windows crash events) to reports\\log-captures, so a "
+                         "relaunch can't overwrite them. Keeps the newest 20")
     gm.add_argument("--rebaseline-hashes", action="store_true",
                     help="accept the core files and our patches as they are now: record their current hashes as the "
                          "baseline --play checks (then stops, or starts the game with --play). With --dry-run: "
@@ -10745,26 +11041,27 @@ def check_parser():
     tc.add_argument("--no-models", action="store_true", help=argparse.SUPPRESS)   # the old opt-out; now the default
     tc.add_argument("--no-doubled", action="store_true",
                     help="with --fix: don't look for (or turn off) plugins that place the same objects twice")
-    tc.add_argument("--soundfix", action="store_true",
-                    help="rewrite the scripts that start a sound only while GetSoundPlaying says it isn't playing "
+    tc.add_argument("--scriptfix", "--soundfix", action="store_true",
+                    help="(was --soundfix) rewrite the scripts that start a sound only while GetSoundPlaying says it isn't playing "
                          "(this engine answers 0, so they restart it every frame) to keep their own state, and "
-                         "recompile them with MWRecompile into 'mwdialog_check - MWSoundFix.esp'. --fix does this too. "
+                         "recompile them with MWRecompile into 'mwdialog_check - MWScriptFix.esp'. --fix does this too. "
                          "Only scripts whose source recompiles to their shipped bytecode are changed; the report "
-                         "(mwdialog_soundfix_report.txt) lists the rest. --dry-run: report only")
-    tc.add_argument("--soundfix-report", action="store_true", help="--soundfix --dry-run: write the report only")
-    tc.add_argument("--soundfix-undo", action="store_true",
-                    help="take 'mwdialog_check - MWSoundFix.esp' out (backed up first), with its helper data")
-    tc.add_argument("--soundfix-loop-mode", choices=("flag", "restart"), default="flag",
-                    help="flag (default): a loop starts once, re-armed on a game load and by the mwsoundfix MWSE "
+                         "(mwdialog_scriptfix_report.txt) lists the rest. --dry-run: report only")
+    tc.add_argument("--scriptfix-report", "--soundfix-report", action="store_true", help="--scriptfix --dry-run: write the report only")
+    tc.add_argument("--scriptfix-undo", "--soundfix-undo", action="store_true",
+                    help="take 'mwdialog_check - MWScriptFix.esp' out (backed up first), with its helper data")
+    tc.add_argument("--scriptfix-loop-mode", "--soundfix-loop-mode", choices=("flag", "restart"), default="flag",
+                    help="flag (default): a loop starts once, re-armed on a game load and by the mwscriptfix MWSE "
                          "helper when its object comes back; restart: also restarted on every cell change "
                          "(for an install without MWSE)")
-    tc.add_argument("--no-soundfix", action="store_true", help="with --fix: don't rebuild the sound-script patch")
+    tc.add_argument("--no-scriptfix", "--no-soundfix", action="store_true", help="with --fix: don't rebuild the script-fix patch")
     tc.add_argument("--preserve-saves", nargs="?", const="basic", choices=("basic", "strict"),
                     metavar="basic|strict",
-                    help="keep a game in progress working (the bare flag means basic): skip --soundfix "
+                    help="keep a game in progress working (the bare flag means basic): skip --scriptfix "
                          "(it adds script variables), the topic renames, any rebuild of Cell Fixes that would "
                          "bring back an object it deletes, and setting aside an earlier version's Performers "
-                         "patch. --preserve-saves=strict (or --preserve-saves strict) also keeps the active "
+                         "patch; Cell Fixes is still rebuilt (objects adrift in the sky and doubled objects can be "
+                         "deleted, unowned things given owners). --preserve-saves=strict (or --preserve-saves strict) also keeps the active "
                          "plugins, the auto-merge and those patches exactly as they are, and skips the "
                          "reference clean-ups and persistence flips (--full then has no reset, unmerge or "
                          "redundant step); what it holds back is reported")
@@ -10795,8 +11092,10 @@ def check_parser():
     fx.add_argument("--restore-all", action="store_true",
                     help="undo everything: put every plugin back to its oldest .bak (the original), back up what it replaces, and exit")
     fx.add_argument("--undo-all", action="store_true",
-                    help="undo the plugin fixes in one go: --restore-all, then --redundant-undo, then --reenable "
-                         "(--yes, --dry-run and --ini are passed on)")
+                    help="undo the fixes in one go: --restore-all, --redundant-undo, --reenable, "
+                         "--remove-generated and --restore-textures (--yes, --dry-run and --ini are passed on), "
+                         "then vortex_tidy --undo for every --apply it journaled (its moves, Lua patches and asset "
+                         "repairs)")
     fx.add_argument("--clean-up", action="store_true",
                     help="delete the .bak backups between each installed or parked plugin's oldest and "
                          "newest; delete every backup of a plugin no longer installed or parked; when that "
@@ -10842,6 +11141,9 @@ def _main(argv=None):
                 drop_vanished_added_masters(args)
             except (OSError, UnicodeError, ValueError) as e:
                 print(f"(could not check {ADDED_MASTERS_RECORD}: {e})", file=sys.stderr)
+        if getattr(args, "data_dir", None) and os.path.isdir(args.data_dir):
+            for line in unfinished_writes(args.data_dir):
+                print(line, file=sys.stderr)
         if (getattr(args, "data_dir", None) and os.path.isdir(args.data_dir)
                 and args.reenable is None and not args.full and preserve_saves(args) != "strict"):
             try:
@@ -10867,7 +11169,7 @@ def _main(argv=None):
     if args.all:
         for flag in INCLUDES["--all"]:
             setattr(args, flag[2:].replace("-", "_"), True)
-    if args.play_anyway or getattr(args, "play_force", False):
+    if args.play_anyway or getattr(args, "play_force", False) or getattr(args, "capture_logs", False):
         args.play = True
     if getattr(args, "rebaseline_hashes", False):
         if not os.path.isdir(args.data_dir):
@@ -11063,14 +11365,14 @@ def _main(argv=None):
         return run_merge(args, plugins, bsas, data_dirs)
     if args.cell_conflicts:
         return run_cell_conflicts(args, plugins)
-    if args.soundfix_undo or ((args.soundfix or args.soundfix_report) and not args.fix):
-        import mwdialog_soundfix
-        if args.soundfix_undo:
-            return mwdialog_soundfix.undo(args)
-        if preserve_saves(args) and not (args.dry_run or args.soundfix_report):
-            print("--soundfix: not built (--preserve-saves: it adds script variables a saved game holds values for)")
+    if args.scriptfix_undo or ((args.scriptfix or args.scriptfix_report) and not args.fix):
+        import mwdialog_scriptfix
+        if args.scriptfix_undo:
+            return mwdialog_scriptfix.undo(args)
+        if preserve_saves(args) and not (args.dry_run or args.scriptfix_report):
+            print("--scriptfix: not built (--preserve-saves: it adds script variables a saved game holds values for)")
             return 1
-        return mwdialog_soundfix.run_soundfix(args, plugins, bsas)
+        return mwdialog_scriptfix.run_scriptfix(args, plugins, bsas)
     if args.fix and fix_omwaddon_masters(args) and not args.dry_run:
         if not args.sort and not IN_FULL:                    # their masters may load after them: sort
             print("\n" + "=" * 70 + "\nSORT: plugin headers now name different masters\n" + "=" * 70)
@@ -11208,18 +11510,18 @@ def _main(argv=None):
         fixed = run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden)
     defer_patches = defer_generated_fixes(args)
     if defer_patches:
-        print("  Sound-script patch, Multipatch, and MWSE aux/sound cache: deferred to --full's last --fix "
+        print("  Script-fix patch, Multipatch, and MWSE aux/sound cache: deferred to --full's last --fix "
               "(after --clean and the last sort).")
     else:
-        if args.fix and only is None and not args.openmw_cfg and not args.no_soundfix and preserve_saves(args):
-            print("\n  Sound-script patch: not rebuilt (--preserve-saves: it adds script variables a saved game holds "
+        if args.fix and only is None and not args.openmw_cfg and not args.no_scriptfix and preserve_saves(args):
+            print("\n  Script-fix patch: not rebuilt (--preserve-saves: it adds script variables a saved game holds "
                   "values for)")
-        elif args.fix and only is None and not args.openmw_cfg and not args.no_soundfix:
-            set_title("mwdialog_check - sound-script patch")
-            import mwdialog_soundfix                     # after the fixes and the auto-merge, before the Multipatch
+        elif args.fix and only is None and not args.openmw_cfg and not args.no_scriptfix:
+            set_title("mwdialog_check - script-fix patch")
+            import mwdialog_scriptfix                     # after the fixes and the auto-merge, before the Multipatch
             sf_plugins, sf_bsas, _dirs = resolve(args, Report())
-            if mwdialog_soundfix.run_soundfix(args, sf_plugins, sf_bsas, standalone=False) == 2:
-                print("  (the sound-script patch was not rebuilt; the rest of --fix is unaffected)")
+            if mwdialog_scriptfix.run_scriptfix(args, sf_plugins, sf_bsas, standalone=False) == 2:
+                print("  (the script-fix patch was not rebuilt; the rest of --fix is unaffected)")
         if args.multipatch:
             run_multipatch(args, plugins, world)
         if args.fix and only is None and not args.dry_run and not args.openmw_cfg:

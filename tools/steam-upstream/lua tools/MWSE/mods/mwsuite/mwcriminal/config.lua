@@ -26,6 +26,12 @@ local defaults = {
         ["Cait's Critters Unleashed 2.0.esp"] = true,
     },
     pluginFightCap = 70,
+    standingStealKey = {       -- held: owned things can be taken standing (where sneaking hides them from view)
+        keyCode = tes3.scanCode.lCtrl,
+        isShiftDown = false,
+        isAltDown = false,
+        isControlDown = false,
+    },
     inspectorKey = {
         keyCode = tes3.scanCode.k,
         isShiftDown = false,
@@ -42,6 +48,7 @@ local defaults = {
     knocking = false,           -- a standing activation of a locked door knocks (abot Door Locks)
     openHour = 7,
     closeHour = 19,
+    useIntruderHours = false,   -- with Intruder installed: doors lock on its trespass hours (sliders greyed)
     knockUntilHour = 22,
     knockAnswerCap = 80,        -- percent; a knock is never more likely than this (MCM)
     knockAnswerFloor = 20,      -- percent; a willing NPC is never less likely than this

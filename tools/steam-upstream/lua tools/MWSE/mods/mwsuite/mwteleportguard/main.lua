@@ -12,13 +12,15 @@
     and teleports the player along with their companions accompanied by a smooth visual fade.
 ]]
 
+local logInfo = require("suitelog").info
+
 local config = require("mwteleportguard.config")
 
 local pendingTeleport = nil
 
 local function logMsg(fmt, ...)
     if config.logToMWSE then
-        mwse.log("[mwteleportguard] " .. string.format(fmt, ...))
+        logInfo("[mwteleportguard] " .. fmt, ...)
     end
 end
 
@@ -177,7 +179,7 @@ local function onInitialized()
         pendingTeleport = nil
     end)
 
-    mwse.log("[mwteleportguard] Initialized mod-agnostic dialogue teleport protection.")
+    logInfo("[mwteleportguard] Initialized mod-agnostic dialogue teleport protection.")
 end
 
 event.register(tes3.event.initialized, onInitialized)

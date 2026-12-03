@@ -14,7 +14,7 @@
        and event data is never altered.
     3. Performance Reports & Issue Notices:
        Every reportSeconds, handlers taking over costMs (default 0.75 ms average) are logged
-       to MWSE.log as notices. A complete ranked breakdown of all top per-frame consumers is
+       to MWSE\logs\mwsuite.log as notices. A complete ranked breakdown of all top per-frame consumers is
        written to Data Files\MWSE\logs\mwguard.log.
     4. Non-Intrusive Logging:
        Other mods' logs and error tracebacks remain in MWSE.log.
@@ -27,6 +27,8 @@
        mwhangwatch.
 ]]
 
+local logInfo = require("suitelog").info
+
 local CONFIG_NAME = "mwguard"
 local defaults = {
     enabled = false,
@@ -35,13 +37,13 @@ local defaults = {
     reportSeconds = 30,          -- interval between reports (seconds)
     reportTop = 10,              -- top N consumers written to mwguard.log
     costMs = 0.75,               -- average ms per call to flag as a bottleneck
-    logNoticeToMWSE = true,      -- output summary notices of costly handlers to MWSE.log
+    logNoticeToMWSE = true,      -- output summary notices of costly handlers to the suite log
     showAddressSpace = true,     -- on-screen address-space percentage, profiling on or off
     EnableLogTimestamps = false, -- prefix every MWSE.log line (style: logTimestampMode)
     logTimestampMode = "wallclock", -- "wallclock" ([17:42:33]) or "elapsed" ([000042] since start)
     exemptMods = {
         "mwguard", "mwcriminal", "mwcompanions", "mwhangwatch", "mwfloatfix", "mwstranded", "mwcollide",
-        "mwperformers", "mwinfoloop", "mwsoundguard", "mwsoundfix", "mwsaveguard", "mwwarnsuppression",
+        "mwperformers", "mwinfoloop", "mwsoundguard", "mwscriptfix", "mwsaveguard", "mwwarnsuppression",
         "mwpersonaleffects", "mwpluginpatches", "mwconsole", "mwmouseguard",
         "mwteleportguard", "mwexitguard", "mwcustomclasspersistence", "mwquicktoggle", "mwdialogtrace"
     },
@@ -90,7 +92,7 @@ pcall(installLogTimestamps)
 -- read once: off at start-up means no hooks at all (switching it on takes effect after a restart)
 local active = config.enabled == true
 if not active then
-    mwse.log("[mwguard] profiling is off (MWSE\\config\\mwguard.json): no handlers are wrapped. The Mod Config "
+    logInfo("[mwguard] profiling is off (MWSE\\config\\mwguard.json): no handlers are wrapped. The Mod Config "
         .. "menu can turn it on (after a restart).")
 end
 
@@ -100,11 +102,6 @@ local interop = include("mwguard.interop") or {
 
 -- logging ----------------------------------------------------------------------------------------
 local LOG_DIR = "Data Files\\MWSE\\logs"
-local function origLog(fmt, ...)
-    local ok, s = pcall(string.format, fmt, ...)
-    print(ok and s or tostring(fmt))
-end
-
 local logFile
 local function flog(fmt, ...)
     if not logFile then
@@ -119,7 +116,7 @@ local function flog(fmt, ...)
 end
 if active then
     flog("mwguard started in passive profiling mode (MWSE build %s)", tostring(mwse.buildNumber or "?"))
-    mwse.log("[mwguard] Initialized first (load priority 1000000): passive profiler and event monitor active.")
+    logInfo("[mwguard] Initialized first (load priority 1000000): passive profiler and event monitor active.")
 end
 
 -- microsecond clock ------------------------------------------------------------------------------
@@ -348,7 +345,7 @@ local function report()
     end
 
     if #notices > 0 and config.logNoticeToMWSE then
-        origLog("[mwguard] NOTICE: %d costly per-frame handler(s) (> %.2f ms): %s (details in MWSE\\logs\\mwguard.log)",
+        logInfo("[mwguard] NOTICE: %d costly per-frame handler(s) (> %.2f ms): %s (details in MWSE\\logs\\mwguard.log)",
             #notices, threshold, table.concat(notices, ", "))
     end
 end
@@ -361,7 +358,7 @@ local function priorityReport()
             names[#names + 1] = string.format("%s (%d)", m, p)
         end
         table.sort(names)
-        origLog("[mwguard] NOTICE: %d mod(s) use extreme priority on %s: %s",
+        logInfo("[mwguard] NOTICE: %d mod(s) use extreme priority on %s: %s",
             n, k:gsub("|", " "), table.concat(names, ", "))
     end
 end
@@ -385,7 +382,7 @@ origRegister(tes3.event.initialized, function()
     if active then
         local n = 0
         for _ in pairs(stats) do n = n + 1 end
-        origLog("[mwguard] active as passive profiler (measuring %d handlers; details in MWSE\\logs\\mwguard.log)", n)
+        logInfo("[mwguard] active as passive profiler (measuring %d handlers; details in MWSE\\logs\\mwguard.log)", n)
     end
 end, { priority = -9999 })                 -- last: after every mod's own
 
@@ -522,8 +519,8 @@ event.register(tes3.event.modConfigReady, function()
         variable = mwse.mcm.createTableVariable({ id = "sampleEvery", table = config }),
     })
     page2:createOnOffButton({
-        label = "Output notices to MWSE.log",
-        description = "Also writes a short note to MWSE.log whenever a slow mod is found.",
+        label = "Log slow-handler notices",
+        description = "Also writes a short note to MWSE\\logs\\mwsuite.log whenever a slow mod is found.",
         variable = mwse.mcm.createTableVariable({ id = "logNoticeToMWSE", table = config }),
     })
     page2:createOnOffButton({

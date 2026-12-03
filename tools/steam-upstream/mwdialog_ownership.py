@@ -101,3 +101,23 @@ def item_owner_verdicts(items, placements, npc_class, npc_name, reachable):
         out.append((key, owner, [i for i, _k in members],
                     f"{what} here owned by '{owner}', who is placed in {lives}, not here; {verdict}", action))
     return out
+
+
+def unowned_added_verdicts(base_owners, added, placements, npc_class, dead=()):
+    """Objects a mod added to an official interior with no owner, where one person owned (nearly) all the
+    takeable things the official master put there and still lives there: [(cell key, owner, refs)].
+    base_owners: cell key -> Counter of owners ("" for none) of the official master's own takeable objects;
+    added: cell key -> refs of other plugins' takeable objects there with no owner."""
+    living = {(key, npc) for key, npc in placements if npc not in dead}
+    out = []
+    for key, refs in sorted(added.items(), key=repr):
+        owners = base_owners.get(key, Counter())
+        total = sum(owners.values())
+        top, n = max(((o, c) for o, c in owners.items() if o), key=lambda x: (x[1], x[0]), default=("", 0))
+        # shortcut: one owner holding 85% is the whole rule; a cell shared by several owners is left as it is
+        if key[0] != "i" or total < 10 or owners[""] > total * 0.1 or n < total * 0.85:
+            continue
+        if "guard" in top or "guard" in npc_class.get(top, "") or (key, top) not in living:
+            continue
+        out.append((key, top, refs))
+    return out

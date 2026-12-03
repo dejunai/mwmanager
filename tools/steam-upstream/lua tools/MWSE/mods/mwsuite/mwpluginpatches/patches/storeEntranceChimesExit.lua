@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Store Entrance Chimes (R-Zero) places a Door Chime activator in tradehouses and
 -- taverns. Its script rings a random one of four sounds when the player enters the
 -- cell near the chime, or activates the chime by hand. The Alternative version no
@@ -158,7 +160,17 @@ function this.onCellChanged(e)
     if flag == nil or e == nil or get(e, "previousCell") == nil then return end
     local age = now() - (flag.time or 0)
     if age < 0 or age > this.PENDING_SECONDS then return end
-    playAt(flag.marker)
+    -- cellChanged comes in the middle of the cell load; a chime started there was cut short as the load went
+    -- on, so it starts on the next frame, once the new cell is in (a real timer: the fade may hold game time)
+    local handle = flag.marker and tes3.makeSafeObjectHandle and tes3.makeSafeObjectHandle(flag.marker)
+    local function ring()
+        local marker = flag.marker
+        if handle then marker = handle:valid() and handle:getObject() or nil end
+        playAt(marker)
+    end
+    if not (timer and type(timer.delayOneFrame) == "function" and pcall(timer.delayOneFrame, ring, timer.real)) then
+        ring()
+    end
 end
 
 function this.init()
@@ -170,7 +182,7 @@ function this.init()
     event.register(ev.cellChanged or "cellChanged", this.onCellChanged)
     event.register(ev.loaded or "loaded", this.onLoaded)
     active = true
-    mwse.log("[mwpluginpatches] Store Entrance Chimes: leaving a chimed shop through a door rings the chime once. Store Entrance Chimes' files are not edited.")
+    logInfo("[mwpluginpatches] Store Entrance Chimes: leaving a chimed shop through a door rings the chime once. Store Entrance Chimes' files are not edited.")
     return true
 end
 

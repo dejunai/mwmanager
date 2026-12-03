@@ -20,12 +20,14 @@
       * one-shot sounds: when --fix has cached a sound's length and its file is unchanged, wait for that
         length divided by pitch before allowing the next request. Otherwise use the v2 rate and gap limits.
       * safety net: at most globalCap new object sounds per globalWindow seconds across the whole game.
-    Every runaway is reported once per object type and sound: one line in MWSE.log, details (object, cell, sound, file, script and
+    Every runaway is reported once per object type and sound with details (object, cell, sound, file, script and
     the plugins they come from) in Data Files\MWSE\logs\mwsoundguard.log, plus a summary there each minute.
 
     Config (MWSE\config\mwsoundguard.json, optional): see DEFAULTS below. exemptSounds = { ["sound id"] = true }.
     No per-frame handler; nothing is saved to the save game. Any error inside the guard lets the sound play.
 ]]
+
+local logInfo = require("suitelog").info
 
 local DEFAULTS = {
     enabled = false,
@@ -38,7 +40,6 @@ local DEFAULTS = {
     globalWindow = 0.05,      -- s
     globalCap = 32,           -- new object sounds allowed per globalWindow, all objects together
     summarySeconds = 60,
-    mainLogReports = 10,      -- runaway lines written to MWSE.log; later ones go to the own log only
     trace = false,            -- log every allowed loop start on an object (diagnostics)
     traceLimit = 300,
     exemptSounds = {},        -- sound id (lower case) -> true
@@ -73,29 +74,29 @@ do
     if ok and type(data) == "table" and data.version == 1 and type(data.sounds) == "table" then
         soundLengths = data.sounds
     elseif not ok or data ~= nil or lfs.attributes("Data Files\\MWSE\\config\\mwsoundguard_data.json") then
-        mwse.log("[mwsoundguard] sound cache could not be read; using v2 one-shot limits")
+        logInfo("[mwsoundguard] sound cache could not be read; using v2 one-shot limits")
     end
 end
 
--- mwsoundfix_data.json (mwdialog_check --soundfix): which scripts the recompile rewrote, and why it left others
-local soundfix
+-- mwscriptfix_data.json (mwdialog_check --scriptfix): which scripts the recompile rewrote, and why it left others
+local scriptfix
 do
-    local ok, data = pcall(mwse.loadConfig, "mwsoundfix_data")
-    if ok and type(data) == "table" and type(data.scripts) == "table" then soundfix = data end
+    local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
+    if ok and type(data) == "table" and type(data.scripts) == "table" then scriptfix = data end
 end
 
 -- why a runaway is still possible: one line for the log
-local function soundfixNote(scriptId)
+local function scriptfixNote(scriptId)
     if not scriptId or scriptId == "" or scriptId == "?" or scriptId == "none" then
         return "no script on the object: the sound is the object's own (a light's or door's), an MWSE mod's "
             .. "or another script's; recompiling this object's script can't change it"
     end
-    if not soundfix then return "mwsoundfix_data.json not found: --soundfix hasn't been run" end
+    if not scriptfix then return "mwscriptfix_data.json not found: --scriptfix hasn't been run" end
     local id = scriptId:lower()
-    if soundfix.scripts[id] then return "MWSoundFix rewrote this script (" .. tostring(soundfix.scripts[id].owner) .. ")" end
-    local sk = type(soundfix.skipped) == "table" and soundfix.skipped[id]
-    if sk then return "MWSoundFix left this script as it is: " .. tostring(sk.why) end
-    return "not in MWSoundFix: the script has no GetSoundPlaying-guarded play (the restarts come from elsewhere)"
+    if scriptfix.scripts[id] then return "MWScriptFix rewrote this script (" .. tostring(scriptfix.scripts[id].owner) .. ")" end
+    local sk = type(scriptfix.skipped) == "table" and scriptfix.skipped[id]
+    if sk then return "MWScriptFix left this script as it is: " .. tostring(sk.why) end
+    return "not in MWScriptFix: the script has no GetSoundPlaying-guarded play (the restarts come from elsewhere)"
 end
 
 local function cachedDuration(snd, pitch)
@@ -120,7 +121,7 @@ local Q = {}                                   -- reused tes3.getSoundPlaying pa
 local gWindowStart, gCount, gBlocked = -1, 0, 0
 local stats = { dupLoops = 0, runawayBlocks = 0, oneShotBlocks = 0, capBlocks = 0, runaways = 0, errors = 0 }
 local pending = {}                             -- "object|sound" -> blocked since last summary (own log only)
-local mainLines, traceLines = 0, 0
+local traceLines = 0
 local currentCaller = nil                      -- "file:line" of the Lua code inside tes3.playSound right now
 local lastRemover = setmetatable({}, { __mode = "k" })    -- reference -> "file:line" of the last removeSound
 
@@ -214,19 +215,10 @@ local function reportRunaway(ref, snd, path, rec, why)
     ownLog("  started by: %s%s", rec.caller and ("Lua " .. rec.caller)
         or "no Lua caller seen (the engine, an mwscript, or a mod that calls tes3.playSound through a saved copy)",
         lastRemover[ref] and ("; last tes3.removeSound on this object from " .. lastRemover[ref]) or "")
-    ownLog("  soundfix: %s", soundfixNote(d.script))
+    ownLog("  scriptfix: %s", scriptfixNote(d.script))
     if playing == "no" and rec.loop then
         ownLog("  note: the engine reports this loop as not playing, so a script that checks GetSoundPlaying "
             .. "before PlayLoopSound3D will keep asking; mwsoundguard keeps one copy and drops the rest.")
-    end
-    if mainLines < config.mainLogReports then
-        mainLines = mainLines + 1
-        mwse.log("[mwsoundguard] stopped %s from restarting %s over and over on %s in %s (object from %s, script %s); "
-            .. "keeping one copy. Details: MWSE\\logs\\mwsoundguard.log", d.sound, rec.loop and "a loop" or "a sound",
-            d.ref, d.cell, d.objMod, d.script)
-    elseif mainLines == config.mainLogReports then
-        mainLines = mainLines + 1
-        mwse.log("[mwsoundguard] more runaway sounds; further reports only in MWSE\\logs\\mwsoundguard.log")
     end
 end
 
@@ -531,7 +523,7 @@ local function applySettings()
         event.register(tes3.event.referenceDeactivated, forget)
         registered = true
         startSummaryTimer()
-        mwse.log("[mwsoundguard] enabled (v2)")
+        logInfo("[mwsoundguard] enabled (v2)")
     elseif not config.enabled and registered then
         pcall(event.unregister, tes3.event.addSound, onSound, { priority = -100 })
         pcall(event.unregister, tes3.event.addTempSound, onSound, { priority = -100 })
@@ -541,7 +533,7 @@ local function applySettings()
             summaryTimer:cancel()
             summaryTimer = nil
         end
-        mwse.log("[mwsoundguard] disabled")
+        logInfo("[mwsoundguard] disabled")
     end
 end
 

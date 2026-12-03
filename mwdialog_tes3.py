@@ -8,6 +8,7 @@ import hashlib
 import contextlib
 import os
 import struct
+from threading import Lock
 
 import mwdialog_staged as MS
 
@@ -110,6 +111,8 @@ def _tag(b4):
 
 
 _READ_CACHE = OrderedDict()            # normcase path -> (size, mtime_ns, bytes)
+_READ_CACHE_BYTES = 0
+_READ_CACHE_LOCK = Lock()
 
 _READ_CACHE_MAX = 256 * 1024 * 1024    # keeps the big masters of one run in memory (Morrowind.esm is ~80 MB)
 
@@ -117,24 +120,42 @@ _READ_CACHE_MAX = 256 * 1024 * 1024    # keeps the big masters of one run in mem
 def read_plugin_bytes(path):
     """The bytes of a plugin, from a small cache when nothing changed it since (size and date, and every
     write these tools make goes through safe_write_bytes, which drops the cached copy)."""
+    global _READ_CACHE_BYTES
     key = os.path.normcase(os.path.abspath(path))
     st = os.stat(path)
-    hit = _READ_CACHE.get(key)
-    if hit is not None and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
-        _READ_CACHE.move_to_end(key)
-        return hit[2]
+    with _READ_CACHE_LOCK:
+        hit = _READ_CACHE.get(key)
+        if hit is not None and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
+            _READ_CACHE.move_to_end(key)
+            return hit[2]
     with open(path, "rb") as f:
         data = f.read()
-    _READ_CACHE[key] = (st.st_size, st.st_mtime_ns, data)
-    total = sum(len(v[2]) for v in _READ_CACHE.values())
-    while total > _READ_CACHE_MAX and len(_READ_CACHE) > 1:
-        _k, v = _READ_CACHE.popitem(last=False)
-        total -= len(v[2])
+    with _READ_CACHE_LOCK:
+        previous = _READ_CACHE.get(key)
+        if previous is not None:
+            _READ_CACHE_BYTES -= len(previous[2])
+        _READ_CACHE[key] = (st.st_size, st.st_mtime_ns, data)
+        _READ_CACHE_BYTES += len(data)
+        while _READ_CACHE_BYTES > _READ_CACHE_MAX and len(_READ_CACHE) > 1:
+            _, (_, _, evicted) = _READ_CACHE.popitem(last=False)
+            _READ_CACHE_BYTES -= len(evicted)
     return data
 
 
 def forget_cached(path):
-    _READ_CACHE.pop(os.path.normcase(os.path.abspath(path)), None)
+    global _READ_CACHE_BYTES
+    key = os.path.normcase(os.path.abspath(path))
+    with _READ_CACHE_LOCK:
+        previous = _READ_CACHE.pop(key, None)
+        if previous is not None:
+            _READ_CACHE_BYTES -= len(previous[2])
+
+
+def clear_read_cache():
+    global _READ_CACHE_BYTES
+    with _READ_CACHE_LOCK:
+        _READ_CACHE.clear()
+        _READ_CACHE_BYTES = 0
 
 
 def validate_plugin_bytes(data):

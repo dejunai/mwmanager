@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Hide the dialogue Barter button when the speaker has no barter
 -- gold and nothing the engine would currently put in the buy list.
 -- Equipped items, gold coins and bound items are skipped, matching
@@ -132,8 +134,20 @@ function this.isItemType(item)
     return this.ITEM_TYPES[item.objectType] == true
 end
 
-function this.tradesItem(actor, reference, item)
+-- Test real items only. A leveled list with mixed stock can produce a sellable item
+-- even when its first entry cannot be sold. Unresolved or recursive stock keeps Barter visible.
+function this.tradesItem(actor, reference, item, depth)
     if not item then return false end
+    local leveled = tes3 and tes3.objectType and tes3.objectType.leveledItem
+    if leveled and item.objectType == leveled then
+        depth = depth or 0
+        local list = item.list
+        if depth >= 8 or not list or #list == 0 then return true end
+        for _, node in ipairs(list) do
+            if not node.object or this.tradesItem(actor, reference, node.object, depth + 1) then return true end
+        end
+        return false
+    end
     if tes3 and type(tes3.checkMerchantTradesItem) == "function" then
         local ok, trades = pcall(tes3.checkMerchantTradesItem, {
             item = item,
@@ -563,7 +577,7 @@ function this.init()
     end
     event.register("uiActivated", this.onMenuDialog, { filter = "MenuDialog", priority = this.MENU_PRIORITY })
     active = true
-    mwse.log("[mwpluginpatches] Barter is hidden when the speaker has no barter gold and nothing the engine would currently sell.")
+    logInfo("[mwpluginpatches] Barter is hidden when the speaker has no barter gold and nothing the engine would currently sell.")
     return true
 end
 

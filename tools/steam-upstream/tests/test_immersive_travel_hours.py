@@ -278,7 +278,7 @@ dialogue.getInfo = function(self, params)
   end
   return nil
 end
-tes3.merchantService = { travel = 9 }
+tes3.merchantService = { spells = 0x800, training = 0x4000 }   -- the real table: no travel flag
 local engineAnswer = { true, nil }
 local lastServiceCheck
 tes3.checkMerchantOffersService = function(p)
@@ -292,8 +292,8 @@ menu = makeMenu(mobile)
 fire("uiActivated", { element = menu })
 check(menu.clicks[1]() == nil and #menu.vanilla.triggered == 0, "engine serves travel: click left alone")
 check(dialogue.lastGetInfo == nil, "the bare getInfo filter is not consulted when the engine check exists")
-check(lastServiceCheck and lastServiceCheck.service == 9 and lastServiceCheck.context == 14
-  and lastServiceCheck.reference == mobile.reference, "engine check: travel service, travel context, the speaker")
+check(lastServiceCheck and lastServiceCheck.service == nil and lastServiceCheck.context == 14
+  and lastServiceCheck.reference == mobile.reference, "engine check: no service flag, travel context, the speaker")
 
 -- Night (Sorry We're Closed) or any refusal the engine itself makes: vanilla refusal
 engineAnswer = { false, closedNight }

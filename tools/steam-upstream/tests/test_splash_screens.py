@@ -17,7 +17,7 @@ import mwdialog_assets as ah
 
 GAME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEXCONV = os.path.join(GAME, "tools", "texconv.exe")
-pytestmark = pytest.mark.skipif(not os.path.isfile(TEXCONV), reason="texconv.exe not available")
+pytestmark = pytest.mark.skipif(os.name != "nt" or not os.path.isfile(TEXCONV), reason="texconv.exe (Windows) not available")
 
 
 def tga(path, w, h, bpp=3, noisy=False):

@@ -111,7 +111,7 @@ boxes = {}
 fireSave({ filename = "autosave", name = "Autosave" })
 flushFrames()
 """)
-    assert "Save swallowed by another mod" in stdout or "was swallowed by another mod" in stdout
+    assert "MWSE.log:" not in stdout
     assert "Immersive Travel was in progress" in stdout
     assert "autosave during travel" in stdout
     assert "the save did not go through" not in stdout
@@ -132,6 +132,7 @@ flushFrames()
 """)
     assert "Immersive Travel was in progress" in stdout
     assert "player save during travel" in stdout
+    assert "MWSE.log:" not in stdout
     # Immersive Travel's own modal is allowed; mwsaveguard's recovery texts are not
     assert "the save did not go through" not in stdout
     assert "another mod is holding saves back" not in stdout
@@ -148,5 +149,5 @@ fireSave({ filename = "autosave", name = "Autosave" })
 flushFrames()
 """)
     assert "Immersive Travel was in progress" not in stdout
-    assert "Save swallowed by another mod" in stdout or "was swallowed by another mod" in stdout
+    assert "MWSE.log: [mwsaveguard] Save 'autosave' was swallowed by another mod" in stdout
     assert "another mod is holding saves back" not in stdout

@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- World-map fast travel: Mechanics Remastered (map-click fast travel) and Improved
 -- Global Map Markers (Gerotaritor, on diject's mapMarkerLib: icons over visited
 -- places on the world map). Neither mod's files are edited. By dej (dejunai).
@@ -466,10 +468,10 @@ function this.init()
     event.register(ev.menuExit or "menuExit", this.onMenuExit)
     active = true
     if mrOn then
-        mwse.log("[mwpluginpatches] Mechanics Remastered: map fast travel only to places you have visited. Its files are not edited.")
+        logInfo("[mwpluginpatches] Mechanics Remastered: map fast travel only to places you have visited. Its files are not edited.")
     end
     if igmmOn then
-        mwse.log("[mwpluginpatches] Improved Global Map Markers: a click on a map icon reaches map fast travel. Its files are not edited.")
+        logInfo("[mwpluginpatches] Improved Global Map Markers: a click on a map icon reaches map fast travel. Its files are not edited.")
     end
     return true
 end

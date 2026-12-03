@@ -7,6 +7,8 @@
     is no lute in hand and no lute animation (that needs a node only lute meshes have); the music is the mod's own.
 --]]
 
+local logInfo = require("suitelog").info
+
 local config = require("mwpluginpatches.config")
 
 local this = {}
@@ -74,7 +76,7 @@ function this.init()
         return false
     end)
 
-    mwse.log("[mwpluginpatches] Bardic Inspiration musical instrument whitelist active.")
+    logInfo("[mwpluginpatches] Bardic Inspiration musical instrument whitelist active.")
 end
 
 return this

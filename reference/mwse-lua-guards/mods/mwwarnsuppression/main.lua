@@ -12,6 +12,8 @@
     Legitimate warnings (missing meshes, textures, dialogue errors, missing masters) remain untouched.
 ]]--
 
+local logInfo = require("suitelog").info
+
 local CONFIG_NAME = "mwwarnsuppression"
 local defaults = {
     enabled = false,
@@ -51,9 +53,9 @@ local function findSites()
     for _, name in ipairs({ "bodyPart", "texture", "nif", "kf" }) do
         local label = LABEL[name] or name
         if sites[name] then
-            mwse.log("[mwwarnsuppression] %s: found at 0x%X.", label, sites[name].address)
+            logInfo("[mwwarnsuppression] %s: found at 0x%X.", label, sites[name].address)
         else
-            mwse.log("[mwwarnsuppression] %s: not found in this Morrowind.exe (another build or already patched); left alone.", label)
+            logInfo("[mwwarnsuppression] %s: not found in this Morrowind.exe (another build or already patched); left alone.", label)
         end
     end
     return sites
@@ -91,7 +93,7 @@ end
 
 local function applyBodyPartPatch(enable)
     if patch("bodyPart", enable) then
-        mwse.log(enable and "[mwwarnsuppression] 'Not able to find <BodyPart> part' warnings suppressed."
+        logInfo(enable and "[mwwarnsuppression] 'Not able to find <BodyPart> part' warnings suppressed."
             or "[mwwarnsuppression] Body part warnings restored.")
     end
 end
@@ -121,7 +123,7 @@ local function sanitizeWarningsFile()
     if pruned > 0 then
         if #lines == 0 then
             os.remove(path)
-            mwse.log("[mwwarnsuppression] Pruned %d shutdown leak spam lines from Warnings.txt (file was otherwise clean).", pruned)
+            logInfo("[mwwarnsuppression] Pruned %d shutdown leak spam lines from Warnings.txt (file was otherwise clean).", pruned)
         else
             local outFile = io.open(path, "w")
             if outFile then
@@ -129,7 +131,7 @@ local function sanitizeWarningsFile()
                     outFile:write(l, "\n")
                 end
                 outFile:close()
-                mwse.log("[mwwarnsuppression] Pruned %d shutdown leak spam lines from Warnings.txt; retained %d genuine warnings.", pruned, #lines)
+                logInfo("[mwwarnsuppression] Pruned %d shutdown leak spam lines from Warnings.txt; retained %d genuine warnings.", pruned, #lines)
             end
         end
     end
@@ -142,7 +144,7 @@ local function applyShutdownPatch(enable)
     end
     if enable then sanitizeWarningsFile() end
     if changed then
-        mwse.log(enable and "[mwwarnsuppression] Shutdown texture and model cache dumps suppressed."
+        logInfo(enable and "[mwwarnsuppression] Shutdown texture and model cache dumps suppressed."
             or "[mwwarnsuppression] Shutdown cache warnings restored.")
     end
 end
@@ -198,5 +200,5 @@ event.register(tes3.event.modConfigReady, function()
     template:register()
 end)
 
-mwse.log("[mwwarnsuppression] Initialized successfully.")
+logInfo("[mwwarnsuppression] Initialized successfully.")
 

@@ -14,6 +14,7 @@ HARNESS = r'''
 handlers, sounds, soundAt, notices, boxes, added, crimes, timers, logs, createdSounds = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 legacyConfigs, installed = {}, {}
 local shift = false
+heldKey = nil                                           -- the key the stub input controller holds down
 local saved
 mwse = {
   loadConfig = function(name, defaults)
@@ -26,6 +27,9 @@ mwse = {
   end,
   saveConfig = function(name, c) saved = c end,
   log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function()
+    return { outputFile = true, info = function(_, fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+  end },
 }
 lfs = { fileexists = function(path) return installed[path] == true end }
 local V = {}
@@ -37,7 +41,7 @@ V.__add = function(a, b) return vec(a.x + b.x, a.y + b.y, a.z + b.z) end
 V.__mul = function(a, s) return vec(a.x * s, a.y * s, a.z * s) end
 local inventory = {}
 tes3 = {
-  scanCode = { k = 37 },
+  scanCode = { k = 37, lCtrl = 29 },
   objectType = { door = 1, npc = 2, container = 3, book = 4, faction = 5, creature = 6, sound = 7, miscItem = 8 },
   bookType = { book = 0, scroll = 1 },
   actorType = { creature = 1, npc = 2 },
@@ -54,7 +58,8 @@ tes3 = {
   menuMode = function() return false end,
   findActorsInProximity = function() return {} end,
   worldController = { hour = { value = 12 }, daysPassed = 1,
-    inputController = { isShiftDown = function() return shift end } },
+    inputController = { isShiftDown = function() return shift end,
+      isKeyDown = function(_, code) return code == heldKey end } },
   refs = {},
   getLocked = function(p) return p.reference.locked == true end,
   lock = function(p)
@@ -207,7 +212,7 @@ local legacy = {
   inspectorKey = { keyCode = 12, isShiftDown = true, isAltDown = false, isControlDown = true },
   debugMode = true,
 }
-tes3 = { scanCode = { k = 37 } }
+tes3 = { scanCode = { k = 37, lCtrl = 29 } }
 mwse = {
   loadConfig = function(name, defaults)
     if name == "mwcriminal" then
@@ -315,6 +320,27 @@ check(home.data.mwcriminalLocked, "mwcriminal remembers its own lock")
 hour(9)
 check(activate(home) == nil and not home.locked and not home.data.mwcriminalLocked, "its own lock is removed by day")
 
+-- PrisonMarker is a door with a destination; a lock on it (no 3D) crashed every save that loaded it (2026-11-30)
+local office = cell("Balmora, Census Office", true, { npc("clerk") })
+local prison = door(office, {})
+prison.object.id = "PrisonMarker"
+prison.object.isLocationMarker = true
+local front = door(office, {})
+hour(23)
+activate(prison)
+check(not prison.locked, "a location marker door is never evening-locked")
+prison.data.mwcriminalLocked = true      -- a save from before the fix: our old mark is on it
+local unlocks, realUnlock = 0, tes3.unlock
+tes3.unlock = function(p) if p.reference == prison then unlocks = unlocks + 1 end return realUnlock(p) end
+hour(9)
+activate(prison)
+check(unlocks == 0, "nor unlocked: an unlock leaves a lock node, which the save keeps")
+tes3.unlock = realUnlock
+hour(23)
+check(activate(front) == false and front.locked, "an ordinary door into the same office still locks")
+hour(9)
+activate(front)
+
 local away = npc("traveller")
 local empty = door(cell("Balmora, Traveller House", true), { owner = away.object })
 hour(12)
@@ -325,6 +351,19 @@ local corpse = npc("victim", { dead = true })
 local deadHome = door(cell("Balmora, Victim House", true), { owner = corpse.object, locked = true })
 hour(21)
 check(activate(deadHome) == nil and not deadHome.locked, "a dead owner's home is unlocked, even a plugin lock")
+
+tes3.player.data = {}
+local wiped = cell("Balmora, Wiped House", true, { npc("w1", { dead = true }), npc("w2", { dead = true }) })
+local wipedDoor = door(wiped, { locked = true })
+hour(23)
+check(activate(wipedDoor) == nil and not wipedDoor.locked, "no owner on the door, everyone inside dead: no one locks it")
+wiped.actors = {}                            -- the interior is no longer in memory
+check(activate(wipedDoor) == nil and not wipedDoor.locked, "remembered once seen: still open")
+local lived = door(cell("Balmora, Lived House", true, { npc("l1", { dead = true }), npc("l2") }))
+check(activate(lived) == false and lived.locked, "one resident still alive: it locks")
+fireKnock()
+tes3.player.data = nil
+hour(21)
 
 local guild = { objectType = tes3.objectType.faction }
 local hall = door(cell("Balmora, Guild of Fighters", true, { npc("smith") }), { owner = guild, access = true, locked = true })
@@ -355,6 +394,52 @@ check(activate(cellar) == nil and not cellar.locked, "doors inside a home never 
 
 local wild = door(cell("Bandit Cave", true, { npc("bandit") }), { from = cell(nil, false, {}, nil) })
 check(activate(wild) == nil and not wild.locked, "wilderness interiors aren't anyone's home")
+''')
+
+
+def test_evening_locks_follow_intruder():
+    # Intruder turns the people inside hostile where it calls entering trespassing; those doors now lock
+    run(r'''
+local core = require("mwcriminal.core")
+local rule = { blacklist = { ["Vivec, Guild Tower"] = true }, startTrespass = 23, endTrespass = 6 }
+core.intruder = { match = function(id) return id:find("Tower", 1, true) ~= nil end, config = rule }
+
+local hallTower = door(cell("Vivec, Hall Tower", true, { npc("mage") }))   -- "hall": public to mwcriminal alone
+hour(21)
+check(activate(hallTower) == nil and not hallTower.locked, "before Intruder's hours a public-named place stays open")
+hour(23)
+check(activate(hallTower) == false and hallTower.locked, "in Intruder's hours a place it calls private is locked")
+hour(9)
+check(activate(hallTower) == nil and not hallTower.locked, "and opened again by day")
+
+hour(23)
+local guild = door(cell("Vivec, Guild Tower", true, { npc("g") }))
+check(activate(guild) == nil and not guild.locked, "Intruder's blacklist keeps a place open")
+local inner = door(cell("Vivec, Mage Tower", true, { npc("m") }), { from = cell("Vivec, Home", true) })
+check(activate(inner) == nil and not inner.locked, "never locks the player in a home, even where Intruder would")
+local owner = npc("ra'virr")
+local mine = door(cell("Vivec, Ra'Virr Tower", true, { owner }), { owner = owner.object, access = true })
+check(activate(mine) == nil and not mine.locked, "access still opens it")
+
+-- "Lock doors on Intruder's hours": its trespass hours replace ours (23-6 locks 23:00 to 07:00)
+config.openHour, config.closeHour = 7, 19
+local o, c = core.lockHours()
+check(o == 7 and c == 19 and core.isEvening(20), "switch off: mwcriminal's own hours")
+config.useIntruderHours = true
+o, c = core.lockHours()
+check(o == 7 and c == 23 and not core.isEvening(20) and core.isEvening(23) and core.isEvening(6.5)
+  and not core.isEvening(7), "switch on: locked from Intruder's start until the hour after its end")
+rule.endTrespass = 5
+check((core.lockHours()) == 6, "its live settings: a changed end applies at once")
+rule.endTrespass = 6
+
+core.intruder = false                                 -- Intruder not installed: mwcriminal's own rule only
+o, c = core.lockHours()
+check(o == 7 and c == 19 and not core.usingIntruderHours(), "switch on but no Intruder: mwcriminal's own hours")
+config.useIntruderHours = false
+local plain = door(cell("Vivec, Hall Tower Two", true, { npc("x") }))
+check(activate(plain) == nil and not plain.locked, "without Intruder a public-named place is left open")
+hour(9)
 ''')
 
 
@@ -465,7 +550,12 @@ check(notices[1] == "Host opens the door.", "the opener is named")
 check(host.position.y == 192 and math.abs(host.facing) > 3, "the opener stands back from the door, facing the player")
 check(tes3.player.cell == house.destination.cell, "a successful knock takes the player inside")
 check(tes3.player.position.x == 0 and tes3.player.position.y == 0, "the player arrives at the destination marker")
-handlers.cellChanged({ previousCell = house.destination.cell })
+local core = require("mwcriminal.core")
+check(core.invitedCell == "Balmora, Host House", "let in by a knock: a guest Intruder leaves alone")
+handlers.cellChanged({ cell = house.destination.cell, previousCell = town })
+check(core.invitedCell == "Balmora, Host House", "still a guest once inside")
+handlers.cellChanged({ cell = town, previousCell = house.destination.cell })
+check(core.invitedCell == nil, "a guest no more after leaving")
 tes3.player.cell = town
 tes3.player.position = vec(10, 10, 0)
 check(host.position.x == 100 and host.position.y == 0, "the opener goes back when the player leaves")
@@ -621,6 +711,14 @@ config.sneakToSteal = true
 reset()
 local protected = item(tes3.objectType.book, { bookType = 1, text = "", owner = who.object })
 check(activate(protected) == false and #added == 0, "the theft protection still takes precedence")
+heldKey = 29                                            -- Left Ctrl, the steal-standing key
+reset()
+local onShelf = item(tes3.objectType.miscItem, { id = "cup_high", owner = who.object })
+check(activate(onShelf) == nil, "holding the steal-standing key takes an owned item standing")
+heldKey = nil
+reset()
+check(activate(item(tes3.objectType.miscItem, { id = "cup_high2", owner = who.object })) == false,
+  "without it, sneaking is still needed")
 ''')
 
 
@@ -806,7 +904,7 @@ local ids = core.creatureIdsOf([[INSTALL]] .. "\\Data Files\\abotWaterLife.esm")
 check(ids and #ids == 3 and ids[2] == "ab01redparrot", "CREA ids read from the plugin file, other records skipped")
 logs = {}
 check(core.rebuildDetectionPlugins() == 3, "three creatures from one listed plugin")
-check(logs[1]:find("3 creature", 1, true), "MWSE.log says how many")
+check(logs[1]:find("3 creature", 1, true), "the suite log says how many")
 
 local function creature(id, fight, opts)
   opts = opts or {}
@@ -1299,3 +1397,47 @@ def test_luajit_loadfile_mwcriminal():
         out = subprocess.run([LUAJIT, "-e", "assert(loadfile([[%s]]))" % path.replace("\\", "/")],
                              capture_output=True, text=True, cwd=ROOT)
         assert out.returncode == 0, name + "\n" + out.stdout + out.stderr
+
+
+def test_knock_uses_the_disposition_dialogue_shows():
+    # an NPC behind a door is usually not loaded: no instance, so no MWSE .disposition; it was read as the raw base
+    # disposition and a 30-in-dialogue NPC (50 base) answered nearly every knock. Now worked out as the engine does.
+    run(r'''
+local core = require("mwcriminal.core")
+local G = { fDispRaceMod = 5, fDispPersonalityBase = 50, fDispPersonalityMult = 0.5, fDispFactionRankMult = 0.5,
+  fDispFactionRankBase = 1, fDispFactionMod = 3, fDispCrimeMod = 0.02, fDispDiseaseMod = -10 }
+tes3.gmst = {}
+for k in pairs(G) do tes3.gmst[k] = k end
+tes3.findGMST = function(k) return { value = G[k] } end
+local dunmer = {}
+tes3.player.object.race = dunmer
+tes3.player.object.spells = { { isCommonDisease = true } }
+tes3.mobilePlayer.personality.current = 30
+tes3.mobilePlayer.bounty = 100
+local hlaalu = { playerJoined = false, getLowestJoinedReaction = function() return -2, { playerRank = 0 } end }
+local function unloaded(r) r.object.disposition = nil; r.object.baseDisposition = 50; r.object.race = dunmer
+  r.object.faction = hlaalu; return r end
+local nolar = unloaded(npc("nolar"))
+check(core.effectiveDisposition(nolar) == 27, "50 base +5 race -10 personality -6 faction -2 bounty -10 disease")
+check(core.effectiveDisposition({ object = { disposition = 64, baseDisposition = 50 } }) == 64,
+  "a loaded NPC: MWSE's own effective value")
+
+local house = door(cell("Balmora, Nolar House", true, { nolar }))
+check(core.opener(house, 20) == nil, "at 27 to the player, not willing to open (the raw 50 was)")
+tes3.mobilePlayer.personality.current = 100
+check(core.effectiveDisposition(nolar) == 62 and core.opener(house, 20) == nolar, "a likeable player is let in")
+local low = core.knockChance(nolar, 20)
+tes3.mobilePlayer.personality.current = 30
+check(core.knockChance(nolar, 20) < low, "the knock chance follows the same disposition")
+
+local guild = { playerJoined = true, playerRank = 2 }
+guild.reactions = { { faction = guild, reputation = 3 } }
+tes3.player.object.spells = {}; tes3.mobilePlayer.bounty = 0; tes3.mobilePlayer.personality.current = 50
+check(core.effectiveDisposition({ object = { baseDisposition = 40, faction = guild } }) == 40 + (0.5 * 2 + 1) * 3 * 3,
+  "a member: the faction's reaction to itself, at the player's rank")
+guild.playerExpelled = true
+check(core.effectiveDisposition({ object = { baseDisposition = 40, faction = guild } }) == 40, "expelled: no faction term")
+check(core.effectiveDisposition({ object = { baseDisposition = 95 } }) == 95, "nothing else applies: the base")
+tes3.mobilePlayer.personality.current = 0
+check(core.effectiveDisposition({ object = { baseDisposition = 10 } }) == 0, "never below 0")
+''')

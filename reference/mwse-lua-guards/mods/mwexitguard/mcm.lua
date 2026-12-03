@@ -69,8 +69,8 @@ page:createYesNoButton({
 })
 
 page:createYesNoButton({
-    label = "Log to MWSE.log",
-    description = "Writes a line to MWSE.log each time Exit Guard closes the game.",
+    label = "Log exits",
+    description = "Writes an exit notice to MWSE\\logs\\mwsuite.log.",
     variable = mwse.mcm.createTableVariable({
         id = "logToMWSE",
         table = config,

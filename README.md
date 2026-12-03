@@ -15,8 +15,8 @@ MWManager is built on the Steam tools in
 
 - `tools/steam-upstream/` is the upstream file set (`COPY_MANIFEST.json` lists every file and its SHA-256);
 - every `mwdialog_*.py` and `vortex_tidy.py` in the repository root is a byte-identical copy of the same file
-  there (checked by `tests/test_game_writes.py`). Don't edit them: to update, copy the new upstream files into
-  both places, update `UPSTREAM.json` and `COPY_MANIFEST.json`, and run the tests.
+  there (checked by `tests/test_game_writes.py`). Don't edit them: use Conflict Tools' local `sync.py` helper to
+  refresh both copies and their manifests, then run the [tests](#tests).
 
 MWManager's own behaviour is in extension modules that `mwmanager_upstream.py` lays over the upstream modules:
 
@@ -180,6 +180,10 @@ python -m pytest -q -p no:cacheprovider tests
 The tests only use temporary folders; they never touch a game install, Vortex, or MWManager's own state.
 They are meant to pass on Python 3.9 and newer. GitHub Actions does not run them on every push or pull
 request; the workflow is started by hand (`workflow_dispatch`).
+
+After syncing Conflict Tools, also run the vendored tests with `tools\luajit\luajit.exe` installed
+(or set `MWMANAGER_LUAJIT` to a LuaJIT executable):
+`python -X utf8 -m pytest -q -p no:cacheprovider tests tools\steam-upstream\tests`.
 
 ### Windows deployment smoke test
 

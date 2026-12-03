@@ -19,8 +19,11 @@
         fetches (a save load fetches thousands) are ignored without reading their id.
       - RESULT>: a reply's result script reached infoResponse at the highest priority; RESULT<: the same event
         at the lowest priority, with block; RESULT RAN: postInfoResponse (the game ran it). A result seen
-        first but not last was stopped by a handler in between; seen last with block set was blocked; seen
-        last without block but never followed by RESULT RAN was not run by the game.
+        first but not last was stopped by a handler in between; seen last with block set was blocked. Without
+        postInfoResponse, an unblocked result is unconfirmed: a nested response can arrive first. The result's script is
+        followed into scriptExecute (highest and lowest priority, only while a result is pending): a script a
+        handler stops or blocks there is logged as RESULT SCRIPT STOPPED / BLOCKED instead of RESULT RAN, as
+        its commands did not run though postInfoResponse came ("RESULT RAN ..., its script ran" when it did).
       - CLICK / CLICK DONE: a choice button was pressed / the game's own click handler returned.
       - BUTTONS: the number of choice buttons (and their labels) after a dialogue menu update, when it changes.
       - VERDICT: for each choice click, whether the reply it picked got its result run, skipped or blocked.
@@ -34,7 +37,7 @@
     Lookups are tagged with where they fall: [click #n, before its result] / [click #n, after its result].
 ]]
 
-local VERSION = "1.0.2"
+local VERSION = "1.0.3"
 local CONFIG_NAME = "mwdialogtrace"
 local LOG_DIR = "Data Files\\MWSE\\logs"
 local LOG_PATH = LOG_DIR .. "\\mwdialogtrace.log"
@@ -55,6 +58,7 @@ local DEFAULT_WATCH = {
 local config = mwse.loadConfig(CONFIG_NAME, {
     enabled = false,
     logEveryLookup = true,   -- off: only engine lookups for clicks and greetings, watched infos and Lua lookups
+    logTopicPopulation = false, -- routine population outside a click produces thousands of lines
     logLuaWalks = true,      -- summarise filter walks started from Lua (dialogue:getInfo and the like)
     watch = DEFAULT_WATCH,
 })
@@ -254,7 +258,7 @@ local function settleResponse()
     elseif r.block then
         log("!! RESULT BLOCKED %s: e.block was true at the lowest priority", r.id)
     else
-        log("!! RESULT NOT RUN %s: it passed every Lua handler unblocked, but postInfoResponse never came", r.id)
+        log("!! RESULT UNCONFIRMED %s: Lua did not block it; no postInfoResponse was seen before the next result or menu change", r.id)
     end
 end
 
@@ -290,7 +294,8 @@ local function settleClick()
             clickWarnings(c))
     else
         local r = c.response
-        local how = r.ran and "RAN" or (not r.sawLast and "STOPPED by a handler") or (r.block and "BLOCKED")
+        local how = r.ran and "RAN" or r.scriptStopped or (not r.sawLast and "STOPPED by a handler")
+            or (r.block and "BLOCKED")
             or "NOT RUN by the game"
         log("VERDICT click #%d '%s': picked %s (%s)%s, result %s; lookups during it: %d, from Lua: %d%s",
             c.n, c.text, infoId(c.chosen), infoSource(c.chosen), tag, how, c.lookups, c.luaLookups, clickWarnings(c))
@@ -334,9 +339,13 @@ end
 local function onDialogueFiltered(e)
     endWalk()
     local ctx = e.context
+    local w = watchOf(e.info)
+    local topicPopulation = contextIs(ctx, "topicPopulation")
+    if topicPopulation and config.logTopicPopulation ~= true and not inClick() and not w then
+        return
+    end
     local caller = luaCaller()
     local isAnswer = contextIs(ctx, "clickAnswer")
-    local w = watchOf(e.info)
     if click and not click.done then
         click.lookups = click.lookups + 1
         if caller then click.luaLookups = click.luaLookups + 1 end
@@ -346,7 +355,8 @@ local function onDialogueFiltered(e)
     if click and not click.done and (contextIs(ctx, "clickTopic") or contextIs(ctx, "greeting")) then
         settleClick()
     end
-    local wanted = config.logEveryLookup or isAnswer or w or caller or contextIs(ctx, "clickTopic")
+    local wanted = config.logEveryLookup or topicPopulation
+        or isAnswer or w or caller or contextIs(ctx, "clickTopic")
         or contextIs(ctx, "greeting")
     if not wanted then return end
     logQuiet(w ~= nil or isAnswer, "LOOKUP %s topic '%s' -> %s (%s) speaker %s%s%s%s", contextName(ctx), objId(e.dialogue), infoId(e.info),
@@ -371,6 +381,8 @@ local function onInfoGetText(e)
         caller or "engine")
 end
 
+local hookScripts                              -- below: the result's script in scriptExecute
+
 local function onResponseFirst(e)
     endWalk()
     settleResponse()
@@ -389,6 +401,7 @@ local function onResponseFirst(e)
         click.response = resp
         click.chosen = click.chosen or e.info
     end
+    hookScripts(true)
     local w = watchOf(e.info)
     logQuiet(w ~= nil, "RESULT> %s (%s) topic '%s' speaker %s block=%s%s: %s%s%s", resp.id, infoSource(e.info), objId(e.dialogue),
         speakerOf(e), tostring(e.block == true), w and (" WATCHED: " .. w.label) or "", oneLine(e.command, 240),
@@ -402,12 +415,47 @@ local function onResponseLast(e)
     logQuiet(watchOf(e.info) ~= nil, "RESULT< %s block=%s", infoId(e.info), tostring(e.block == true))
 end
 
+-- The result's script itself: the game runs it through scriptExecute (e.info set) between infoResponse and
+-- postInfoResponse, and a handler there (one filtered by the speaker's own script, say) can stop its commands
+-- while postInfoResponse still comes. Seen at the highest and the lowest priority, as infoResponse is.
+-- Registered only while a result is pending: scriptExecute fires for every running script, every frame.
+local function onScriptFirst(e)
+    if e.info and resp and resp.info == e.info then resp.scriptFirst = true end
+end
+
+local function onScriptLast(e)
+    if e.info and resp and resp.info == e.info then resp.scriptLast, resp.scriptBlock = true, e.block == true end
+end
+
+local scriptHooked = false
+hookScripts = function(on)
+    if on == scriptHooked or not (tes3 and tes3.event and tes3.event.scriptExecute) then return end
+    local fn = on and event.register or event.unregister
+    pcall(fn, tes3.event.scriptExecute, onScriptFirst, { priority = FIRST })
+    pcall(fn, tes3.event.scriptExecute, onScriptLast, { priority = LAST })
+    scriptHooked = on
+end
+M.hookScripts = hookScripts
+
 local function onPostResponse(e)
-    if resp and resp.info == e.info then
-        resp.ran = true
-        resp.settled = true
+    hookScripts(false)
+    local r = resp and resp.info == e.info and resp or nil
+    if r then r.settled = true end
+    local w = watchOf(e.info) ~= nil
+    if r and r.scriptFirst and not r.scriptLast then
+        log("!! RESULT SCRIPT STOPPED %s (%s): the game started its script, but a scriptExecute handler between "
+            .. "priority %d and %d claimed it or returned false; its commands did not run", r.id,
+            infoSource(e.info), FIRST, LAST)
+        r.scriptStopped = "STOPPED in scriptExecute"
+    elseif r and r.scriptBlock then
+        log("!! RESULT SCRIPT BLOCKED %s (%s): e.block was true at the lowest scriptExecute priority; its commands "
+            .. "did not run", r.id, infoSource(e.info))
+        r.scriptStopped = "BLOCKED in scriptExecute"
+    else
+        if r then r.ran = true end
+        logQuiet(w, "RESULT RAN %s (%s)%s", infoId(e.info), infoSource(e.info),
+            (r and r.scriptLast) and ", its script ran" or "")
     end
-    logQuiet(watchOf(e.info) ~= nil, "RESULT RAN %s (%s)", infoId(e.info), infoSource(e.info))
 end
 
 -- choice buttons ------------------------------------------------------------------------------------------
@@ -534,6 +582,7 @@ function M.stop()
     for _, h in ipairs(HOOKS) do
         pcall(event.unregister, eventName(h[1]), h[2], h[3])
     end
+    hookScripts(false)
     active = false
     log("mwdialogtrace off")
     closeLog()
@@ -597,8 +646,15 @@ local function onModConfigReady()
     page:createOnOffButton({
         label = "Log every lookup",
         configKey = "logEveryLookup",
-        description = "On: every dialogue lookup is written, including voice, service and script ones. Off: only "
-            .. "choice and topic clicks, greetings, lookups made from Lua and the watched replies.",
+        description = "Includes voice, service and script lookups. Routine topic population has its own switch below. "
+            .. "Choice and topic clicks, greetings, Lua lookups and watched replies are always traced.",
+        callback = function() saveConfig() end,
+    })
+    page:createOnOffButton({
+        label = "Log routine topic population",
+        configKey = "logTopicPopulation",
+        description = "Writes topic-population lookups outside choice clicks, which can produce thousands of lines. "
+            .. "Watched replies and population during traced clicks still use the regular trace.",
         callback = function() saveConfig() end,
     })
     page:createOnOffButton({

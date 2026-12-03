@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Keg Drip refreshes its drips and puddles from a simulate handler that it lets run every frame and that
 -- does the work once a second. Here that handler is called at most once per interval (3 s by default),
 -- with e.delta set to the time summed since its last call, so the refresh happens on that cadence.
@@ -27,7 +29,7 @@ function this.init()
         interval = this.interval,
     }) == true
     if active then
-        mwse.log("[mwpluginpatches] Keg Drip: its refresh runs at most every %s s.", tostring(this.interval()))
+        logInfo("[mwpluginpatches] Keg Drip: its refresh runs at most every %s s.", tostring(this.interval()))
     end
     return active
 end

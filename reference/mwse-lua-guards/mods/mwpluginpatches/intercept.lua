@@ -37,13 +37,18 @@
     Both helpers return true when the intercept is in place. By dej (dejunai).
 ]]
 
+local logInfo = require("suitelog").info
+
 local intercept = {}
 
 local wrappedFns = setmetatable({}, { __mode = "k" })
 
 local function log(fmt, ...)
-    local ok, text = pcall(string.format, fmt, ...)
-    mwse.log("[mwpluginpatches] %s", ok and text or tostring(fmt))
+    logInfo("[mwpluginpatches] " .. fmt, ...)
+end
+
+local function logError(fmt, ...)
+    mwse.log("[mwpluginpatches] " .. fmt, ...)
 end
 
 -- errorToLog ------------------------------------------------------------------------------
@@ -91,7 +96,7 @@ local function searcher(name)
         local mod = chunk(...)
         if mod == nil then mod = package.loaded[name] end
         local ok, err = pcall(wrapFunction, mod, rule)
-        if not ok then log("%s: could not wrap %s.%s: %s", rule.label, rule.module, rule.fn, tostring(err)) end
+        if not ok then logError("%s: could not wrap %s.%s: %s", rule.label, rule.module, rule.fn, tostring(err)) end
         return mod
     end
 end
@@ -239,7 +244,7 @@ local function wrapperFor(eventId, callback, options)
                     log("%s: its %s handler now goes through our %s.", rule.label, rule.event, rule.what or "wrapper")
                 end
             elseif not ok then
-                log("%s: could not wrap its %s handler: %s", rule.label, rule.event, tostring(result))
+                logError("%s: could not wrap its %s handler: %s", rule.label, rule.event, tostring(result))
             end
         end
     end

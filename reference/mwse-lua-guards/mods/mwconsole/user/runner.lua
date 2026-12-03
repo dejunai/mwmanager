@@ -5,6 +5,8 @@
     * an instruction limit stops runaway scripts; JIT is turned off for the script's code so the hook sees loops
     * every run goes through xpcall; errors print one console line and a throttled log entry with the traceback
 ]]
+
+local logInfo = require("suitelog").info
 local config = require("mwconsole.config")
 local guard = require("mwconsole.guard")
 
@@ -111,7 +113,7 @@ function runner.run(name, code, args, io)
     end
     env.log = function(fmt, ...)
         local ok, line = pcall(string.format, tostring(fmt), ...)
-        mwse.log("[mwconsole:user:%s] %s", name, ok and line or tostring(fmt))
+        logInfo("[mwconsole:user:%s] %s", name, ok and line or tostring(fmt))
     end
     env.num = function(s, default) return tonumber(s) or default end
     env.cmd = io.cmd or function() error("cmd is not available here", 2) end

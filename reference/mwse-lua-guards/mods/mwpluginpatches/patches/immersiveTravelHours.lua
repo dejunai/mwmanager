@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Immersive Travel (rfuzzo) adds a "Take me to..." button on the
 -- dialogue menu for caravaners, shipmasters, and other guides. That
 -- button is added whenever the speaker has travel destinations, even
@@ -130,14 +132,16 @@ end
 -- service's own rules (disposition, faction, crime). Returns handled, info: handled is
 -- false when that function is missing, so the caller falls back to the plain filter.
 -- Only a refusal reply blocks the click; "no travel service" alone is Immersive
--- Travel's business (its own routes need no vanilla service).
+-- Travel's business (its own routes need no vanilla service). Travel is no flag in
+-- tes3.merchantService (it comes from destinations), so the service is left out and
+-- the check is the generic dialogue one in the Travel context. Requiring the service
+-- sent every click to the bare filter below, which refused in daylight (2026-11-29).
 function this.engineRefusal(reference)
     if not (tes3 and type(tes3.checkMerchantOffersService) == "function") then return false, nil end
-    local service = this.travelService()
-    if service == nil or not reference then return false, nil end
+    if not reference then return false, nil end
     local ok, offers, reply = pcall(tes3.checkMerchantOffersService, {
         reference = reference,
-        service = service,
+        service = this.travelService(),
         context = this.serviceTravelContext(),
     })
     if not ok then return false, nil end
@@ -270,7 +274,7 @@ function this.init()
     end
     event.register("uiActivated", this.onMenuDialog, { filter = "MenuDialog", priority = this.MENU_PRIORITY })
     active = true
-    mwse.log("[mwpluginpatches] Immersive Travel: Take me to... gives the NPC's Service Refusal reply instead of travelling when vanilla Travel would refuse. Immersive Travel's files are not edited.")
+    logInfo("[mwpluginpatches] Immersive Travel: Take me to... gives the NPC's Service Refusal reply instead of travelling when vanilla Travel would refuse. Immersive Travel's files are not edited.")
     return true
 end
 

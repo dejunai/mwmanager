@@ -8,6 +8,8 @@
       mode close it.
     Both have a Show Effects button that opens the effect inspector on the shown reference (greyed on non-actors).
 ]]
+
+local logInfo = require("suitelog").info
 local config = require("mwconsole.config")
 local guard = require("mwconsole.guard")
 local collect = require("mwconsole.selection.collect")
@@ -65,8 +67,8 @@ local function runAction(ref, row)
         end
         local field = row.action:match("^copyjson:(.+)$")
         local text = collect.toJson(ref[field])
-        mwse.log("[mwconsole] %s of %s:\n%s", field, ref.id, text)
-        copy(text, row.label .. " (also written to MWSE.log)")
+        logInfo("[mwconsole] %s of %s:\n%s", field, ref.id, text)
+        copy(text, row.label .. " (also written to mwsuite.log)")
     end
 end
 
@@ -258,7 +260,7 @@ function panel.printRows(ref, toLog)
     if not ref then out("Nothing is selected in the console") return end
     for _, line in ipairs(collect.asText(collect.rows(ref))) do
         out(line)
-        if toLog then mwse.log("[mwconsole] %s", line) end
+        if toLog then logInfo("[mwconsole] %s", line) end
     end
 end
 

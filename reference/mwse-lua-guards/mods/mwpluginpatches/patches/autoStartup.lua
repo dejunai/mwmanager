@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- AutoStartup answers Morrowind Comes Alive's and Ebonheart Underworks' setup questions once per save from the
 -- MCM settings. Its popup and cell-change handlers are only registered while the loaded game still needs that
 -- setup (MCA_Loaded not 1 or an invalid party size of 3; dd19rebirthConfig not 1), and come off once it is done.
@@ -116,12 +118,12 @@ function autoStartup.applyStartupConfig()
 
             autoStartup.applyMCACustomization()
             mwscript.stopScript({ script = "MCA_setup" })
-            mwse.log("[mwpluginpatches] Silently initialized Morrowind Comes Alive (MCA) with configured settings.")
+            logInfo("[mwpluginpatches] Silently initialized Morrowind Comes Alive (MCA) with configured settings.")
         elseif mcaLoaded then
             local partySize = tes3.findGlobal("MCA_MoreEnemies")
             if partySize and partySize.value == 3 then
                 partySize.value = config.mcaPartySize
-                mwse.log("[mwpluginpatches] Repaired invalid MCA party size in this save.")
+                logInfo("[mwpluginpatches] Repaired invalid MCA party size in this save.")
             end
         end
     end
@@ -143,7 +145,7 @@ function autoStartup.applyStartupConfig()
             end
 
             mwscript.stopScript({ script = "dd19_rebirthConfigScript" })
-            mwse.log("[mwpluginpatches] Silently initialized Ebonheart Underworks with configured settings.")
+            logInfo("[mwpluginpatches] Silently initialized Ebonheart Underworks with configured settings.")
         end
     end
 end
@@ -218,7 +220,7 @@ local function disarm(reason)
     armed = false
     event.unregister(tes3.event.uiActivated, onMessageArmed, { filter = "MenuMessage" })
     event.unregister(tes3.event.cellChanged, onCellChangedArmed)
-    if reason then mwse.log("[mwpluginpatches] AutoStartup: %s", reason) end
+    if reason then logInfo("[mwpluginpatches] AutoStartup: %s", reason) end
 end
 
 local function checkDone()
@@ -270,7 +272,7 @@ function autoStartup.init()
             end,
         })
     end)
-    mwse.log("[mwpluginpatches] AutoStartup patch active (MCA: %s, Ebonheart Underworks: %s).",
+    logInfo("[mwpluginpatches] AutoStartup patch active (MCA: %s, Ebonheart Underworks: %s).",
         config.mcaEnabled and config.isMcaActive() and "enabled" or "disabled",
         config.euEnabled and config.isEbonheartUnderworksActive() and "enabled" or "disabled")
 end

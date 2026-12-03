@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 local config = require("mwpluginpatches.config")
 
 local lostHeirDelay = {}
@@ -38,7 +40,7 @@ function lostHeirDelay.init()
     end
 
     event.register("referenceActivated", onReferenceActivated)
-    mwse.log("[mwpluginpatches] The Lost Heir Delayer patch active.")
+    logInfo("[mwpluginpatches] The Lost Heir Delayer patch active.")
 end
 
 return lostHeirDelay

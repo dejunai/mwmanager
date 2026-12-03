@@ -10,6 +10,13 @@ import pytest
 
 SRC = os.environ.get("MW_SRC", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# The bundled tools (tools\luajit\luajit.exe, texconv, tes3conv, MWRecompile) are Windows programs. Elsewhere the
+# LuaJIT tests use a luajit on PATH, or skip (every one reads MWMANAGER_LUAJIT and skips when it isn't a file),
+# so an outside run counts what it can test instead of hundreds of "permission denied" failures.
+if os.name != "nt" and "MWMANAGER_LUAJIT" not in os.environ:
+    import shutil as _shutil
+    os.environ["MWMANAGER_LUAJIT"] = _shutil.which("luajit") or os.path.join(SRC, "tools", "luajit", "not-on-windows")
+
 
 def fold(text):
     """Collapse wrap() newlines and hanging indent so a phrase can be looked for in output."""
@@ -128,16 +135,26 @@ def tes3conv():
         pytest.skip("tes3diff.py is a repository-only dev tool, not vendored here")
     t = _load("tes3diff")
     exe = t.find_tes3conv()
+    if exe is not None and os.name != "nt" and exe.lower().endswith(".exe"):
+        exe = None                                   # the Windows build can't run here
     if exe is None:
         pytest.skip("tes3conv not found (optional: set TES3CONV, or see 'Developer Tools' in the README)")
     t.checked(exe, warn=lambda msg: warnings.warn(msg))
     return _Tes3conv(t, exe)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _lua_suite_module_path():
+    # LuaJIT harnesses load modules directly, without the game's suite bootstrap.
+    modules = os.path.join(SRC, "lua tools", "MWSE", "mods", "mwsuite", "?.lua")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv("LUA_PATH", modules + ";" + os.environ.get("LUA_PATH", ";"))
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _fresh_caches():
-    if hasattr(m, "_READ_CACHE"):
-        m._READ_CACHE.clear()
+    sys.modules["mwdialog_tes3"].clear_read_cache()
     getattr(m, "_BSA_MEMO", {}).clear()
     yield
     if hasattr(ah, "close_caches"):

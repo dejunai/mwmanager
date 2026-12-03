@@ -456,6 +456,7 @@ def lint_installed_core_mwse(game_dir, *, dry_run=False):
 # MWManager's earlier Lua packaging under MWSE\\mods: the consolidated MWManager mod (its mwquickfixes tab,
 # its off\\legacy-standalone archive) and a standalone mwquickfixes folder. The suite replaces them.
 RETIRED_MWSE_MODS = ("MWManager", "mwquickfixes", "mwplainpaperfix")
+RETIRED_SUITE_MODS = {"mwsoundfix"}
 
 
 # reference\<folder>\mods\<name> and \metadata: the suite (copies of the Steam install), then MWManager's own
@@ -512,16 +513,21 @@ def install_mwse_lua_guards(args):
     target_root = mwse_dir / "mods"
     suite_root = target_root / "mwsuite"
     bootstrap = source / "mwmanager-menu" / "bootstrap" / "main.lua"
-    if not bootstrap.is_file():
-        print(f"--init: MWSE Lua suite bootstrap not found: {bootstrap}", file=sys.stderr)
-        return 2
+    upstream_suite = source.parent / "tools" / "steam-upstream" / "lua tools" / "MWSE" / "mods" / "mwsuite"
+    root_files = (bootstrap,) + tuple(upstream_suite / name for name in
+                                     ("ownmods.json", "suitelistpages.lua", "suitelog.lua"))
+    for path in root_files:
+        if not path.is_file():
+            print(f"--init: MWSE Lua suite file not found: {path}", file=sys.stderr)
+            return 2
     # Data Files\\MWSE\\backups\\mods\\<name>: beside MWSE, where MWSE never loads Lua from (it runs every main.lua
     # under MWSE\\mods at any depth, so nothing that is not live may stay there).
     legacy_root = mwse_dir / "backups" / "mods"
     existing = {p.name.casefold(): p for p in target_root.iterdir() if p.is_dir()} if target_root.is_dir() else {}
-    retired_names = set(RETIRED_MWSE_MODS) | set(names)
-    retired = [existing[n.casefold()] for n in sorted(retired_names) if n.casefold() in existing]
+    retired_names = {name.casefold() for name in (*RETIRED_MWSE_MODS, *names)} | RETIRED_SUITE_MODS
+    retired = [existing[name] for name in sorted(retired_names) if name in existing]
     nested = {p.name.casefold(): p for p in suite_root.iterdir() if p.is_dir()} if suite_root.is_dir() else {}
+    retired.extend(nested[name] for name in sorted(RETIRED_SUITE_MODS) if name in nested)
     deployment = data_dir / "vortex.deployment.json"
     if deployment.is_file():
         try:
@@ -529,12 +535,16 @@ def install_mwse_lua_guards(args):
             staging = Path(manifest["stagingPath"])
             for entry in manifest["files"]:
                 rel = Path(entry["relPath"].replace("\\", os.sep))
-                parts = rel.parts
-                if (len(parts) >= 4 and [p.casefold() for p in parts[:2]] == ["mwse", "mods"]
-                        and parts[2].casefold() in {n.casefold() for n in retired_names}
-                        and (staging / entry["source"] / rel).is_file()):
+                parts = tuple(p.casefold() for p in rel.parts)
+                if len(parts) < 4 or parts[:2] != ("mwse", "mods"):
+                    continue
+                retired_suite = parts[2] in RETIRED_SUITE_MODS or (
+                    len(parts) >= 5 and parts[2] == "mwsuite" and parts[3] in RETIRED_SUITE_MODS)
+                if (retired_suite or parts[2] in retired_names) and (staging / entry["source"] / rel).is_file():
+                    remedy = ("Remove the retired mod from that package and redeploy" if retired_suite else
+                              "Move that package to MWSE\\mods\\mwsuite and redeploy")
                     print(f"--init: Vortex still stages the old Lua suite path: {rel}. "
-                          "Move that package to MWSE\\mods\\mwsuite and redeploy before installing.",
+                          f"{remedy} before installing.",
                           file=sys.stderr)
                     return 2
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -543,7 +553,8 @@ def install_mwse_lua_guards(args):
     if args.dry_run:
         for name in names:
             print(f"--dry-run: would install MWSE Lua suite mod {name} to {suite_root / name}")
-        print(f"--dry-run: would install suite bootstrap to {suite_root / 'main.lua'}")
+        for path in root_files:
+            print(f"--dry-run: would install suite file {path.name} to {suite_root / path.name}")
         for toml in metadata:
             print(f"--dry-run: would install {toml.name} to {data_dir}")
         for old in retired:
@@ -597,7 +608,8 @@ def install_mwse_lua_guards(args):
                     move_file(destination / rel, archived / rel)
             for rel in sorted(files):
                 copy_file(mod_source / rel, destination / rel)
-        copy_file(bootstrap, suite_root / "main.lua")
+        for path in root_files:
+            copy_file(path, suite_root / path.name)
         for toml in metadata:
             copy_file(toml, data_dir / toml.name)
     except OSError as exc:

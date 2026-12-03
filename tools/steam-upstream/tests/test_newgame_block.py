@@ -46,7 +46,8 @@ function fire(name, e, filter)
   end
   return e
 end
-mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end }, }
 function logged(text) for _, l in ipairs(logs) do if l:find(text, 1, true) then return true end end return false end
 
 local nextId = 0

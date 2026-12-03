@@ -260,6 +260,7 @@ class ModelAssets:
     def __init__(self, data_dirs, bsa_paths, tree=None, cache=None, generated=None):
         self.mesh_loose, self.mesh_bsa = {}, {}
         self.tex_loose, self.tex_bsa = {}, {}  # rel under textures -> full path / (bsa, off, size)
+        self.font_loose = {}                       # rel under fonts -> full path (a .fnt names its texture)
         self.files = defaultdict(set)              # folder -> relative paths (lowercase, backslashes)
         self.stems, self.bases = defaultdict(set), defaultdict(set)   # image folders: names without extension
         self._tex_cache = {}
@@ -290,20 +291,22 @@ class ModelAssets:
                 root = tops.get(top)
                 if not root:
                     continue
+                relative = MP.relative_to(root)
                 for dirpath, dirs, fns in os.walk(root):
                     if dirpath == root:                # the game never looks in .Orphaned
                         for o in [x for x in dirs if x.lower() == ".orphaned"]:
                             dirs.remove(o)
                             oroot = os.path.join(root, o)
+                            orphan_relative = MP.relative_to(oroot)
                             for odp, _od, ofns in os.walk(oroot):
                                 for ofn in ofns:
                                     full = os.path.join(odp, ofn)
-                                    rel = os.path.relpath(full, oroot).replace("/", "\\").lower()
+                                    rel = orphan_relative(full).replace("/", "\\").lower()
                                     self.orphaned[(top, rel)] = full
                                     self.orphaned.setdefault((top, os.path.splitext(rel)[0]), full)
                     for fn in fns:
                         full = os.path.join(dirpath, fn)
-                        self._add_loose(top, os.path.relpath(full, root).replace("/", "\\").lower(), full)
+                        self._add_loose(top, relative(full).replace("/", "\\").lower(), full)
         for b in bsa_paths:
             try:
                 for name, where in bsa_index(b).items():
@@ -329,6 +332,8 @@ class ModelAssets:
                     size = 0
                 if size > 1_000_000:           # a DDS over 2048 on an edge is at least ~1.4 MB
                     self.big_textures.append((full, rel, size))
+        elif top == "fonts":
+            self.font_loose.setdefault(rel, full)
         self._add(top, rel)
 
     def _add(self, top, rel):
@@ -564,6 +569,8 @@ class ModelAssets:
             return f"icon is a model file ('{path.strip()}' was put in the icon field)"
         if kind == "mesh":
             return self.problem(path)
+        if kind == "font" and path.strip() and self.file_exists(kind, path):
+            return self.font_texture_problem(path)
         if not path.strip() or self.file_exists(kind, path):
             return None
         twin = self.image_twin(kind, path)
@@ -572,6 +579,30 @@ class ModelAssets:
             return (f"{self.KIND_NAMES[kind]} '{path}' doesn't exist (only as {twin}: the game never looks for "
                     f"a {ext} name as {twin})")
         return f"{self.KIND_NAMES[kind]} '{path}' doesn't exist"
+
+    @staticmethod
+    def font_texture_name(data):
+        """The texture a Morrowind .fnt draws its letters from: a NUL-ended name at byte 12 (the game adds
+        .tex and looks in Fonts\\). None when the file is too short to hold one."""
+        if len(data) < 140:
+            return None
+        return data[12:140].split(b"\0", 1)[0].decode("latin-1").strip() or None
+
+    def font_texture_problem(self, path):
+        """A font whose texture isn't in Fonts\\ draws blank letters (Better Daedric Font installed without its
+        daedric_font_obw.tex: every magic scroll blank, 2026-11-29). Only a loose .fnt is read."""
+        full = self.font_loose.get(self.rel(path, "fonts"))
+        if not full:
+            return None
+        try:
+            with open(full, "rb") as f:
+                tex = self.font_texture_name(f.read(140))
+        except OSError:
+            return None
+        if tex and tex.lower() + ".tex" not in self.files["fonts"]:
+            return (f"font '{path}' draws its letters from Fonts\\{tex}.tex, which doesn't exist, so its text "
+                    f"shows blank (the mod that replaced the font left its texture out)")
+        return None
 
     @staticmethod
     def fatal(prob):
@@ -624,6 +655,7 @@ class VortexRepo:
 
     def __init__(self, root):
         self.root = root
+        self._relative = MP.relative_to(root)
         self._by_name = None
 
     def _index(self):
@@ -634,8 +666,9 @@ class VortexRepo:
             mods = []
         print(f"Searching {len(mods)} Vortex mod folders for missing files...", file=sys.stderr)
         for mod in mods:
+            relative = MP.relative_to(mod)
             for dirpath, dirs, fns in os.walk(mod):
-                if self.quarantined(os.path.relpath(dirpath, mod)):
+                if self.quarantined(relative(dirpath)):
                     dirs[:] = []                   # and everything under it
                     continue
                 for fn in fns:
@@ -667,7 +700,7 @@ class VortexRepo:
         best = None
         for full in self._by_name.get(os.path.basename(stem), ()):
             low = full.replace("/", "\\").lower()
-            if normal_map and "\\off\\" in "\\" + os.path.relpath(full, self.root).replace("/", "\\").lower():
+            if normal_map and "\\off\\" in "\\" + self._relative(full).replace("/", "\\").lower():
                 continue
             fstem, fext = os.path.splitext(low)
             # "any extension" means another of the same kind (an icon .dds for a .tga), never a model
@@ -685,7 +718,7 @@ class VortexRepo:
         if not best:
             return None
         full = best[1]
-        mod = os.path.relpath(full, self.root).split(os.sep)[0]
+        mod = self._relative(full).split(os.sep)[0]
         return full, mod
 
     def find_same_name(self, top, rel, any_ext=True):
@@ -702,7 +735,7 @@ class VortexRepo:
         needle = "\\" + top + "\\"
         for full in self._by_name.get(base, ()):
             low = full.replace("/", "\\").lower()
-            if normal_map and "\\off\\" in "\\" + os.path.relpath(full, self.root).replace("/", "\\").lower():
+            if normal_map and "\\off\\" in "\\" + self._relative(full).replace("/", "\\").lower():
                 continue
             fstem, fext = os.path.splitext(low)
             if not (fext == ext or (any_ext and fext in self.SAME_KIND.get(top, (ext,)))):
@@ -719,7 +752,7 @@ class VortexRepo:
         if not best:
             return None
         full = best[1]
-        mod = os.path.relpath(full, self.root).split(os.sep)[0]
+        mod = self._relative(full).split(os.sep)[0]
         return full, mod
 
 

@@ -32,6 +32,7 @@ function fire(name, e)
   for _, h in ipairs(list) do h.fn(e) end
 end
 mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
          loadConfig = function() return nil end }
 function logged(text) for _, l in ipairs(logs) do if l:find(text, 1, true) then return true end end return false end
 local function vec(x, y, z)
@@ -168,6 +169,30 @@ fire("activate", { activator = player, target = door })
 clock = 21
 fire("cellChanged", { cell = outside, previousCell = shop })
 assert(#sounds == 2, "a stale door activate does not ring")
+
+-- 10b. with a timer: the chime waits for the next frame (cellChanged is mid-load and the load cut it short),
+--      still at the destination door, and beside the player if that door is gone by then
+local frames = {}
+timer = { real = "real", delayOneFrame = function(fn, kind) assert(kind == "real"); frames[#frames + 1] = fn end }
+local valid = true
+tes3.makeSafeObjectHandle = function(ref)
+  return { valid = function() return valid end, getObject = function() return ref end }
+end
+clock = 30
+fire("activate", { activator = player, target = door })
+clock = 30.1
+fire("cellChanged", { cell = outside, previousCell = shop })
+assert(#sounds == 2 and #frames == 1, "nothing plays inside cellChanged")
+frames[1]()
+assert(#sounds == 3 and sounds[3].reference == marker, "plays on the next frame, at the destination door")
+clock = 31
+fire("activate", { activator = player, target = door })
+clock = 31.1
+fire("cellChanged", { cell = outside, previousCell = shop })
+valid = false
+frames[2]()
+assert(#sounds == 4 and sounds[4].reference == player, "a door gone by the next frame: beside the player")
+timer, tes3.makeSafeObjectHandle = nil, nil
 
 -- 11. toggle off / missing plugin defaults off
 package.loaded["mwpluginpatches.config"] = nil

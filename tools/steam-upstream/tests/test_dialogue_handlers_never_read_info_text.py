@@ -27,6 +27,10 @@ ANY_LOAD = re.compile(r"\bloadOriginalText\b")
 
 # relative path (forward slashes) -> {exact matched text: justification}
 ALLOWED = {
+    "mwpluginpatches/patches/textFixes.lua": {
+        "loadOriginalText": "the infoGetText event's own loader, called from its handler only for an info whose id "
+                            "is on the typo list: the text the engine is fetching for that info at that moment",
+    },
 }
 
 

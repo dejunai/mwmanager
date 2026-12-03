@@ -1,4 +1,4 @@
-"""--soundfix end to end with the real MWRecompile: the fidelity gate, the patch plugin, its helper data, its
+"""--scriptfix end to end with the real MWRecompile: the fidelity gate, the patch plugin, its helper data, its
 load-order slot, and undo. Builds a tiny game; skipped when tools\\MWRecompile\\ isn't there."""
 import json
 import os
@@ -10,19 +10,31 @@ import wave
 import pytest
 
 from conftest import m, plugin, rec, sub, z
-import mwdialog_soundfix as SF  # noqa: E402
+import mwdialog_scriptfix as SF  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(ROOT, "tools", "MWRecompile", "MWRecompile.exe")
-pytestmark = pytest.mark.skipif(not os.path.isfile(EXE), reason="MWRecompile not available")
+pytestmark = pytest.mark.skipif(os.name != "nt" or not os.path.isfile(EXE), reason="MWRecompile (Windows) not available")
 
 LOOP = 'Begin LoopScript\r\nshort done\r\nif ( GetSoundPlaying "Hum" == 0 )\r\n\tPlayLoopSound3DVP "Hum" 0.5, 1.0\r\nendif\r\nEnd\r\n'
 SHOT = 'Begin ShotScript\r\nif ( GetSoundPlaying "Bell" == 0 )\r\n\tPlaySound3D "Bell"\r\nendif\r\nEnd\r\n'
+# a container's script that names its own container (Stolen Sweetrolls' NV_P_Crate ran the game out of stack), and
+# one shared by two containers, where "Box_A"-> means Box_A and is left alone
+CRATE = 'Begin CrateScript\r\nif ( GetItemCount "bread" == 0 )\r\n\t"NV_Crate"->AddItem "bread" 3 ; restock\r\nendif\r\nEnd\r\n'
+SHARED = 'Begin SharedScript\r\n"Box_A"->AddItem "bread" 1\r\nEnd\r\n'
+# attached to Box_C but also started from another script: it may run with no reference, so it is left alone
+STARTED = 'Begin StartedScript\r\n"Box_C"->AddItem "bread" 1\r\nEnd\r\n'
+STARTER = 'Begin StarterScript\r\nStartScript StartedScript\r\nEnd\r\n'
 STALE = 'Begin StaleScript\r\nif ( GetSoundPlaying "Hum" == 0 )\r\n\tPlayLoopSound3DVP "Hum" 0.5, 1.0\r\nendif\r\nEnd\r\n'
 
 
 def scpt(name, text):
     return rec("SCPT", sub("SCHD", z(name).ljust(32, b"\0")[:32] + struct.pack("<5I", 0, 0, 0, 0, 0)) + sub("SCTX", text.encode()))
+
+
+def cont(name, script):
+    return rec("CONT", sub("NAME", z(name)) + sub("MODL", z("c.nif")) + sub("CNDT", struct.pack("<f", 50.0))
+               + sub("FLAG", struct.pack("<I", 8)) + sub("SCRI", z(script)))
 
 
 def soun(name, fn):
@@ -38,7 +50,11 @@ def game(tmp_path):
         w.setnchannels(1), w.setsampwidth(2), w.setframerate(22050), w.writeframes(b"\0\0" * 44100)
     src = data / "src.esm"
     plugin(src, [], [soun("Hum", "fx\\hum.wav"), soun("Bell", "fx\\bell.wav"),
-                     scpt("LoopScript", LOOP), scpt("ShotScript", SHOT), scpt("StaleScript", STALE)])
+                     scpt("LoopScript", LOOP), scpt("ShotScript", SHOT), scpt("StaleScript", STALE),
+                     rec("MISC", sub("NAME", z("bread")) + sub("MODL", z("b.nif"))),
+                     scpt("CrateScript", CRATE), scpt("SharedScript", SHARED), cont("NV_Crate", "CrateScript"),
+                     cont("Box_A", "SharedScript"), cont("Box_B", "SharedScript"),
+                     scpt("StartedScript", STARTED), scpt("StarterScript", STARTER), cont("Box_C", "StartedScript")])
     r = subprocess.run([EXE, str(src), "-o", str(data / "Morrowind.esm"), "--no-backup", "-q", "-d", str(data)],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -57,8 +73,8 @@ def game(tmp_path):
 
 
 def args_for(game, **kw):
-    a = dict(data_dir=str(game / "Data Files"), ini=str(game / "Morrowind.ini"), dry_run=False, soundfix_report=False,
-             soundfix_loop_mode="flag", mwrecompile=EXE)
+    a = dict(data_dir=str(game / "Data Files"), ini=str(game / "Morrowind.ini"), dry_run=False, scriptfix_report=False,
+             scriptfix_loop_mode="flag", mwrecompile=EXE)
     a.update(kw)
     return types.SimpleNamespace(**a)
 
@@ -77,27 +93,36 @@ def scripts_in(path):
 
 
 def test_patch_built_gated_slotted_and_undone(game):
-    assert SF.run_soundfix(args_for(game), plugins_of(game), []) == 0
-    patch = game / "Data Files" / SF.SOUNDFIX_NAME
+    # the patch under its name from before the rename is taken out, file and load-order entry
+    data = game / "Data Files"
+    (data / SF.OLD_NAME).write_bytes((data / "mwdialog_check Multipatch.esp").read_bytes())
+    (data / "MWSE" / "config").mkdir(parents=True)
+    (data / "MWSE" / "config" / SF.OLD_DATA).write_text("{}", encoding="utf-8")
+    m.write_load_order(str(game), ["Morrowind.esm", SF.OLD_NAME, "mwdialog_check Multipatch.esp"], "test")
+    assert SF.run_scriptfix(args_for(game), plugins_of(game), []) == 0
+    assert not (data / SF.OLD_NAME).exists() and not (data / "MWSE" / "config" / SF.OLD_DATA).exists()
+    patch = game / "Data Files" / SF.SCRIPTFIX_NAME
     got = scripts_in(patch)
-    assert set(got) == {"loopscript", "shotscript"}                       # StaleScript failed the gate
+    assert set(got) == {"loopscript", "shotscript", "cratescript"}        # StaleScript failed the gate
+    assert '\tAddItem "bread" 3 ; restock' in got["cratescript"] and '"NV_Crate"' not in got["cratescript"]
     assert "if ( mwsfOn1 == 0 )" in got["loopscript"]
     assert "set mwsfT1 to ( 2.0000 - GetSecondsPassed )" in got["shotscript"]
     report = (game / SF.REPORT_FILE).read_text(encoding="utf-8")
     assert "stalescript" in report and "doesn't recompile to the bytecode it ships with" in report
-    assert m.read_load_order(args_for(game)) == ["Morrowind.esm", SF.SOUNDFIX_NAME, "mwdialog_check Multipatch.esp"]
+    assert m.read_load_order(args_for(game)) == ["Morrowind.esm", SF.SCRIPTFIX_NAME, "mwdialog_check Multipatch.esp"]
     data = json.loads((game / "Data Files" / "MWSE" / "config" / SF.DATA_JSON).read_text(encoding="utf-8"))
     assert data["scripts"]["loopscript"]["loopFlags"] == ["mwsfOn1"] and data["scripts"]["shotscript"]["loopFlags"] == []
     assert data["scripts"]["loopscript"]["repairs"] == ["loop: hum"]               # shown in its MCM page
     assert data["scripts"]["shotscript"]["repairs"] == ["one-shot: bell"]
+    assert data["scripts"]["cratescript"]["repairs"] == ["AddItem/RemoveItem on its own object made implicit (1)"]
     # a second build reads the originals, not its own patch, and gives the same scripts
-    assert SF.run_soundfix(args_for(game), plugins_of(game) + [(SF.SOUNDFIX_NAME, str(patch))], []) == 0
+    assert SF.run_scriptfix(args_for(game), plugins_of(game) + [(SF.SCRIPTFIX_NAME, str(patch))], []) == 0
     assert scripts_in(patch) == got
     SF.undo(args_for(game))
     assert not patch.exists() and m.read_load_order(args_for(game)) == ["Morrowind.esm", "mwdialog_check Multipatch.esp"]
 
 
 def test_dry_run_installs_nothing(game):
-    assert SF.run_soundfix(args_for(game, dry_run=True), plugins_of(game), []) == 0
-    assert not (game / "Data Files" / SF.SOUNDFIX_NAME).exists() and not (game / SF.REPORT_FILE).exists()
+    assert SF.run_scriptfix(args_for(game, dry_run=True), plugins_of(game), []) == 0
+    assert not (game / "Data Files" / SF.SCRIPTFIX_NAME).exists() and not (game / SF.REPORT_FILE).exists()
     assert os.path.isfile(SF.MP.cache_path(str(game), SF.REPORT_FILE))     # a dry run's report: not in the game

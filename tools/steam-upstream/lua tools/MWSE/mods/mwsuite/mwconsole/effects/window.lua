@@ -2,6 +2,8 @@
     mwconsole effect inspector window. Opens through guard.openWindow (game check, error capture, one close path,
     closed before a save loads). Opening it again refreshes the same window for the new reference.
 ]]
+
+local logInfo = require("suitelog").info
 local config = require("mwconsole.config")
 local guard = require("mwconsole.guard")
 local collect = require("mwconsole.effects.collect")
@@ -11,7 +13,7 @@ window.ID = "mwconsole:EffectInspector"
 
 local function out(line)
     pcall(tes3ui.log, "%s", line)
-    if config.effects.logToMWSE then mwse.log("[mwconsole] %s", line) end
+    if config.effects.logToMWSE then logInfo("[mwconsole] %s", line) end
 end
 window.out = out
 

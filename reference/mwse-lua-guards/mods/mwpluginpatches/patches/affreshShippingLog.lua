@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- AFFresh (AFFresh.esm): Raflod the Braggart's "fetch a book" quest (journal
 -- AF_BraggingRights) only accepts bk_Warehouse_log. Other mods place books with
 -- the same name, Warehouse Shipping Log, under a different id (Animated Morrowind's
@@ -157,7 +159,7 @@ function this.report(stage)
     local key = tostring(stage) .. "|" .. carried
     if key == lastReport then return false end
     lastReport = key
-    mwse.log("[mwpluginpatches] AFFresh: Raflod's 'fetch a book' at %s %s; Warehouse Shipping Logs carried: %s "
+    logInfo("[mwpluginpatches] AFFresh: Raflod's 'fetch a book' at %s %s; Warehouse Shipping Logs carried: %s "
         .. "(%d id(s) count as the log).", QUEST, tostring(stage), carried, #aliasList())
     return true
 end
@@ -204,7 +206,7 @@ function this.init()
     event.register(tes3.event.loaded, onLoaded)
     if tes3.iterateObjects then collectAliases() end
     ready = true
-    mwse.log("[mwpluginpatches] AFFresh: any Warehouse Shipping Log counts for Raflod's fetch-a-book quest.")
+    logInfo("[mwpluginpatches] AFFresh: any Warehouse Shipping Log counts for Raflod's fetch-a-book quest.")
     return true
 end
 

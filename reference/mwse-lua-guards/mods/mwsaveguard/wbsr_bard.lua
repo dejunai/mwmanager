@@ -40,7 +40,8 @@ local opts                                           -- config, log, handlers (s
 local state = { file = false, loaded = false, blockOff = false }
 local bookends = nil                                 -- { priority = AFTER_PRI } while registered
 local watching, before = false, nil
-local released, toldMWSE = 0, false
+local logInfo = require("suitelog").info
+local released = 0
 local pending, pendingWas, pendingRef, pendingPath = false, nil, nil, nil
 local pendingReg = false
 
@@ -169,12 +170,6 @@ local function releaseNew(was, ref, path)
             lifted = true
             opts.log("[mwsaveguard.wbsr_bard] Released WBSR's save block for a bard song: %s, path='%s'",
                 describe(ref), tostring(path or ""))
-            if not toldMWSE then
-                toldMWSE = true
-                mwse.log("[mwsaveguard.wbsr_bard] Released WBSR's save block for a bard song (%s, '%s'); "
-                    .. "further releases are only in MWSE\\logs\\mwsaveguard.log", describe(ref),
-                    tostring(path or ""))
-            end
         end
     end
     return lifted
@@ -274,7 +269,7 @@ function M.setup(o)
     -- WBSR registers its addTempSound handlers on the first load (its initOnce): look after it has run
     event.register("initialized", function()
         if M.detect() then
-            mwse.log("[mwsaveguard.wbsr_bard] Initialized: WBSR found. Saves while a bard sings: %s.",
+            logInfo("[mwsaveguard.wbsr_bard] Initialized: WBSR found. Saves while a bard sings: %s.",
                 M.enabled() and "let through" or "left to WBSR (switched off in mwsaveguard's MCM)")
         end
     end, { priority = -100 })

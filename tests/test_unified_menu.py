@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 MENU = ROOT / "reference" / "mwmanager-menu" / "mods" / "mwmanagermenu" / "main.lua"
@@ -97,12 +98,15 @@ class UnifiedMenu(unittest.TestCase):
     def test_suite_pages_go_under_one_entry_and_other_mods_keep_theirs(self):
         if not LUAJIT.is_file():
             self.skipTest("needs tools/luajit")
+        import mwmanager_upstream
+
         with tempfile.TemporaryDirectory() as temp:
-            deployed = Path(temp) / "Data Files" / "MWSE" / "mods" / "mwsuite" / "mwmanagermenu" / "main.lua"
-            deployed.parent.mkdir(parents=True)
-            deployed.write_bytes(MENU.read_bytes())
-            out = subprocess.run([str(LUAJIT), str(Path(__file__).with_name("unified_menu_driver.lua")),
-                                  str(deployed)], capture_output=True, text=True, timeout=60)
+            data = Path(temp) / "Data Files"
+            (data / "MWSE").mkdir(parents=True)
+            with mwmanager_upstream.use_manager_dir(Path(temp) / "manager") as scanner:
+                self.assertEqual(scanner.install_mwse_lua_guards(SimpleNamespace(data_dir=str(data), dry_run=False)), 0)
+            out = subprocess.run([str(LUAJIT), str(Path(__file__).with_name("unified_menu_driver.lua"))],
+                                 cwd=temp, capture_output=True, text=True, timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         lines = out.stdout.splitlines()
         # Unrelated and personal mods keep their own entries.

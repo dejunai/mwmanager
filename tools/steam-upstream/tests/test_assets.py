@@ -340,6 +340,19 @@ def test_I6_plugin_naming_a_folder_is_edited(tmp_path):
     assert b"cafe\\a.nif" in other.read_bytes()
 
 
+def test_asset_walk_collects_only_empty_ascii_rename_candidates(tmp_path):
+    top = tmp_path / "Text\u00fares"
+    (tmp_path / "Meshes" / "plain").mkdir(parents=True)
+    for leaf in ("caf\u00e9", "d\u00e9cor/Off", "ombr\u00e9/.Orphaned", "for\u00eat"):
+        (top / leaf).mkdir(parents=True)
+    (top / "for\u00eat" / "a.dds").touch()
+    empty = []
+
+    files = list(ah._walk(str(tmp_path), ah.ASSET_DIRS, empty))
+    assert [full for _, _, full in files] == [str(top / "for\u00eat" / "a.dds")]
+    assert empty == [(os.path.join(top.name, "caf\u00e9"), str(top / "caf\u00e9"))]
+
+
 def test_I6_plugin_naming_an_empty_folder_is_edited(tmp_path):
     root = tmp_path / "Mod"
     (root / "meshes" / "caf\u00e9").mkdir(parents=True)

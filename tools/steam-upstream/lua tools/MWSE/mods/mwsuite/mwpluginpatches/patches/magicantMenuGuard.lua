@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Magican't checks every frame (enterFrame) whether the player can afford the selected spell and updates the
 -- HUD magic fill bar. Here that check is skipped while a menu is open; the bar catches up when the menu closes.
 -- Replaces an old hand edit of tew\Magican't\main.lua; that file stays as released. By dej (dejunai).
@@ -21,7 +23,7 @@ function this.init()
         when = function() return tes3.menuMode() == true end,
     }) == true
     if active then
-        mwse.log("[mwpluginpatches] Magican't: its fill-bar check is skipped while a menu is open.")
+        logInfo("[mwpluginpatches] Magican't: its fill-bar check is skipped while a menu is open.")
     end
     return active
 end

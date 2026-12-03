@@ -229,7 +229,7 @@ assert(n2 == 1 and names == "modConfigReady|", names)
 print("OK")
 """)
     log = trace_log(tmp_path)
-    assert "mwdialogtrace 1.0.2 on" in log and "mwdialogtrace off" in log
+    assert "mwdialogtrace 1.0.3 on" in log and "mwdialogtrace off" in log
     assert "WATCH sell skooma" in log and "INFO 823125861218767791 (sell_skooma_v1.0.ESP)" in log
 
 
@@ -245,6 +245,19 @@ print("OK")
     assert "LOOKUP clickTopic topic 'latest rumors' -> 2222 (Morrowind.esm) speaker raril giral" in log
     assert "LOOKUP serviceTravel topic 'latest rumors' -> none (-)" in log
     assert "asked by" not in log                # the engine asked, not Lua
+
+
+@need_lua
+@pytest.mark.parametrize("capture_population", [False, True])
+def test_routine_topic_population_requires_its_own_switch(tmp_path, capture_population):
+    run(tmp_path, r"""
+lookup("topicPopulation", dialOther, topicInfo)
+lookup("topicPopulation", dialSkooma, skoomaPrice)
+print("OK")
+""", cfg="enabled = true, logTopicPopulation = " + str(capture_population).lower())
+    log = trace_log(tmp_path)
+    assert ("LOOKUP topicPopulation topic 'latest rumors' -> 2222" in log) is capture_population
+    assert "LOOKUP topicPopulation topic 'skooma' -> 823125861218767791" in log
 
 
 @need_lua
@@ -493,3 +506,39 @@ def test_luajit_loads_the_module():
     path = MAIN.replace("\\", "/")
     r = subprocess.run([LUAJIT, "-e", f"assert(loadfile([[{path}]]))"], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
+
+
+@need_lua
+def test_result_script_stopped_or_blocked_in_script_execute(tmp_path):
+    # Raflod the Braggart (2026-11-30): his result passed infoResponse and postInfoResponse came, so the trace
+    # said RESULT RAN, but mwperformers held his script in scriptExecute and Journal AF_BraggingRights 10 never ran
+    run(tmp_path, r"""
+tes3.event = { scriptExecute = "scriptExecute" }
+local function respondRun(inf, cmd)
+  local e = engine("infoResponse", { info = inf, dialogue = dialOther, command = cmd, reference = raril })
+  if not e.block then
+    engine("scriptExecute", { info = inf, reference = raril })
+    engine("postInfoResponse", { info = inf, dialogue = dialOther, reference = raril })
+  end
+end
+local function traceHooks()
+  local n = 0
+  for _, fn in ipairs({ "scriptExecute|" }) do
+    local _, names = event.count()
+    if names:find(fn, 1, true) then n = n + 1 end
+  end
+  return n
+end
+respondRun(merta, "Journal VH_Merta 1")
+assert(traceHooks() == 0, "the scriptExecute observers stay only while a result is pending")
+event.add("scriptExecute", function(e) if e.info == topicInfo then return false end end, 50)
+respondRun(topicInfo, "Journal AF_BraggingRights 10")
+event.add("scriptExecute", function(e) if e.info == register then e.block = true end end, 40)
+respondRun(register, "Goodbye")
+fire("menuExit", {})
+print("OK")
+""", cfg="enabled = true")
+    log = trace_log(tmp_path)
+    assert "RESULT RAN 1111 (GoVH.esp), its script ran" in log
+    assert "!! RESULT SCRIPT STOPPED 2222" in log and "RESULT RAN 2222" not in log
+    assert "!! RESULT SCRIPT BLOCKED 97804943224158099" in log

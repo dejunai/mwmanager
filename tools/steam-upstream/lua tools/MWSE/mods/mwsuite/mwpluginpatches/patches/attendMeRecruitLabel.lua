@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Attend Me (MWSE) recruitment mode casts a 65536-unit eye ray and re-lays-out the HUD every frame just to label the
 -- NPC under the crosshair. Here its recruit simulate handler runs one frame in three (the same pace as the command
 -- wheel's own target HUD), so the label refreshes every 3rd frame. The click that recruits or dismisses still casts
@@ -28,7 +30,7 @@ function this.init()
         return false
     end
     if this.prepatched() then
-        mwse.log("[mwpluginpatches] Attend Me: recruit.lua already labels every 3rd frame (old luafix KP2 edit); this intercept stands down.")
+        logInfo("[mwpluginpatches] Attend Me: recruit.lua already labels every 3rd frame (old luafix KP2 edit); this intercept stands down.")
         return false
     end
     active = intercept.wrapHandlers({
@@ -47,7 +49,7 @@ function this.init()
         end,
     }) == true
     if active then
-        mwse.log("[mwpluginpatches] Attend Me: the recruit-mode aim label refreshes every %d frames.", EVERY)
+        logInfo("[mwpluginpatches] Attend Me: the recruit-mode aim label refreshes every %d frames.", EVERY)
     end
     return active
 end

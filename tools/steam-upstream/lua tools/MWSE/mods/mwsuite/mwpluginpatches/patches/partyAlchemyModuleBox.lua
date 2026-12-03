@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Party Alchemy shows a "Switched to module: [...]" debug message on initialized, at the main menu, every
 -- start. Only that message, and only from Party Alchemy's main.lua, is held back. Replaces an old hand edit
 -- of partyAlchemy\main.lua; that file stays as released. By dej (dejunai).
@@ -31,7 +33,7 @@ function this.init()
     active = intercept.messageBoxDrop(rule) == true
     if active then
         event.register(tes3.event.initialized, this.unload, { priority = LAST })
-        mwse.log("[mwpluginpatches] Party Alchemy: its 'Switched to module' message is hidden (until initialized ends).")
+        logInfo("[mwpluginpatches] Party Alchemy: its 'Switched to module' message is hidden (until initialized ends).")
     else
         rule = nil
     end

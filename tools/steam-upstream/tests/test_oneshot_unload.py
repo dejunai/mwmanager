@@ -385,7 +385,7 @@ def test_files_are_utf8_without_bom():
     for rel in ("mwpluginpatches/intercept.lua", "mwpluginpatches/patches/partyAlchemyModuleBox.lua",
                 "mwpluginpatches/patches/wtsMetadataLog.lua", "mwpluginpatches/patches/mabrDist.lua",
                 "mwpluginpatches/patches/autoStartup.lua", "mwpluginpatches/patches/trainerLogUnlock.lua",
-                "mwpluginpatches/patches/talesHandwritingFix.lua", "mwpluginpatches/patches/personalEffects.lua",
+                "mwpluginpatches/patches/questTidy.lua", "mwpluginpatches/patches/personalEffects.lua",
                 "mwinfoloop/main.lua"):
         with open(os.path.join(SUITE, rel), "rb") as f:
             data = f.read()

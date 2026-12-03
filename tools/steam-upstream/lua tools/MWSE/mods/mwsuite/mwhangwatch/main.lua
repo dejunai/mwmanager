@@ -7,7 +7,7 @@
     Every second:  fps, worst frame, process memory, player cell, inventory
                    size, and how many references / actors became active.
     Every 5 s, and on any slow frame:  a count of references in the loaded
-                   cells by object id, with the ids that grew the most.
+                   cells by object id. Detailed rankings are logged on changes and slow frames.
     Also logged:   new game / load, cell changes, menus opening, StartScript
                    (if this MWSE version reports it).
     Audio:         every sound the engine starts (sounds on references,
@@ -25,7 +25,7 @@
     Memory:        a 32-bit Morrowind has 4 GB of address space in all. When
                    it is 80% used (the level can be set), a short on-screen
                    notice comes up (it never opens a menu or takes the mouse)
-                   and one line goes to MWSE.log; the biggest users that can
+                   and a warning goes to mwhangwatch.log; the biggest users that can
                    be seen from inside the game go to the log: the textures of
                    everything in the loaded cells (by file size, largest
                    first, and by texture folder, which usually points at a
@@ -118,7 +118,7 @@ local function bump(name)
 end
 
 -- reference census -------------------------------------------------------------
-local lastCounts, lastCensus = nil, -1e9
+local lastCounts, lastCells, lastCensus = nil, nil, -1e9
 local soundSummary            -- defined in the audio section below
 local blockSummary            -- defined in the sound-blocking section below
 
@@ -138,30 +138,41 @@ local function census(reason)
                 if ref.mobile then mobiles = mobiles + 1 end
             end
         end
-        log("CENSUS (%s): %d refs, %d disabled, %d actors, cells: %s",
-            reason, total, disabled, mobiles, table.concat(names, " | "))
+        table.sort(names)
+        local cells = table.concat(names, " | ")
+        log("CENSUS (%s): %d refs, %d disabled, %d actors, cells: %s", reason, total, disabled, mobiles, cells)
 
-        local list = {}
+        local changed = reason ~= "periodic" or cells ~= lastCells
+        local growth = {}
         for id, n in pairs(counts) do
-            local grew = lastCounts and (n - (lastCounts[id] or 0)) or 0
-            list[#list + 1] = { id = id, n = n, grew = grew }
+            if lastCounts then
+                local grew = n - (lastCounts[id] or 0)
+                if grew ~= 0 then changed = true end
+                if grew > 0 then growth[#growth + 1] = { id = id, n = n, grew = grew } end
+            end
         end
-        if lastCounts then
-            table.sort(list, function(a, b) return a.grew > b.grew end)
-            local any = false
-            for i = 1, math.min(TOP_N, #list) do
-                if list[i].grew > 0 then
-                    any = true
-                    log("    grew +%-6d now %-6d %s", list[i].grew, list[i].n, list[i].id)
+        if not changed and lastCounts then
+            for id in pairs(lastCounts) do
+                if not counts[id] then
+                    changed = true
+                    break
                 end
             end
-            if not any then log("    no reference growth since last count") end
         end
-        table.sort(list, function(a, b) return a.n > b.n end)
-        for i = 1, math.min(TOP_N, #list) do
-            log("    most   %-6d %s", list[i].n, list[i].id)
+        table.sort(growth, function(a, b) return a.grew > b.grew end)
+        for i = 1, math.min(TOP_N, #growth) do
+            local row = growth[i]
+            log("    grew +%-6d now %-6d %s", row.grew, row.n, row.id)
         end
-        lastCounts = counts
+        if changed then
+            local list = {}
+            for id, n in pairs(counts) do list[#list + 1] = { id = id, n = n } end
+            table.sort(list, function(a, b) return a.n > b.n end)
+            for i = 1, math.min(TOP_N, #list) do
+                log("    most   %-6d %s", list[i].n, list[i].id)
+            end
+        end
+        lastCounts, lastCells = counts, cells
         soundSummary()
         blockSummary()
     end)
@@ -555,10 +566,6 @@ local function memWarning(mb, pct)
     if not pcall(tes3.messageBox, { message = text, duration = MEM_TOAST_SECONDS }) then
         pcall(tes3.messageBox, text)
     end
-    -- the same, as one line in MWSE.log, so a late session at the limit still shows in MWSE.log
-    pcall(mwse.log, "[mwhangwatch] MEMORY WARNING: %.0f%% used (%.0f of %d MB). Details: MWSE\\logs\\mwhangwatch.log",
-        pct, mb, ADDRESS_SPACE_MB)
-
     -- 2. Safely log detailed diagnostics to mwhangwatch.log in protected call
     pcall(function()
         openLog()

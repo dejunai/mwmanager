@@ -1,0 +1,15 @@
+# The suite's dialogue and journal typo fixes, read by Plugin Patches (mwpluginpatches) at startup.
+# Replaced when the suite is updated: put your own in Data Files\MWSE\config\mwpluginpatches_typos.txt instead.
+# One fix per line:   plugin | topic | wrong text | right text   (topic: dialogue topic, greeting or
+# service-refusal group, or a journal entry's quest id; * for any). Only a line that still comes from that
+# plugin and still holds the wrong text exactly is changed.
+
+# Clean Tales of Seyda Neen: Egg Hunt (Iyani), after the eggs are handed in
+Clean Tales of Seyda Neen.esp | those eggs | loved the mea thatl I cooked | loved the meat that I cooked
+
+# AFFresh: The Not So Great Escape journal entry, and Fine-Mouth on Sky-Crest
+AFFresh.esm | AF_NotSoGreatEscape | his fried, Sky-Crest | his friend, Sky-Crest
+AFFresh.esm | Sky-Crest | He is true friend of | He is a true friend of
+
+# Service Requirements: a refusal to non-members
+Service_Requirements.esp | Service Refusal | obligated to server you | obligated to serve you

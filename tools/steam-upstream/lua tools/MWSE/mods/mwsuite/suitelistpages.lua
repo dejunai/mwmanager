@@ -7,7 +7,7 @@
                   object id  -  why  [x, y, z]   <- indented further, no bullet
     or, with byCell (mwperformers), the cell as the header and each object bulleted under it.
     Indents are label borders and every string is ASCII (the game's fonts can't draw a no-break space).
-    100 objects to a page (headers don't count), Previous / Next and "Page X of Y", as on mwsoundfix's page.
+    100 objects to a page (headers don't count), Previous / Next and "Page X of Y", as on mwscriptfix's page.
     A group or cell that runs on from the page before repeats its line as "Name (cont.)".
 
     The file is read only when the page is opened, never while playing, and the result is kept: opening the
@@ -23,7 +23,7 @@ M.PAGE_SIZE = 100
 M.BULLET = "- "
 M.SUB_BORDER = 16                  -- the bulleted second level (cells; performers under their cell)
 M.ITEM_BORDER = 40                 -- objects under a cell, no bullet
-M.HEADER_FONT = 1                  -- as mwsoundfix: plugin headers in font 1 and the header colour
+M.HEADER_FONT = 1                  -- as mwscriptfix: plugin headers in font 1 and the header colour
 
 -- Page X of Y for `total` objects, `size` to a page (page clamped to 1..pages)
 function M.paginate(total, page, size)
@@ -226,7 +226,7 @@ local function fileStamp(name)
 end
 M.fileStamp = fileStamp
 
--- MCM helpers, as mwsoundfix's ------------------------------------------------------------------------
+-- MCM helpers, as mwscriptfix's ------------------------------------------------------------------------
 local function setInfoText(comp, text)
     if not comp then return end
     comp.text = text

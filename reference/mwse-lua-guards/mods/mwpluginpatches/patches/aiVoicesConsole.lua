@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Voices of Vvardenfell prints every line it plays or looks for to the player's console. That is the mod's own
 -- behaviour, not a bug, so its file is left as released and only those two messages are held back here.
 
@@ -13,7 +15,7 @@ function this.init()
         end
         return logToConsole(text, ...)
     end
-    mwse.log("[mwpluginpatches] Voices of Vvardenfell: routine console lines are suppressed.")
+    logInfo("[mwpluginpatches] Voices of Vvardenfell: routine console lines are suppressed.")
 end
 
 return this

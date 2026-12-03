@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Guild of Vampire Hunters: the rumor stage of "Vampire Hunters: Kill Merta"
 -- (VH_Merta index 1, INFO 13776209862664423254) is flagged Finished, so the
 -- Vivec rumor (latest rumors INFO 2752622354292611467, result
@@ -191,7 +193,7 @@ function this.init()
     event.register(tes3.event.infoResponse, onInfoResponse)
     event.register(tes3.event.journal, onJournal, { priority = 100000 })
     ready = true
-    mwse.log("[mwpluginpatches] Guild of Vampire Hunters: the Kill Merta rumor sets the quest index without finishing it; Ordinators and NoLore speakers do not tell it.")
+    logInfo("[mwpluginpatches] Guild of Vampire Hunters: the Kill Merta rumor sets the quest index without finishing it; Ordinators and NoLore speakers do not tell it.")
     return true
 end
 

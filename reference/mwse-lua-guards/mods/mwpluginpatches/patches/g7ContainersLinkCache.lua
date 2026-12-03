@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- MWSE Containers Extended looks up an item's linked container with tes3.getReference (a search through every
 -- cell's references) on every inventory tile update, tooltip, equip and equipped event. Here, only while those
 -- handlers of its main.lua run, tes3.getReference for a plain id is answered from a safe handle kept per id; it is
@@ -79,7 +81,7 @@ function this.init()
         return false
     end
     if this.prepatched() then
-        mwse.log("[mwpluginpatches] MWSE Containers Extended: main.lua already keeps its linked containers (old luafix KP4 edit); this intercept stands down.")
+        logInfo("[mwpluginpatches] MWSE Containers Extended: main.lua already keeps its linked containers (old luafix KP4 edit); this intercept stands down.")
         return false
     end
     for _, name in ipairs(EVENTS) do
@@ -92,7 +94,7 @@ function this.init()
     end
     if active then
         event.register(tes3.event.load, this.clear)
-        mwse.log("[mwpluginpatches] MWSE Containers Extended: a linked container is looked up once and kept, not searched for on every tile and tooltip.")
+        logInfo("[mwpluginpatches] MWSE Containers Extended: a linked container is looked up once and kept, not searched for on every tile and tooltip.")
     end
     return active
 end

@@ -114,7 +114,9 @@ plays = {}
 e = fire("playItemSound", { item = potion, state = 3, reference = tes3.player })
 check(e.block == true and e.claim == true, "claimed when CSO samples exist")
 check(#plays == 1 and plays[1].soundPath ~= nil and plays[1].sound == nil, "plays a gulp path, not Drink")
-check(plays[1].soundPath == found[1] or plays[1].soundPath == found[2], "gulp is one of the CSO files")
+check(plays[1].soundPath == patch.playPath(found[1]) or plays[1].soundPath == patch.playPath(found[2]), "gulp is one of the CSO files")
+check(plays[1].soundPath:sub(1, 6):lower() ~= "sound\\", "soundPath starts in Data Files/Sound: no Sound prefix")
+check(plays[1].soundPath:find("^CSO\\items\\potions\\us\\%d%.wav$") ~= nil, "soundPath keeps the folder and the .wav")
 local dbl = fire("addSound", { sound = { id = "Drink" } })
 check(dbl.block == true, "addSound Drink object-id is blocked after a gulp")
 if frame then frame() end
@@ -127,7 +129,7 @@ found = patch.collectGulpPaths()
 check(#found == 1 and found[1]:find("PotionDrink", 1, true), "Impact Sounds gulp is collected")
 plays = {}
 e = fire("playItemSound", { item = potion, state = tes3.itemSoundState.consume })
-check(#plays == 1 and plays[1].soundPath == found[1], "plays the Impact Sounds gulp")
+check(#plays == 1 and plays[1].soundPath == "4NM\\PotionDrink\\itm_potionuse_01.wav", "plays the Impact Sounds gulp")
 check(plays[1].reference == tes3.player, "defaults reference to the player")
 if frame then frame() end
 
@@ -140,7 +142,7 @@ check(#found == 4, "all four gulp files are pooled")
 plays = {}
 e = fire("playItemSound", { item = potion, state = tes3.itemSoundState.consume, reference = tes3.player })
 local okPath = false
-for _, p in ipairs(found) do if plays[1] and plays[1].soundPath == p then okPath = true end end
+for _, p in ipairs(found) do if plays[1] and plays[1].soundPath == patch.playPath(p) then okPath = true end end
 check(#plays == 1 and okPath, "random gulp is one of the present files")
 if frame then frame() end
 

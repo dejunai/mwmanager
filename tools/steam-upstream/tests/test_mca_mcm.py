@@ -69,6 +69,7 @@ mwse = {
     loadConfig = function(name) if name == "mwpluginpatches" then return { mcaPartySize = 3 } end end,
     saveConfig = function(_, value) saved = value.mcaPartySize end,
     log = function(message) logged = message end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
 }
 tes3 = setmetatable({}, { __index = function() return function() return nil end end })
 lfs = { fileexists = function() return false end }
@@ -107,7 +108,8 @@ package.preload["mwpluginpatches.config"] = function() return config end
 local globals = { MCA_Loaded = { value = 1 }, MCA_MoreEnemies = { value = 3 } }
 tes3 = { findGlobal = function(name) return globals[name] end }
 local logs = 0
-mwse = { log = function() logs = logs + 1 end }
+mwse = { log = function() logs = logs + 1 end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end }, }
 local startup = require("mwpluginpatches.patches.autoStartup")
 startup.applyStartupConfig()
 assert(globals.MCA_MoreEnemies.value == 2 and logs == 1)

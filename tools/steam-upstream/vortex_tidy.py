@@ -135,7 +135,9 @@ missing or altered original, or a file changed since the --apply, stops it befor
 --apply enacts only the plan you reviewed: it works the plan out again (moves, Lua patches, asset repairs -
 all listed in plans/vortex_tidy_plan.txt; --lua-only: its Lua section) and refuses, changing nothing, when the
 actions differ from the plan file: the new plan is written for review and the old one kept as
-vortex_tidy_plan.prev.txt. No plan file (or a blank one) also refuses: run plan mode first.
+vortex_tidy_plan.prev.txt. So does a plan made by other code: the plan ends with a "# made by:" stamp (version
+and a digest of vortex_tidy.py and mwdialog_*.py), and a plan made before an update, or with no stamp, is
+replaced by a fresh one for review. No plan file (or a blank one) also refuses: run plan mode first.
 Afterwards vortex_tidy_plan.txt is blanked (only a "# applied
 ..." line: a second --apply does nothing until plan mode is run again), or cut down to what was NOT applied.
 Copies of the plan as reviewed and as enacted go to <backups folder>\\tidy\\<run>\\. --undo uses the journal only.
@@ -366,9 +368,11 @@ def texture_index(staging):
             continue
         if not tex:
             continue
-        for p in files_under(os.path.join(root, tex)):
+        tex_root = os.path.join(root, tex)
+        relative = MP.relative_to(tex_root)
+        for p in files_under(tex_root):
             if os.path.splitext(p)[1].lower() in (".dds", ".tga", ".bmp"):
-                paths.add(_tex_key(os.path.relpath(p, os.path.join(root, tex))))
+                paths.add(_tex_key(relative(p)))
     bsas = MS.StagedData(staging, HERE, mods=roots).bsas()
     if bsas:
         m, _ah = _tool_modules()
@@ -593,11 +597,12 @@ def plan_mod(mod_dir):
             # --full's unused-asset purge removes it. A "normal maps" path (an add-on normal-map pack) moves
             # regardless.
             staging = os.path.dirname(os.path.abspath(mod_dir))
+            relative = MP.relative_to(mod_dir)
             for p in files_under(src):
                 stem = os.path.splitext(os.path.basename(p))[0].lower()
                 if os.path.splitext(p)[1].lower() not in (".dds", ".tga", ".bmp") or not NORMAL_MAP.search(stem):
                     continue
-                rel = os.path.relpath(p, mod_dir)
+                rel = relative(p)
                 why = "normal map (not used without OpenMW)"
                 pack = bool(NORMAL_PACK_RE.search(os.path.join(os.path.basename(mod_dir), rel)))
                 if not diffuse_exists(p, src, staging):
@@ -633,8 +638,9 @@ def plan_mod(mod_dir):
         named_for = el in plugins or el == name.lower() or el in DOC_DIR_NAMES
         all_docs = bool(inside) and all(is_doc(p) for p in inside)
         if named_for and any(is_doc(p) for p in inside) or all_docs:
+            relative = MP.relative_to(src)
             for p in inside:
-                rel = os.path.relpath(p, src)
+                rel = relative(p)
                 if is_doc(p):
                     move(p, doc_dest(p, rel), f"readme folder '{e}' -> Docs")
                 else:
@@ -1200,13 +1206,14 @@ def _files_digest(root, only=None):
     if only:
         h.update(b"file\0" + _sha256(only).encode())
         return h.hexdigest()
+    relative = MP.relative_to(root)
     for base, dirs, fns in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in _FP_SKIP_DIRS)
         for fn in sorted(fns):
             if fn.lower().endswith((".md", ".pyc", ".pyo")):
                 continue
             p = os.path.join(base, fn)
-            rel = os.path.relpath(p, root).replace(os.sep, "/")
+            rel = relative(p).replace(os.sep, "/")
             h.update(rel.encode("utf-8") + b"\0" + _sha256(p).encode() + b"\n")
     return h.hexdigest()
 
@@ -1242,11 +1249,13 @@ def mod_inputs(mod_dir):
     """{relative path ('/'): SHA-256} of every file in a mod folder: what the converter reads (and, for the
     recovery intent, what the folder held before it ran). omw2mwse's recovery folder is left out."""
     out = {}
+    relative = MP.relative_to(mod_dir)
     for base, dirs, fns in os.walk(_xp(mod_dir)):
         dirs[:] = sorted(d for d in dirs if d.lower() != RECOVERY_DIR)
         for fn in fns:
             p = os.path.join(base, fn)
-            out[os.path.relpath(_unxp(p), mod_dir).replace(os.sep, "/")] = _sha256(_unxp(p))
+            p = _unxp(p)
+            out[relative(p).replace(os.sep, "/")] = _sha256(p)
     return out
 
 
@@ -1954,23 +1963,24 @@ def review(staging, moves, assume_keep=False):
 def move_lines(d, res, staging):
     """The plan lines of one mod's moves (d: its folder name)."""
     out = [f"\n{d}   [{mod_name(d)}]"]
-    base = os.path.join(staging, d)
+    relative = MP.relative_to(os.path.join(staging, d))
     for src, dst, why in res:
-        rs = os.path.relpath(src, base)
+        rs = relative(src)
         if dst is None:
             out.append(f"    remove empty  {rs}")
         elif src == dst:                                   # a max_path_too_long.txt list
             out.append(f"    {'write' if why.startswith('write') else 'remove'}  {rs}   ({why})")
         else:
-            out.append(f"    {rs}  ->  {os.path.relpath(dst, base)}   ({why})")
+            out.append(f"    {rs}  ->  {relative(dst)}   ({why})")
     return out
 
 
 def moves_as_lines(moves, staging):
     """Plan lines for a list of moves (grouped by mod folder, in order)."""
     out, groups = [], {}
+    relative = MP.relative_to(staging)
     for mv in moves:
-        rel = os.path.relpath(mv[0], staging)
+        rel = relative(mv[0])
         d = rel.split(os.sep)[0] if not rel.startswith("..") else os.path.dirname(mv[0])
         groups.setdefault(d, []).append(mv)
     for d, res in groups.items():
@@ -2449,10 +2459,11 @@ def _warn(msg):
 
 def _off_files(off_abs):
     out = []
+    relative = MP.relative_to(off_abs)
     for base, _ds, fns in os.walk(off_abs):
         for fn in sorted(fns):
             p = os.path.join(base, fn)
-            out.append((os.path.relpath(p, off_abs), p))
+            out.append((relative(p), p))
     return sorted(out)
 
 
@@ -3476,6 +3487,7 @@ def _core_candidates(ext):
             _core_missing(KF_FALLBACK, f"{KF_FALLBACK} is not in Morrowind.bsa",
                           "a .kf dummy is copied from the other core animations, if any")
         out += [("bsa", name, n, off, size) for n, (off, size) in sorted(idx.items()) if n.endswith(ext) and size > 0]
+    relative = MP.relative_to(data)
     for top in (os.listdir(data) if os.path.isdir(data) else ()):
         if top.lower() not in CORE_LOOSE_DIRS:
             continue
@@ -3489,7 +3501,7 @@ def _core_candidates(ext):
                 except OSError:
                     continue
                 if st.st_nlink == 1 and st.st_size > 0:        # a Vortex-deployed file is a hard link: not core
-                    out.append(("loose", "", os.path.relpath(p, data).lower(), 0, st.st_size))
+                    out.append(("loose", "", relative(p).lower(), 0, st.st_size))
     return out
 
 
@@ -3785,6 +3797,8 @@ def _bsa_meshes(m, data_dir):
             for pth in m.bsa_file_names(path):
                 if pth.startswith("meshes/"):
                     out.add(pth[7:].replace("/", "\\"))
+                elif pth.startswith("textures/") and pth.endswith(".dds"):   # whole path: a TGA/BMP's .dds lookup
+                    out.add(pth.replace("/", "\\"))
         except (OSError, ValueError, struct.error, getattr(m, "FormatError", ValueError)) as e:
             print(f"  (couldn't read {os.path.basename(path)}: {e})")
     return out
@@ -3792,7 +3806,8 @@ def _bsa_meshes(m, data_dir):
 
 def assets_check(args):
     """The asset check on each mod's own files: textures (DX10/BC7, over 2048, no mipmaps - only those
-    the mod's own world models draw -, uncompressed, not a power of two, truncated), models (not Morrowind's
+    the mod's own world models draw -, uncompressed, not a power of two, truncated; a TGA/BMP those models
+    draw gets a mipmapped DDS beside it), models (not Morrowind's
     format, Unix line endings in animation text keys, absolute texture paths), sounds (stereo, odd rates,
     24/32-bit or non-PCM WAV, big MP3 tags), empty files, non-ASCII names, paths too long once deployed.
     Nothing is changed: {"mods": {folder: {...}}, "body": the plan's ASSET CHECK section, "keys": Counter of
@@ -4212,14 +4227,35 @@ def _main():
         print_core_warning()                          # once per run, last, whatever happened
 
 
+STAMP_PREFIX = "# made by: "
+
+
+def tools_stamp():
+    """The version plus a digest of the tool's own Python files (vortex_tidy.py, mwdialog_*.py): a plan made by
+    other code is never enacted, even when its action lines read the same."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    h = hashlib.sha256()
+    for fn in sorted(os.listdir(here)):
+        if fn == "vortex_tidy.py" or (fn.startswith("mwdialog_") and fn.endswith(".py")):
+            h.update(fn.encode() + b"\0" + _sha256(os.path.join(here, fn)).encode() + b"\n")
+    return f"vortex_tidy {mwdialog_version.__version__}, code {h.hexdigest()[:12]}"
+
+
+def plan_stamp(text):
+    """The last stamp line of a plan text, or None (a plan from before stamps)."""
+    got = [ln[len(STAMP_PREFIX):].strip() for ln in (text or "").splitlines() if ln.startswith(STAMP_PREFIX)]
+    return got[-1] if got else None
+
+
 def compose(moves_text, lua_body=None, asset_body=None):
-    """The plan file: the moves part, then the LUA CHECK and ASSET CHECK sections (when there)."""
+    """The plan file: the moves part, then the LUA CHECK and ASSET CHECK sections (when there), then the stamp
+    of the code that made it."""
     t = (moves_text or "").rstrip("\n") + "\n"
     if lua_body is not None:
         t += f"\n{LUA_HEAD}\n" + lua_body.rstrip("\n") + "\n"
     if asset_body is not None:
         t += f"\n{ASSET_HEAD}\n" + asset_body.rstrip("\n") + "\n"
-    return t
+    return t + f"\n{STAMP_PREFIX}{tools_stamp()}\n"
 
 
 def _lua_only_base(text):
@@ -4306,6 +4342,14 @@ def apply_main(args):
         print(PF.no_plan_message(PLAN, "vortex_tidy.py" + (" --lua-only" if args.lua_only else "")))
         return 2
     text, parts, moves, lres, ares = fresh_plan(args)
+    made_by, now = plan_stamp(reviewed), tools_stamp()
+    if made_by != now:                                # the tools were updated since that plan was made
+        print("\n".join(summary_lines(args, moves, lres, ares)))
+        print(f"\nREFUSED: the plan was made by {made_by or 'an older vortex_tidy (no stamp)'}; this is {now}. "
+              f"The same lines can mean different repairs now.")
+        PF.refuse_mismatch(PLAN, text, *PF.compare(reviewed, text, parts),
+                           "vortex_tidy.py" + (" --lua-only" if args.lua_only else ""))
+        return 2
     added, removed = PF.compare(reviewed, text, parts)
     if added or removed:
         print("\n".join(summary_lines(args, moves, lres, ares)))     # what the new plan holds
@@ -4375,6 +4419,8 @@ def _left_lines(args, st):
     ast = assets_pending(st["assets"]) or ([st["keep"][ASSET_HEAD]] if ASSET_HEAD in st["keep"] else [])
     if ast:
         out += ["", ASSET_HEAD] + ast
+    if any(ln.strip() and not ln.startswith(STAMP_PREFIX) for ln in out):
+        out += ["", STAMP_PREFIX + tools_stamp()]     # what is left was made by this code (checked before enacting)
     return out
 
 

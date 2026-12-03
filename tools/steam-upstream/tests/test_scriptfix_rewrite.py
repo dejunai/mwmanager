@@ -1,8 +1,8 @@
-"""--soundfix's rewriter: a sound started only while GetSoundPlaying says it isn't playing gets its own state
+"""--scriptfix's rewriter: a sound started only while GetSoundPlaying says it isn't playing gets its own state
 (a flag for a loop, a one-frame-early timer for a one-shot); anything it can't prove safe is left alone."""
 import pytest
 
-import mwdialog_soundfix as SF   # noqa: E402  (conftest put the tools on sys.path)
+import mwdialog_scriptfix as SF   # noqa: E402  (conftest put the tools on sys.path)
 from conftest import m          # noqa: F401  (loads the tools)
 
 LEN = {"plx_wa_cloudy": 48.45, "bell": 10.0}.get
@@ -24,6 +24,29 @@ endif
 
 end
 """
+
+
+def test_weather_loop_starts_once_and_rearms_after_each_explicit_stop():
+    script = """begin WeatherProp
+if ( GetCurrentWeather >= 5 )
+    PlayLoopSound3DVP "Wind" 1.0, 1.0
+    LoopGroup, Idle3, 5
+else
+    StopSound "Wind"
+endif
+end
+"""
+    new, groups = rw(script)
+    assert groups == [{"var": "mwsfOn1", "kind": "loop", "ref": "", "sounds": ["wind"]}]
+    lines = [SF.split_comment(line)[0].strip() for line in new.splitlines()]
+    play = lines.index('PlayLoopSound3DVP "Wind" 1.0, 1.0')
+    assert lines[play-1:play+4] == ['if ( mwsfOn1 == 0 )', lines[play], 'set mwsfOn1 to 1',
+                                     'endif', 'LoopGroup, Idle3, 5']
+    assert lines[lines.index('StopSound "Wind"')+1] == 'set mwsfOn1 to 0'
+    with pytest.raises(SF.Skip):
+        rw(script.replace('StopSound "Wind"', 'StopSound "Rain"'))
+    with pytest.raises(SF.Skip):
+        rw(script.replace('GetCurrentWeather', 'Random 100'))
 
 
 def test_a_guarded_loop_becomes_a_flag_declared_after_the_authors_locals():
@@ -95,7 +118,7 @@ def test_late_declarations_and_a_stray_endif_are_handled_like_the_cs():
     lines = new.split("\r\n")
     assert lines.index("short x") < lines.index(next(ln for ln in lines if ln.startswith("short mwsfEp")))
     assert lines.index(next(ln for ln in lines if ln.startswith("short mwsfEp"))) < lines.index("if ( mwsfOn1 == 0 )    "
-                                                                                                 '; MWSoundFix: was ( GetSoundPlaying "x" == 0 )')
+                                                                                                 '; MWScriptFix: was ( GetSoundPlaying "x" == 0 )')
 
 
 @pytest.mark.parametrize("src, why", [

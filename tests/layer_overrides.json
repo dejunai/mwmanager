@@ -49,6 +49,7 @@
   "write_collide_data",
   "write_ghost_statics",
   "write_plugin_bytes",
+  "write_quest_data",
   "write_stranded_data"
  ],
  "mwmanager_state.py": [
@@ -93,7 +94,6 @@
   "PLACEHOLDER_CELL",
   "PLACE_PATCH_DESCRIPTION",
   "PLACE_PATCH_NAME",
-  "PROMOTED_START",
   "REDUCED_RECORD",
   "REDUNDANT_RECORD",
   "REPAIR_SOUND_BACKUP_FEATURE",
@@ -113,7 +113,6 @@
   "replace_asset_in_place",
   "restore_all",
   "run_clean_up",
-  "silent_audio",
   "write_generated",
   "write_load_order"
  ],

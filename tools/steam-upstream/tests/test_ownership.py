@@ -28,3 +28,17 @@ def test_home_objects_are_given_to_its_only_resident():
 
     assert result[0][2] == ['chest ref']
     assert result[0][4] == 'new_owner'
+
+
+def test_unowned_additions_go_to_the_one_owner_still_there():
+    from collections import Counter
+    from mwdialog_ownership import unowned_added_verdicts
+    inn, shared, gone = ('i', 'ebonheart, six fishes'), ('i', 'vivec, guild of mages'), ('i', 'vos, farm')
+    base = {inn: Counter({'agning': 144, 'imperial guard': 15, '': 2}),
+            shared: Counter({'trebonius': 67, 'ajira': 60, 'other': 84}),
+            gone: Counter({'ulvil': 56})}
+    added = {inn: ['cup'], shared: ['book'], gone: ['plate']}
+    placements = [(inn, 'agning'), (shared, 'trebonius'), (gone, 'ulvil')]
+    assert unowned_added_verdicts(base, added, placements, {}, dead={'ulvil'}) == [(inn, 'agning', ['cup'])]
+    base[inn][''] = 40                                # the official master left plenty unowned: leave it
+    assert unowned_added_verdicts(base, added, placements, {}) == [(gone, 'ulvil', ['plate'])]

@@ -407,6 +407,35 @@ def test_M10_read_cache_notices_a_changed_file(tmp_path):
     assert m.read_plugin_bytes(str(p)) == tes3(count=1) + misc("x")
 
 
+def test_plugin_read_cache_tracks_replacement_eviction_and_clear(tmp_path, monkeypatch):
+    import mwdialog_tes3 as T
+
+    monkeypatch.setattr(T, "_READ_CACHE_MAX", 8)
+    a, b, c = (tmp_path / name for name in ("a.esp", "b.esp", "c.esp"))
+    for path, data in ((a, b"aaa"), (b, b"bbbb"), (c, b"ccccc")):
+        path.write_bytes(data)
+
+    T.read_plugin_bytes(a)
+    T.read_plugin_bytes(b)
+    a.write_bytes(b"aaaa")
+    assert T.read_plugin_bytes(a) == b"aaaa"
+    assert T._READ_CACHE_BYTES == 8
+
+    T.forget_cached(b)
+    assert T._READ_CACHE_BYTES == 4
+    T.read_plugin_bytes(c)
+    assert T._READ_CACHE_BYTES == 5
+    assert len(T._READ_CACHE) == 1
+
+    c.write_bytes(b"x" * 9)
+    T.read_plugin_bytes(c)
+    assert T._READ_CACHE_BYTES == 9
+    assert len(T._READ_CACHE) == 1
+    T.clear_read_cache()
+    assert T._READ_CACHE_BYTES == 0
+    assert not T._READ_CACHE
+
+
 # ---------------------------------------------------------------- M14: missing PNAM is added
 def test_M14_set_prev_adds_missing_pnam(tmp_path):
     df = game(tmp_path)
@@ -504,13 +533,47 @@ def test_no_vortex_installed_runs_as_no_vortex_but_a_broken_vortex_still_errors(
         m._ensure_vortex_paths(argparse.Namespace(no_vortex=False, vortex_dir=None, vortex_downloads=None))
 
 
-def test_undo_all_runs_the_three_undo_steps_in_order_passing_yes_dry_run_and_ini(monkeypatch, capsys):
+def test_undo_all_runs_the_undo_steps_in_order_passing_yes_dry_run_and_ini(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(m, "main", lambda argv: calls.append(argv) or (1 if "--reenable" in argv else 0))
+    monkeypatch.setattr(m, "undo_tidy", lambda args: ("vortex_tidy --undo", 0))
     args = m.parse_check_argv(["DF", "--undo-all", "--yes", "--dry-run", "--ini", "M.ini"])
     assert args.undo_all and m.run_undo_all(args) == 0           # --reenable with nothing to do is not a failure
-    assert [c[-1] for c in calls] == ["--restore-all", "--redundant-undo", "--reenable"]
+    assert [c[-1] for c in calls] == ["--restore-all", "--redundant-undo", "--reenable", "--remove-generated",
+                                      "--restore-textures"]
     assert all(c[:5] == ["DF", "--ini", "M.ini", "--yes", "--dry-run"] for c in calls)
-    assert "undo-all (dry run): --restore-all done, --redundant-undo done, --reenable done" in capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
+    assert "undo-all (dry run): --restore-all done, --redundant-undo done, --reenable done, --remove-generated " \
+           "done, --restore-textures done, vortex_tidy --undo done" in out
     monkeypatch.setattr(m, "main", lambda argv: 2 if "--restore-all" in argv else 0)
     assert m.run_undo_all(m.parse_check_argv(["DF", "--undo-all"])) == 2        # a failed step: exit 2
+
+
+def test_undo_all_takes_back_every_tidy_apply_newest_first(tmp_path, monkeypatch, capsys):
+    """vortex_tidy --undo takes back one --apply at a time: --undo-all runs it until its journal is empty, and
+    stops (exit 2, said why) when an --undo leaves one it won't put back."""
+    game = tmp_path / "Morrowind"
+    (game / "Data Files").mkdir(parents=True)
+    journal = tmp_path / "journal.jsonl"
+    monkeypatch.setattr(m.MP, "state_path", lambda _g, name: str(journal))
+    def write(applies):
+        journal.write_text("".join(f'{{"run": "t{i}", "apply": "a{i}"}}\n{{"op": "move"}}\n' for i in range(applies)))
+    write(3)
+    ran = []
+
+    class Done:
+        def __init__(self, rc):
+            self.returncode = rc
+
+    def fake_run(cmd, cwd=None):
+        ran.append(cmd[-1])
+        write(m.tidy_applies(str(game)) - 1)
+        return Done(0)
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    args = m.parse_check_argv([str(game / "Data Files"), "--undo-all"])
+    assert m.undo_tidy(args) == ("vortex_tidy --undo", 0) and ran == ["--undo"] * 3 and m.tidy_applies(str(game)) == 0
+    write(2)
+    monkeypatch.setattr(m.subprocess, "run", lambda cmd, cwd=None: Done(1))    # it won't put the last one back
+    assert m.undo_tidy(args)[1] == 2 and "not taken back" in capsys.readouterr().out
+    args.dry_run = True
+    assert m.undo_tidy(args) == ("vortex_tidy --undo", 0)                      # dry run: only says how many

@@ -148,8 +148,8 @@ function mcm.build(main)
     eff:createTextField({ label = "Words that mark a visual-effect node",
         description = "Comma-separated. A scene node whose name contains one of these counts as a visual effect.",
         variable = var(config.effects, "vfxWords") })
-    eff:createOnOffButton({ label = "Copy reports to MWSE.log",
-        description = "Also writes the inspector's console lines to MWSE.log.",
+    eff:createOnOffButton({ label = "Copy reports to the suite log",
+        description = "Also writes the inspector's console lines to MWSE\\logs\\mwsuite.log.",
         variable = var(config.effects, "logToMWSE") })
     eff:createButton({ buttonText = "Inspect my character now", label = "Inspect",
         description = "Opens the effect inspector on your character. Needs a loaded game.",
@@ -160,11 +160,11 @@ function mcm.build(main)
 
     local tog = page:createCategory("Quick toggle keys")
     tog:createOnOffButton({ label = "Quick toggle keys (master switch)",
-        description = "Lets the keys below run ResetActors, ToggleCollision and ToggleMenus. They never fire while you're typing or in a menu.",
+        description = "Lets the keys below run ResetActors, ToggleCollision, ToggleMenus and clear stuck combat. They never fire while you're typing or in a menu.",
         variable = var(config.toggles, "on"), callback = function() toggles.update() end })
     for _, t in ipairs(toggles.LIST) do
         tog:createKeyBinder({ label = "Key: " .. t.label,
-            description = "Unbound by default. Runs " .. t.command .. " when pressed (exact modifiers).",
+            description = "Unbound by default. When pressed (exact modifiers), " .. (t.what or ("runs " .. t.command)) .. ".",
             variable = var(config.toggles, t.key), allowCombinations = true,
             callback = function() toggles.update() end })
     end
@@ -208,7 +208,7 @@ function mcm.build(main)
             end
         end })
     devCat:createOnOffButton({ label = "Safe mode for scripts",
-        description = "Blocks the riskiest functions (quit, run programs, delete or rename files, writing files outside MWSE\\config\\mwconsole). Turning this off shows a second warning.",
+        description = "Blocks the riskiest functions (quit, run programs, delete or rename files, writing files outside MWSE\\config\\mwconsole) when a script calls them by their usual names. It guards against mistakes, not against a script written to get round it: a script can still reach the unblocked functions through _G. Run only scripts you trust. Turning this off shows a second warning.",
         variable = var(config.userScripts, "safeMode"),
         callback = function()
             if not config.userScripts.safeMode and not config.userScripts.unsafeWarned then

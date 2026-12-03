@@ -54,21 +54,30 @@ def write_collide_data(args, order, new_objs, labels, pos, name_of, deps, cells_
     left alone, and so are people, creatures, doors, containers and anything with a script."""
     data_dir = os.path.abspath(args.data_dir)
     cells, count = {}, 0
-    for key, hide in doubled_objects(args, order, new_objs, pos, name_of, deps, cells_of).items():
-        ck = (labels.get(key) or key[1]).lower() if key[0] == "i" else f"#{key[1]},{key[2]}"
-        cells[ck] = [
+
+    def cell_name(key):
+        return (labels.get(key) or key[1]).lower() if key[0] == "i" else f"#{key[1]},{key[2]}"
+    doubled = doubled_objects(args, order, new_objs, pos, name_of, deps, cells_of)
+    for key, hide in doubled.items():
+        cells[cell_name(key)] = [
             {"id": v[0], "pos": [k[1], k[2], k[3]], "from": v[1], "kept": v[2], "keptObject": v[3]}
             for k, v in sorted(hide.items())]
         count += len(hide)
+    # unrelated objects that may clip: the item, and what it may clip (mwcollide moves the item only if they do)
+    spread = {cell_name(key): [{"id": mv[0], "pos": list(mv[1:4]), "from": mv[4],
+                                "near": ot[0], "nearPos": list(ot[1:4]), "nearFrom": ot[4]} for mv, ot in pairs]
+              for key, pairs in overlap_objects(order, new_objs, pos, name_of, deps, cells_of, doubled).items()}
+    n_spread = sum(len(v) for v in spread.values())
     out_dir = os.path.join(data_dir, "MWSE", "config")
     os.makedirs(out_dir, exist_ok=True)
-    payload = {"version": 2, "generated": time.strftime("%Y-%m-%d %H:%M:%S"), "radius": COLLIDE_RADIUS,
-               "count": count, "cells": cells}
+    payload = {"version": 3, "generated": time.strftime("%Y-%m-%d %H:%M:%S"), "radius": COLLIDE_RADIUS,
+               "count": count, "cells": cells, "spreadCount": n_spread, "spread": spread}
     tmp = os.path.join(out_dir, COLLIDE_DATA + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=1)
     os.replace(tmp, os.path.join(out_dir, COLLIDE_DATA))
-    print(f"  mwcollide data: {count} doubled object(s) in {len(cells)} cell(s) for the game to hide "
+    print(f"  mwcollide data: {count} doubled object(s) in {len(cells)} cell(s) for the game to hide, {n_spread} "
+          f"item(s) beside an unrelated mod's object to move aside if they clip "
           f"(MWSE\\config\\{COLLIDE_DATA})")
     return count
 
@@ -372,6 +381,44 @@ def double_rank(o, q, d2, tag_of, model_of, swap_radius=COLLIDE_SWAP_RADIUS):
     return None
 
 
+def _cross_plugin_pairs(new_objs, pos, deps, cells_of, reach, candidate):
+    """For each cell two or more plugins add to: (cell key, {plugin: refs}, [(a, index in a, a's ref, b, index in b,
+    b's ref, distance squared)]) - every a ref passing candidate() with every b ref within reach of it, where a
+    loads before b, neither plugin has the other as a master, and no third plugin with both as masters has a
+    record for the cell (a patch for both decides it)."""
+    have_cell = defaultdict(list)                  # cell -> the plugins with a record for it (any could be a patch)
+    for pl in pos:
+        for c in cells_of.get(pl, ()):
+            have_cell[c].append(pl)
+    for key, per in new_objs.items():
+        if len(per) < 2:
+            continue
+        plugins = sorted(per, key=lambda pl: pos.get(pl, -1))
+        grids, near = {}, []
+        for i, a in enumerate(plugins):
+            for b in plugins[i + 1:]:                      # a loads before b
+                if a in deps(b) or b in deps(a):
+                    continue
+                if any(a in deps(pl) and b in deps(pl) for pl in have_cell.get(key, ()) if pl not in (a, b)):
+                    continue
+                grid = grids.get(b)
+                if grid is None:
+                    grid = grids[b] = defaultdict(list)
+                    for j, q in enumerate(per[b]):
+                        grid[(int(q[1] // reach), int(q[2] // reach))].append((j, q))
+                for oi, o in enumerate(per[a]):
+                    if not candidate(o):
+                        continue
+                    gx, gy = int(o[1] // reach), int(o[2] // reach)
+                    for dx in (-1, 0, 1):
+                        for dy in (-1, 0, 1):
+                            for qi, q in grid.get((gx + dx, gy + dy), ()):
+                                d2 = (q[1] - o[1]) ** 2 + (q[2] - o[2]) ** 2 + (q[3] - o[3]) ** 2
+                                if d2 <= reach * reach:
+                                    near.append((a, oi, o, b, qi, q, d2))
+        yield key, per, near
+
+
 def doubled_objects(args, order, new_objs, pos, name_of, deps, cells_of):
     """What write_collide_data lists: cell key -> {(id, x, y, z): (id, losing plugin, winning plugin, the
     winner's object, (owner, index) of the losing reference, its group "p"/"t")}.
@@ -383,41 +430,17 @@ def doubled_objects(args, order, new_objs, pos, name_of, deps, cells_of):
     swap_r = getattr(args, "collide_radius", COLLIDE_SWAP_RADIUS)
     swap_r = COLLIDE_SWAP_RADIUS if swap_r is None else max(0.0, float(swap_r))
     reach = max(COLLIDE_RADIUS, swap_r)
-    have_cell = defaultdict(list)                  # cell -> the plugins with a record for it (any could be a patch)
-    for pl in pos:
-        for c in cells_of.get(pl, ()):
-            have_cell[c].append(pl)
-    for key, per in new_objs.items():
-        if len(per) < 2:
-            continue
-        plugins = sorted(per, key=lambda pl: pos.get(pl, -1))
-        grids = {}
+
+    def candidate(o):
+        oid = o[0].lower()
+        return not (tag_of.get(oid) in COLLIDE_SKIP_TAGS or oid in scripted
+                    or INVISIBLE_RE.search(oid) or "marker" in model_of.get(oid, ""))   # markers share a model
+    for key, per, near in _cross_plugin_pairs(new_objs, pos, deps, cells_of, reach, candidate):
         pairs = []                                 # (rank, later plugin first, a, index in a, b, index in b)
-        for i, a in enumerate(plugins):
-            for b in plugins[i + 1:]:                      # a loads before b: b's copy stays
-                if a in deps(b) or b in deps(a):
-                    continue
-                if any(a in deps(pl) and b in deps(pl) for pl in have_cell.get(key, ()) if pl not in (a, b)):
-                    continue                                # a patch for both decides this cell
-                grid = grids.get(b)
-                if grid is None:
-                    grid = grids[b] = defaultdict(list)
-                    for j, q in enumerate(per[b]):
-                        grid[(int(q[1] // reach), int(q[2] // reach))].append((j, q))
-                for oi, o in enumerate(per[a]):
-                    oid = o[0].lower()
-                    if tag_of.get(oid) in COLLIDE_SKIP_TAGS or oid in scripted:
-                        continue
-                    if INVISIBLE_RE.search(oid) or "marker" in model_of.get(oid, ""):
-                        continue                    # markers: different ones share a model, and none is seen
-                    gx, gy = int(o[1] // reach), int(o[2] // reach)
-                    for dx in (-1, 0, 1):
-                        for dy in (-1, 0, 1):
-                            for qi, q in grid.get((gx + dx, gy + dy), ()):
-                                d2 = (q[1] - o[1]) ** 2 + (q[2] - o[2]) ** 2 + (q[3] - o[3]) ** 2
-                                rank = double_rank(o, q, d2, tag_of, model_of, swap_r)
-                                if rank is not None:
-                                    pairs.append((rank, -pos.get(b, -1), pos.get(a, -1), oi, qi, a, b))
+        for a, oi, o, b, qi, q, d2 in near:
+            rank = double_rank(o, q, d2, tag_of, model_of, swap_r)
+            if rank is not None:
+                pairs.append((rank, -pos.get(b, -1), pos.get(a, -1), oi, qi, a, b))
         hide, hidden, keeping = {}, set(), set()
         for _rank, _nb, _na, oi, qi, a, b in sorted(pairs, key=lambda t: t[:5]):
             if (a, oi) in hidden or (b, qi) in keeping:
@@ -432,6 +455,61 @@ def doubled_objects(args, order, new_objs, pos, name_of, deps, cells_of):
         if hide:
             found[key] = hide
     return found
+
+OVERLAP_REACH = 64.0          # an unrelated object this close to a loose item: the game checks if they really clip
+OVERLAP_SKIP_TAGS = {"NPC_", "CREA", "LEVC", "LEVI"}   # people move, and a levelled list has no model of its own
+# mostly empty shapes: their bounding box (all the game can test) is far bigger than what you see of them
+OVERLAP_SPARSE_RE = re.compile(r"ivy|vine|creeper|moss|root|web|banner|tapestry|curtain|drape|rug|carpet|mat_|"
+                               r"hanging|flag|cloth|net_|_net|chain|rope|grass|fern|weed|fx_|vfx|smoke|fog|glow|"
+                               r"steam|dust|light_?ray|beam", re.I)
+
+
+def overlap_objects(order, new_objs, pos, name_of, deps, cells_of, doubled=None):
+    """Loose items one plugin put near something another, unrelated plugin put there (a helm on an anvil, a book where
+    a vase stands): cell key -> [(the item to move, (id, x, y, z, plugin)), (what it may clip, (id, x, y, z,
+    plugin))]. Python has no model sizes, so these are candidates within OVERLAP_REACH; mwcollide checks the
+    bounding boxes in the game and moves the item only when they really clip. The item moved is a loose,
+    unscripted item (FLOAT_ITEM_TAGS): the later plugin's when both are, so the earlier layout stays as it was.
+    Same pairs of plugins as doubled_objects; anything doubled_objects hides is left out."""
+    tag_of, model_of, scripted = object_info(order)
+    hidden = {k for hide in (doubled or {}).values() for k in hide}
+
+    def visible(o):
+        oid = o[0].lower()
+        return not (tag_of.get(oid) in OVERLAP_SKIP_TAGS or INVISIBLE_RE.search(oid)
+                    or "marker" in model_of.get(oid, ""))
+
+    def movable(o):
+        return tag_of.get(o[0].lower()) in FLOAT_ITEM_TAGS and o[0].lower() not in scripted
+
+    def at(o):
+        return (o[0].lower(), int(math.floor(o[1] + 0.5)), int(math.floor(o[2] + 0.5)), int(math.floor(o[3] + 0.5)))
+    found = {}
+    def sparse(o):
+        return bool(OVERLAP_SPARSE_RE.search(o[0]) or OVERLAP_SPARSE_RE.search(model_of.get(o[0].lower(), "")))
+    for key, _per, near in _cross_plugin_pairs(new_objs, pos, deps, cells_of, OVERLAP_REACH, visible):
+        out, seen = [], set()
+        for a, _oi, o, b, _qi, q, _d2 in sorted(near, key=lambda t: t[6]):
+            if not visible(q) or at(o) in hidden or at(q) in hidden:
+                continue
+            if movable(q):
+                mover, mp, other, op = q, b, o, a
+            elif movable(o):
+                mover, mp, other, op = o, a, q, b
+            else:
+                continue                                    # two fixtures: nothing is moved
+            if sparse(other):
+                continue                                    # ivy, a web, a banner: its box is mostly air
+            pair = (at(mover), at(other))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            out.append(((mover[0],) + pair[0][1:] + (name_of.get(mp, mp),),
+                        (other[0],) + pair[1][1:] + (name_of.get(op, op),)))
+        if out:
+            found[key] = out
+    return found
+
 
 REWORK_MIN_DELETED = 20       # a plugin that deletes at least this many of a cell's original objects...
 

@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Friends & Frens: hold back the Jiub companion rumor until a configurable number of minutes after
 -- the player leaves chargen (Census Office / journal enabled, CharGenState == -1), and keep it from
 -- NPCs still in the Census Office or named as chargen staff while the delay is running. Optionally
@@ -44,7 +46,7 @@ local function syncJiubAppearance()
         if compJiub.head ~= vanillaJiub.head or compJiub.hair ~= vanillaJiub.hair then
             compJiub.head = vanillaJiub.head
             compJiub.hair = vanillaJiub.hair
-            mwse.log("[mwpluginpatches] Synchronized aa_comp_jiub appearance with chargen name (Head: %s, Hair: %s)",
+            logInfo("[mwpluginpatches] Synchronized aa_comp_jiub appearance with chargen name (Head: %s, Hair: %s)",
                 vanillaJiub.head and vanillaJiub.head.id or "default",
                 vanillaJiub.hair and vanillaJiub.hair.id or "default")
         end
@@ -97,7 +99,7 @@ local function onCountTick(e)
     if data.secondsSinceCensus >= requiredSeconds() then
         if not data.unlockedLogged then
             data.unlockedLogged = true
-            mwse.log("[mwpluginpatches] Post-census delay of %s minutes reached. Jiub companion rumor is now eligible to appear.",
+            logInfo("[mwpluginpatches] Post-census delay of %s minutes reached. Jiub companion rumor is now eligible to appear.",
                 config.jiubDelayMinutes)
         end
         intercept.afterDispatch(function()
@@ -142,7 +144,7 @@ unload = function(reason)
     syncJiubAppearance()
     armed = false
     if reason then
-        mwse.log("[mwpluginpatches] Friends & Frens Jiub companion delay: %s", reason)
+        logInfo("[mwpluginpatches] Friends & Frens Jiub companion delay: %s", reason)
     end
 end
 
@@ -238,7 +240,7 @@ function jiubDelay.init()
     event.register(tes3.event.loaded, onLoaded)
     ready = true
     if tes3.player then onLoaded() end
-    mwse.log("[mwpluginpatches] Friends & Frens Jiub Companion Delayer will arm after a load while the delay is pending, then unload.")
+    logInfo("[mwpluginpatches] Friends & Frens Jiub Companion Delayer will arm after a load while the delay is pending, then unload.")
     return true
 end
 

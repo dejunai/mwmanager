@@ -88,6 +88,7 @@ PREREQ_RULES = (
                      "data files/mwse/config/mwexitguard.json",
                      "data files/mwse/config/mwmouseguard.json",
                      "data files/mwse/config/mwpluginpatches.json",
+                     "data files/mwse/config/mwpluginpatches_typos.txt",
                      "data files/mwse/config/mwquicktoggle.json",
                      "data files/mwse/config/mwteleportguard.json",
                      "data files/mwse/config/mwwarnsuppression.json",
@@ -130,6 +131,7 @@ GENERATED_RUNTIME = (
     "data files/mwse/config/mwfloatfix_rescue.json",
     "data files/mwse/config/mwsoundguard_data.json",
     "data files/mwse/config/mwsoundfix_data.json",
+    "data files/mwse/config/mwscriptfix_data.json",
     "data files/mwse/config/mwinfoloop_cache.json",
 )
 

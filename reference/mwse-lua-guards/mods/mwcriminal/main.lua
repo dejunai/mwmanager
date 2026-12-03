@@ -3,6 +3,8 @@
     One activate handler (priority 9300, above abot Door Locks and Modern Lockpicking so it decides first), one
     detectSneak handler and one book-menu hook. Each behavior has its own MCM switch; all start off.
 ]]
+
+local logInfo = require("suitelog").info
 local config = require("mwcriminal.config")
 local core = require("mwcriminal.core")
 local interop = require("mwcriminal.interop")
@@ -220,6 +222,7 @@ local function answerKnock(door)
     end
     core.unlock(door)
     if door.data then door.data.mwcriminalKnockOpened = true end
+    core.invitedCell = dest and dest.cell and dest.cell.id   -- a guest: Intruder stays quiet in there
     enterDoor(door)
     -- the interior is loaded now: snap to a clear floor if a ray can see one, and face the player
     if marker then
@@ -275,7 +278,7 @@ end
 
 local function takeSheet(ref, book)
     local owned = core.isOwned(ref)
-    if owned and (config.plainPaperRequireSneak or config.sneakToSteal) and not core.isSneaking() then return false end
+    if owned and (config.plainPaperRequireSneak or config.sneakToSteal) and not core.meansToSteal() then return false end
     local count = math.max(ref.stackSize or 1, 1)
     local owner = owned and tes3.getOwner({ reference = ref }) or nil
     -- the item data goes with the item: a world object left holding it is written twice by a save, which can crash it
@@ -330,7 +333,7 @@ local function onActivate(e)
             return
         end
     end
-    if config.sneakToSteal and not sneaking and core.isOwned(ref) then return false end
+    if config.sneakToSteal and not core.meansToSteal() and core.isOwned(ref) then return false end
 end
 
 local function onBookMenu(e)
@@ -455,6 +458,7 @@ local function onFactionTarget(e)
 end
 
 local function onCellChanged(e)
+    if core.invitedCell and not (e.cell and e.cell.id == core.invitedCell) then core.invitedCell = nil end
     cancelPendingKnock()
     if opener and e.previousCell == opener.cell then restoreOpener() end
     applyEveningLocks()
@@ -477,7 +481,7 @@ local function warnOverlaps()
         if c[1] and c[2] then conflicts[#conflicts + 1] = c[3] end
     end
     if #conflicts > 0 then
-        mwse.log("[mwcriminal] Warning: enabled switches overlap mwcriminal: %s. Turn one off.",
+        logInfo("[mwcriminal] Warning: enabled switches overlap mwcriminal: %s. Turn one off.",
             table.concat(conflicts, ", "))
     end
 end
@@ -502,6 +506,7 @@ event.register(tes3.event.initialized, function()
     event.register(tes3.event.detectSneak, onDetectSneak, { priority = 2000 })
     event.register(tes3.event.cellChanged, onCellChanged)
     event.register(tes3.event.activationTargetChanged, onFactionTarget, { priority = 1000 })
+    core.wrapIntruder()                       -- an answered knock makes the player a guest Intruder leaves alone
     local ok, interop = pcall(require, "Essential Indicators.interop")
     if ok and type(interop) == "table" then
         ei = interop
@@ -529,6 +534,7 @@ end)
 event.register("keyDown", onInspectorKeyDown)
 event.register(tes3.event.loaded, function()
     opener = nil
+    core.invitedCell = nil
     cancelPendingKnock()
     lastEvening = nil
     applyEveningLocks()

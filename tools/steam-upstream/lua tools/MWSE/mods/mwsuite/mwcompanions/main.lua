@@ -3,6 +3,8 @@
     Smart Companions and Easy Escort parts). One 1-second timer, only while a switch that needs it is on; no
     per-frame handler. Followers come from the engine's friendlyActors list each time; nothing is cached.
 ]]
+
+local logInfo = require("suitelog").info
 local config = require("mwcompanions.config")
 local core = require("mwcompanions.core")
 
@@ -84,7 +86,7 @@ local function logStopped(mob, target, why)
         if logCount > 200 then lastLog, logCount = {}, 1 end
     end
     lastLog[key] = now
-    mwse.log("[%s] %s does not start a fight with %s: %s", NAME, idOf(mob), idOf(target), why or "?")
+    logInfo("[%s] %s does not start a fight with %s: %s", NAME, idOf(mob), idOf(target), why or "?")
 end
 
 --- follower `mob` may start a fight with `target` under the switches (partyFight: target is in the player's fight)
@@ -129,7 +131,7 @@ local function joinPlayersFight(list)
             end
             if best and mayEngage(mob, best, true, true) then
                 if config.debugLog then
-                    mwse.log("[%s] %s joins the player's fight against %s", NAME, idOf(mob), idOf(best))
+                    logInfo("[%s] %s joins the player's fight against %s", NAME, idOf(mob), idOf(best))
                 end
                 startChecked(mob, best)
             end
@@ -179,6 +181,176 @@ local function onMouseButtonDown(e)
     if ok and open then openOrderWindow() end
 end
 
+-- A companion (companion = 1) left with no AI package at all stands still, off the follower list and the HUD, and its
+-- script's follow part never runs (2026-12-01: Jiub, package nil, AI on, not knocked down). Being told to wait is a
+-- wander package, so no package is never meant: it gets its follow on the player back. Attend Me runs its own.
+-- shortcut: the planner state is logged once per actor per session while the cause of the lost package is unknown
+-- (setAIFollow did not take on Jiub); drop it once that is fixed
+local reported, rebuilt, forced = {}, {}, {}
+
+-- whether the engine runs this actor's AI now (its list of mobiles with running AI)
+local function aiRunning(mob)
+    for _, m in ipairs(tes3.worldController.mobManager.processManager.allMobileActors) do
+        if m == mob then return true end
+    end
+    return false
+end
+
+local function plannerState(mob)
+    local function get(fn) local ok, v = pcall(fn); return ok and tostring(v) or "err" end
+    local pl = mob.aiPlanner
+    local slots = {}
+    for i = 0, 31 do
+        local ok, pk = pcall(function() return pl.packages[i] end)
+        if ok and pk then
+            slots[#slots + 1] = string.format("%d:%s%s%s", i, get(function() return pk.type end),
+                get(function() return pk.isDone end) == "true" and " done" or "",
+                get(function() return pk.isStarted end) == "true" and " started" or "")
+        end
+    end
+    local function plannerListed()
+        for _, p in ipairs(tes3.worldController.mobManager.processManager.allPlanners) do
+            if p == pl then return true end
+        end
+        return false
+    end
+    return string.format("cur=%s nextOpen=%s slots=[%s] engineId=%s knockedOut=%s canMove=%s freeAction=%s behavior=%s "
+        .. "aiRunning=%s | packageCount=%s combatSession=%s inCombat=%s hostiles=%s target=%s beforeCombat=%s "
+        .. "plannerOwnsMobile=%s plannerListed=%s activeAI=%s",
+        get(function() return pl.currentPackageIndex end), get(function() return pl.nextOpenPackageIndex end),
+        table.concat(slots, " "), get(function() return tes3.getCurrentAIPackageId({ reference = mob.reference }) end),
+        get(function() return mob.isKnockedOut end), get(function() return mob.canMove end),
+        get(function() return mob.hasFreeAction end), get(function() return mob.actionData.aiBehaviorState end),
+        get(function() return aiRunning(mob) end),
+        get(function() return mob.actionData.aiPackageCount end), get(function() return mob.combatSession ~= nil end),
+        get(function() return mob.inCombat end), get(function() return #mob.hostileActors end),
+        get(function() local t = mob.actionData.target; return t and t.reference.id end),
+        get(function() return mob.actionBeforeCombat.aiBehaviorState end),
+        get(function() return pl.mobile == mob end), get(function() return plannerListed() end),
+        get(function() return mob.activeAI end))
+end
+
+local function hasPackage(mob)
+    local ok, p = pcall(function() return mob.aiPlanner and mob.aiPlanner:getActivePackage() end)
+    return not ok or p ~= nil
+end
+
+-- a package given to an actor is only taken in on its next AI update, so it is checked a second later. Still none:
+-- an actor whose AI the engine is not running (aiRunning=false) gets a fresh distance check; one whose AI runs
+-- gets its reference disabled and enabled, so the engine builds a new mobile and planner from its AI config, which
+-- setAIFollow has set to follow. Each at most once per actor per load, so a failing actor can't loop.
+local function checkLater(ref)
+    local handle = tes3.makeSafeObjectHandle(ref)
+    timer.start({ type = timer.simulate, duration = 1, callback = function()
+        if not handle:valid() then return end
+        local r = handle:getObject()
+        local mob = r.mobile
+        if not mob or hasPackage(mob) then
+            if mob then logInfo("[%s] %s follows again: %s", NAME, idOf(mob), plannerState(mob)) end
+            return
+        end
+        local running = aiRunning(mob)
+        logInfo("[%s] %s still has no AI package a second later: %s", NAME, idOf(mob), plannerState(mob))
+        if not running and not forced[r.id] then
+            forced[r.id] = true
+            local pm = tes3.worldController.mobManager.processManager
+            pcall(pm.checkPlayerDistance, pm)
+            tes3.setAIFollow({ reference = r, target = tes3.player })
+            logInfo("[%s]   its AI was not running: forced the engine's AI distance check (now aiRunning=%s)", NAME,
+                tostring(aiRunning(mob)))
+            checkLater(r)
+        elseif not rebuilt[r.id] then
+            rebuilt[r.id] = true
+            r:disable()
+            timer.delayOneFrame(function()
+                if not handle:valid() then return end
+                r:enable()
+                timer.delayOneFrame(function()
+                    if not handle:valid() or not r.mobile then return end
+                    tes3.setAIFollow({ reference = r, target = tes3.player })
+                    logInfo("[%s]   disabled and enabled it to rebuild its AI planner", NAME)
+                    checkLater(r)
+                end)
+            end)
+        end
+    end })
+end
+
+local function refollow(mob)
+    local ref = mob and mob.reference
+    if not ref or mob.isDead or mob.inCombat or ref.disabled then return false end
+    if hasPackage(mob) then return false end
+    if core.isAttendMeCompanion(ref) or core.followerKind(mob) ~= 2 then return false end
+    -- only one seen following the player (marked in its saved data): Companions of Morrowind sets companion = 1
+    -- on its people before they are hired, with no AI package at all (one on a silt strider joined, 2026-12-01)
+    if not (ref.data and ref.data.mwcompanionsFollowed) then return false end
+    tes3.setAIFollow({ reference = ref, target = tes3.player })
+    if not reported[ref.id] then
+        reported[ref.id] = true
+        logInfo("[%s] %s is a companion with no AI package: following the player again (further repairs of it "
+            .. "are not logged this load)%s  before: %s", NAME, idOf(mob), "\n", plannerState(mob))
+        -- the same readings from a healthy actor nearby, to compare against
+        for _, cell in ipairs(tes3.getActiveCells()) do
+            local healthy
+            for other in cell:iterateReferences(tes3.objectType.npc) do
+                if other ~= ref and other.mobile and not other.mobile.isDead and hasPackage(other.mobile) then
+                    healthy = other.mobile
+                    break
+                end
+            end
+            if healthy then
+                logInfo("[%s]   healthy %s: %s", NAME, idOf(healthy), plannerState(healthy))
+                break
+            end
+        end
+        checkLater(ref)
+    end
+    return true
+end
+
+-- shortcut: a watch for the moment a following companion is left with no package (cause unknown: Jiub,
+-- 2026-12-01), with the last companion events; drop it once the cause is found and fixed
+local watched = {}   -- reference id -> safe handle, companions seen following this load
+local history = {}   -- the last companion events, oldest first (at most HISTORY)
+local HISTORY = 30
+
+local function note(mob, what)
+    if not (mob and mob.reference and watched[mob.reference.id]) then return end
+    history[#history + 1] = string.format("%.1f %s: %s", os.clock(), idOf(mob), what)
+    if #history > HISTORY then table.remove(history, 1) end
+end
+
+local function watchFollowers(list)
+    for _, f in ipairs(list) do
+        if f.kind == 2 and hasPackage(f.mobile) then
+            local ref = f.mobile.reference
+            if not watched[ref.id] then watched[ref.id] = tes3.makeSafeObjectHandle(ref) end
+            if ref.data and not ref.data.mwcompanionsFollowed then ref.data.mwcompanionsFollowed = true end
+        end
+    end
+    for id, handle in pairs(watched) do
+        local ref = handle:valid() and handle:getObject()
+        local mob = ref and ref.mobile
+        if not mob or mob.isDead then
+            watched[id] = nil
+        elseif not hasPackage(mob) then
+            watched[id] = nil
+            logInfo("[%s] %s, a following companion, now has no AI package. What happened to companions "
+                .. "before it (oldest first):%s  %s%s  now: %s", NAME, idOf(mob), "\n",
+                #history > 0 and table.concat(history, "\n  ") or "(nothing noted)", "\n", plannerState(mob))
+        end
+    end
+end
+
+local function refollowAll()
+    if not config.enabled or not tes3.player then return end
+    for _, cell in ipairs(tes3.getActiveCells()) do
+        for ref in cell:iterateReferences(tes3.objectType.npc) do
+            if ref.mobile then refollow(ref.mobile) end
+        end
+    end
+end
+
 local function sweep()
     if not config.enabled or not tes3.player or tes3.menuMode() then return end
     local list = followers()
@@ -186,10 +358,12 @@ local function sweep()
     local canWarp = config.warp and not core.attendMeHandlesWarping()
     local me = tes3.mobilePlayer
     local atEase = config.sheatheAfterCombat and not (me.inCombat or me.weaponReady or me.castReady)
+    watchFollowers(list)
     for _, f in ipairs(list) do
         local mob = f.mobile
         -- the engine can end a follower's fight with the weapon still out, and it then stays out
         if atEase and f.kind == 2 and mob.weaponReady and not mob.inCombat then mob.weaponReady = false end
+        if f.kind == 2 then refollow(mob) end
         if config.followerTraits then setTraits(mob) end
         if config.levitateWater then
             matchPlayer(mob, "levitate", "mwcompanionsLevitate")
@@ -221,6 +395,7 @@ end
 -- collapse instead of death: health back, knocked out, waiting where it fell, then following again
 local function collapse(mob, attacker)
     local ref = mob.reference
+    note(mob, "collapsed instead of dying (combat stopped, wander, fatigue -16000)")
     mob:stopCombat(true)
     mob.health.current = math.max(1, mob.health.base * config.collapseHealth / 100)
     if attacker and attacker ~= tes3.mobilePlayer and attacker.actionData and attacker.actionData.target == mob then
@@ -234,17 +409,39 @@ local function collapse(mob, attacker)
         data = { id = ref.id } })
 end
 
+-- the collapsed reference itself: tes3.getReference finds the first reference of an object, which is another
+-- one when the object has two (a clone), and that one isn't collapsed, so the collapsed one never got up
+local function collapsedRef(id)
+    for _, cell in ipairs(tes3.getActiveCells()) do
+        for ref in cell:iterateReferences({ tes3.objectType.npc, tes3.objectType.creature }) do
+            if ref.id == id and ref.data and ref.data.mwcompanionsCollapsed then return ref end
+        end
+    end
+    return tes3.getReference(id)
+end
+
 local function recover(e)
-    local ref = tes3.getReference(e.timer.data.id)
+    local ref = collapsedRef(e.timer.data.id)
     if not ref or not (ref.data and ref.data.mwcompanionsCollapsed) then return end
     if not ref.mobile then   -- in a cell that isn't loaded: try again later
         timer.start({ type = timer.simulate, duration = 10, callback = "mwcompanions:recover", data = e.timer.data })
         return
     end
     if ref.data then ref.data.mwcompanionsCollapsed = nil end
+    note(ref.mobile, "got up after collapsing (fatigue restored, follow given)")
     ref.mobile.fatigue.currentRaw = ref.mobile.fatigue.base
     tes3.setAIFollow({ reference = ref, target = tes3.player })
 end
+
+-- the recovery timer is not always in the save (2026-12-01: Jiub's saves kept the collapsed mark but no timer, and
+-- he stood where he fell for good), so a collapsed actor gets it again whenever it is loaded into the world
+local function rearmRecovery(ref)
+    if ref and ref.data and ref.data.mwcompanionsCollapsed then
+        timer.start({ type = timer.simulate, duration = 3, callback = "mwcompanions:recover", data = { id = ref.id } })
+    end
+end
+
+local function onMobileActivated(e) rearmRecovery(e.reference) end
 
 -- escorts can't die: a killing blow drains fatigue to zero, they stay down while the fight lasts, then get up.
 -- Only escorts down right now are listed (bounded, cleared on recovery; a load drops it and fatigue regenerates).
@@ -301,6 +498,7 @@ end
 local function onDamage(e)
     if not config.enabled then return end
     local mob, attacker = e.mobile, e.attacker
+    if e.damage and e.damage ~= 0 then note(mob, string.format("damaged %.0f by %s", e.damage, idOf(attacker))) end
     local data = mob.reference.data
     if config.escortProtection and mob ~= tes3.mobilePlayer then
         if downed[mob.reference.id] then
@@ -352,6 +550,7 @@ end
 local function onCombatStarted(e)
     if not config.enabled then return end
     local actor, target = e.actor, e.target
+    note(actor, "combat started against " .. idOf(target))
     if config.escortSelfDefense and target ~= tes3.mobilePlayer and core.isEscort(actor)
         and not core.isSelfDefense(actor, target) then
         local handle = tes3.makeSafeObjectHandle(actor.reference)
@@ -417,8 +616,13 @@ end
 
 local function onCellChanged(e)
     if not config.enabled or not e.previousCell then return end
+    if next(watched) then
+        history[#history + 1] = string.format("%.1f player entered %s", os.clock(), tostring(e.cell and e.cell.id))
+        if #history > HISTORY then table.remove(history, 1) end
+    end
     if config.muteOnCellChange then muteUntil = os.clock() + 3 end
     if config.warp or config.levitateWater then timer.delayOneFrame(sweep) end
+    timer.delayOneFrame(refollowAll)
 end
 
 -- one MWSE.log line per switch that duplicates an original option still switched on
@@ -445,7 +649,7 @@ local function warnOverlaps()
         if c[1] and c[2] then conflicts[#conflicts + 1] = c[3] end
     end
     if #conflicts > 0 then
-        mwse.log("[%s] Warning: enabled switches overlap mwcompanions: %s. Turn one off.", NAME,
+        logInfo("[%s] Warning: enabled switches overlap mwcompanions: %s. Turn one off.", NAME,
             table.concat(conflicts, ", "))
     end
 end
@@ -464,6 +668,16 @@ event.register(tes3.event.initialized, function()
     event.register(QL_PICK, onQuickLootPick, { filter = tes3.objectType.creature, priority = 1000 })
     event.register(QL_REACTIVATE, onQuickLootReactivate, { priority = 1000 })
     event.register(tes3.event.cellChanged, onCellChanged)
+    event.register(tes3.event.mobileActivated, onMobileActivated)
+    event.register(tes3.event.combatStopped, function(e) note(e.actor, "combat stopped") end)
+    event.register(tes3.event.infoResponse, function(e)       -- a dialogue result that runs on a watched companion
+        local ref = e.reference
+        if ref and ref.mobile and e.command and e.command ~= "" then
+            note(ref.mobile, string.format("dialogue %s '%s': %s", tostring(e.info and e.info.id),
+                tostring(e.dialogue and e.dialogue.id), (e.command:gsub("%s+", " ")):sub(1, 120)))
+        end
+    end)
+    event.register(tes3.event.menuExit, function() timer.delayOneFrame(refollowAll) end)   -- after a dialogue
     core.rebuildPluginLists()
     readAttendMeHotkey()
     if config.enabled then warnOverlaps() end
@@ -475,7 +689,13 @@ event.register(tes3.event.loaded, function()
     muteUntil = 0
     ordering = false
     lastLog, logCount = {}, 0
+    reported, rebuilt, forced = {}, {}, {}
+    watched, history = {}, {}
     restartTick()
+    for _, cell in ipairs(tes3.getActiveCells()) do      -- actors already in the world when the save loaded
+        for ref in cell:iterateReferences({ tes3.objectType.npc, tes3.objectType.creature }) do rearmRecovery(ref) end
+    end
+    timer.delayOneFrame(refollowAll)
 end)
 event.register("mwcompanions:changed", function()
     core.rebuildPluginLists()            -- the excluded plugins may have changed in the Mod Config menu

@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 local config = require("mwpluginpatches.config")
 
 local ysmirShield = {}
@@ -100,7 +102,7 @@ function ysmirShield.init()
     event.register("combatStarted", onCombatStarted)
     event.register("combatStopped", onCombatStopped)
 
-    mwse.log("[mwpluginpatches] Ysmir's Combat Shield fix active (Nord visual bubble suppressed outside combat).")
+    logInfo("[mwpluginpatches] Ysmir's Combat Shield fix active (Nord visual bubble suppressed outside combat).")
 end
 
 return ysmirShield

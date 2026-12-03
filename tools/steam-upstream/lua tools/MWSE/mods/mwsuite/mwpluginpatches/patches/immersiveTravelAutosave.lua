@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Immersive Travel (rfuzzo) blocks every save while you are on a gondola,
 -- silt strider, or other mount, and shows "You cannot save the game while
 -- travelling". Sophisticated Save System (and the engine autosave) can fire
@@ -88,7 +90,7 @@ function this.init()
         end,
     })
     active = true
-    mwse.log("[mwpluginpatches] Immersive Travel: the cannot-save-while-travelling message is hidden for autosaves; a menu save or quicksave still shows it. Immersive Travel's files are not edited.")
+    logInfo("[mwpluginpatches] Immersive Travel: the cannot-save-while-travelling message is hidden for autosaves; a menu save or quicksave still shows it. Immersive Travel's files are not edited.")
     return true
 end
 

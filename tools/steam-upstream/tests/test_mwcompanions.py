@@ -42,6 +42,7 @@ mwse = {
   end,
   saveConfig = function() end,
   log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
 }
 local V = {}
 V.__index = V
@@ -65,6 +66,7 @@ tes3 = {
   refs = {},
   menuMode = function() return false end,
   getReference = function(id) return tes3.refs[id] end,
+  getActiveCells = function() return activeCells or {} end,
   positionCell = function(p) positioned[#positioned + 1] = p; p.reference.position = p.position; p.reference.cell = p.cell end,
   setAIWander = function(p) p.reference.mobile.package = { type = tes3.aiPackage.wander } end,
   setAIFollow = function(p) p.reference.mobile.package = { type = tes3.aiPackage.follow, targetActor = tes3.mobilePlayer } end,
@@ -291,6 +293,143 @@ check(s.resistedPercent == 100, "harmful spells between friends are resisted")
 s = { caster = tes3.player, target = f.reference, effect = { object = { isHarmful = false, id = 75 } }, resistedPercent = 0 }
 handlers.spellResist(s)
 check(s.resistedPercent == 0, "healing still lands")
+''')
+
+
+def test_collapsed_companion_gets_up_after_a_load_without_its_timer():
+    run(r'''
+on("resilient")
+local j = actor("jiub", { package = "wander", data = { mwcompanionsCollapsed = true } })
+activeCells = { { iterateReferences = function()
+  local done = false
+  return function() if not done then done = true; return j.reference end end
+end } }
+timers = {}
+handlers.loaded()                                   -- the save kept the mark, not the timer
+local t = timers[#timers]
+check(t and t.p.callback == "mwcompanions:recover" and t.p.data.id == "jiub", "a loaded save re-arms the recovery")
+handlers["timer:mwcompanions:recover"]({ timer = { data = t.p.data } })
+check(j.package.type == tes3.aiPackage.follow and not j.reference.data.mwcompanionsCollapsed, "and he follows again")
+activeCells = nil
+j.reference.data.mwcompanionsCollapsed = true
+timers = {}
+handlers.mobileActivated({ reference = j.reference })
+check(#timers == 1 and timers[1].p.callback == "mwcompanions:recover", "so does coming into a loaded cell")
+timers = {}
+handlers.mobileActivated({ reference = actor("other").reference })
+check(#timers == 0, "nothing for an actor that is not collapsed")
+''')
+
+
+def test_a_companion_with_no_ai_package_follows_again():
+    run(r'''
+on()
+local seen = { mwcompanionsFollowed = true }               -- seen following the player before
+local lost = actor("jiub", { companion = 1, data = seen })  -- companion = 1, no active package at all
+local waiting = actor("waits", { companion = 1, package = "wander", data = { mwcompanionsFollowed = true } })
+local stranger = actor("stranger")
+local unhired = actor("_arh_comp_ag", { companion = 1 })   -- Companions of Morrowind: companion = 1 before hiring
+local list = { lost.reference, waiting.reference, stranger.reference, unhired.reference }
+activeCells = { { iterateReferences = function()
+  local i = 0
+  return function() i = i + 1; return list[i] end
+end } }
+delayed = {}
+handlers.loaded()
+for _, fn in ipairs(delayed) do fn() end
+check(lost.package and lost.package.type == tes3.aiPackage.follow, "the lost companion follows the player again")
+check(waiting.package.type == tes3.aiPackage.wander, "one told to wait keeps waiting")
+check(stranger.package == nil, "not a companion: left alone")
+check(unhired.package == nil, "companion = 1 but never seen following: not recruited")
+lost.package = nil
+delayed = {}
+handlers.menuExit()
+for _, fn in ipairs(delayed) do fn() end
+check(lost.package and lost.package.type == tes3.aiPackage.follow, "and again after a dialogue")
+
+-- runs every one-frame callback and every one-second check until none is left (not the repeating sweep)
+local function settle()
+  local busy = true
+  while busy do
+    busy = false
+    local i = 1
+    while delayed[i] ~= nil do
+      local fn = delayed[i]; delayed[i] = false
+      if fn then fn(); busy = true end
+      i = i + 1
+    end
+    for _, t in ipairs(timers) do
+      if not t.ran and t.p.iterations ~= -1 and t.p.duration == 1 and type(t.p.callback) == "function" then
+        t.ran = true; t.p.callback(); busy = true
+      end
+    end
+  end
+end
+local realFollow = tes3.setAIFollow
+
+-- AI running but the planner takes nothing: the reference is disabled and enabled once
+local dead = actor("deadplanner", { companion = 1, data = { mwcompanionsFollowed = true } })
+local r = dead.reference
+local rebuiltOnce = false
+r.disable = function(self) self.disabled = true end
+r.enable = function(self) self.disabled = false; rebuiltOnce = true end
+local distanceChecks = 0
+local pm = { allMobileActors = { dead } }
+function pm.checkPlayerDistance() distanceChecks = distanceChecks + 1 end
+tes3.worldController = { mobManager = { processManager = pm } }
+tes3.setAIFollow = function(p) if rebuiltOnce then realFollow(p) end end
+list = { r }
+delayed, timers = {}, {}
+handlers.loaded()
+settle()
+check(rebuiltOnce and not r.disabled, "disabled and enabled once")
+check(dead.package and dead.package.type == tes3.aiPackage.follow, "follows after the rebuild")
+check(distanceChecks == 0, "its AI was running: no distance check")
+dead.package, rebuiltOnce = nil, false
+delayed, timers = {}, {}
+handlers.menuExit()
+settle()
+check(not rebuiltOnce, "not rebuilt twice in one load")
+
+-- AI not running at all: the engine's AI distance check is forced, and then it follows
+local idle = actor("idle", { companion = 1, data = { mwcompanionsFollowed = true } })
+pm.allMobileActors = {}
+tes3.setAIFollow = function(p) if distanceChecks > 0 then realFollow(p) end end
+list = { idle.reference }
+delayed, timers = {}, {}
+handlers.loaded()
+settle()
+check(distanceChecks == 1, "the distance check is forced once")
+check(idle.package and idle.package.type == tes3.aiPackage.follow, "and then it follows")
+tes3.setAIFollow = realFollow
+tes3.worldController = nil
+activeCells = nil
+''')
+
+
+def test_a_companion_losing_its_package_is_logged_with_what_happened_before():
+    run(r'''
+on("warp")
+local j = actor("jiub", { companion = 1, package = "follow" })
+party(j)
+tes3.worldController = { mobManager = { processManager = { allMobileActors = { j }, allPlanners = {} } } }
+tick()                                                  -- seen following: watched
+check(j.reference.data.mwcompanionsFollowed, "seen following: marked in its saved data, so it may be repaired")
+handlers.infoResponse({ reference = j.reference, command = "AiWander 0 0 0 0", info = { id = "123" },
+  dialogue = { id = "meet somewhere" } })
+j.package = nil                                         -- the order is gone
+logs = {}
+tick()
+local found
+for _, l in ipairs(logs) do if l:find("now has no AI package", 1, true) then found = l end end
+check(found, "the loss is logged")
+check(found:find("meet somewhere", 1, true) and found:find("AiWander 0 0 0 0", 1, true), "with the dialogue before it")
+logs = {}
+tick()
+local again = false
+for _, l in ipairs(logs) do if l:find("now has no AI package", 1, true) then again = true end end
+check(not again, "logged once")
+tes3.worldController = nil
 ''')
 
 

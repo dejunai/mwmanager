@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 local CONFIG_NAME = "mwpluginpatches"
 
 local config = {}
@@ -19,22 +21,6 @@ function config.isPsGuardActive()
         or tes3.getScript("ABM_ll_DetectPCCrimeScript") ~= nil
 end
 config.isPAndSActive = config.isPsGuardActive
-
-function config.isTalesOfSeydaNeenActive()
-    return tes3.isModActive("Clean Tales of Seyda Neen.esp")
-        or tes3.isModActive("Tales of Seyda Neen.esp")
-        or tes3.isModActive("Tales of Seyda Neen.ESP")
-        or tes3.getObject("den_message_bottle2") ~= nil
-end
-
-function config.isBitterAndBlightedActive()
-    return tes3.isModActive("BitterAndBlightedRemastered.ESP")
-        or tes3.isModActive("BitterAndBlighted.ESP")
-        or tes3.isModActive("Clean_BitterAndBlighted.ESP")
-        or tes3.isModActive("UltraClean_BitterAndBlighted.ESP")
-        or tes3.findGlobal("MW_AbaeMineFix") ~= nil
-        or tes3.findGlobal("MW_BitterQueenDead") ~= nil
-end
 
 function config.isTrainerLogActive()
     return tes3.isModActive("Trainer Log.esp")
@@ -169,6 +155,11 @@ function config.isGlowInTheDahrkInstalled()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/GlowInTheDahrk/interop.lua")) or false
 end
 
+-- Let There Be Darkness (patches/ltbdRebuiltCells): interiors Cell Fixes rebuilt keep their own lighting
+function config.isLetThereBeDarknessInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/RFD/LetThereBeDarkness/main.lua")) or false
+end
+
 -- Mechanics Remastered (patches/mapFastTravel): world-map fast travel only to places visited
 function config.isMechanicsRemasteredInstalled()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/MechanicsRemastered/mechanics/fasttravel.lua"))
@@ -198,6 +189,10 @@ function config.isAFFreshActive()
     return tes3.isModActive("AFFresh.esm")
         or tes3.isModActive("AFFresh.ESP")
         or tes3.findDialogue("fetch a book") ~= nil
+end
+
+function config.isSsqnActive()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/ssqn/main.lua")) or false
 end
 
 -- Guild of Vampire Hunters (patches/killMertaFix): Kill Merta rumor is not finished; Ordinators do not tell it
@@ -257,8 +252,6 @@ local function getDynamicDefaults()
     local fnf = config.isFriendsAndFrensActive()
     local lostHeir = config.isLostHeirActive()
     local mabr = config.isMabrDistActive()
-    local tales = config.isTalesOfSeydaNeenActive()
-    local bitter = config.isBitterAndBlightedActive()
     local trainerLog = config.isTrainerLogActive()
     local coastGuard = config.isCoastGuardContrabandActive()
     local bardic = config.isBardicInspirationActive()
@@ -297,11 +290,9 @@ local function getDynamicDefaults()
         pAndSFixesEnabled = ps,
         psGuardFixEnabled = ps,
 
-        -- Clean Tales of Seyda Neen: Illegible Handwriting filter
-        talesHandwritingFixEnabled = tales,
-
-        -- Bitter and Blighted: Abaesen-Pulu Egg Mine topic filter
-        bitterAndBlightedTopicFixEnabled = bitter,
+        -- Quest tidy: quest topics hidden after their quest, quests closed when no one can finish them
+        questTidyEnabled = true,
+        textFixesEnabled = true,
 
         -- Trainer Log: Auto-Unlock Training Topics
         trainerLogUnlockEnabled = trainerLog,
@@ -397,12 +388,22 @@ local function getDynamicDefaults()
 
         -- Guild of Vampire Hunters: the Kill Merta rumor does not finish the quest; Ordinators do not tell it
         killMertaFixEnabled = config.isGuildOfVampireHuntersActive(),
+        ssqnIconsEnabled = config.isSsqnActive(),
 
         -- Immersive Travel: hide "You cannot save the game while travelling" for autosaves only
         immersiveTravelAutosaveEnabled = config.isImmersiveTravelInstalled(),
 
         -- Immersive Travel: hide Take me to... when a Service Refusal info matches
         immersiveTravelHoursEnabled = config.isImmersiveTravelInstalled(),
+
+        -- Immersive Travel: actors near the mount, or hostile to the player, get Fight 0 for the trip
+        immersiveTravelBubbleEnabled = config.isImmersiveTravelInstalled(),
+
+        -- Robe-n-Hood: a helmet that isn't one of its hoods or weather hats is never removed
+        robenHoodHelmetsEnabled = true,
+
+        -- Enchanting Realism: diseases/abilities it hands out for the enchanting menu are taken back at once
+        enchantingRealismSpellsEnabled = true,
 
         -- Potion drinking sound: gulp from CSO or Impact Sounds when present, else Drink
         potionDrinkSoundEnabled = true,
@@ -414,6 +415,9 @@ local function getDynamicDefaults()
         -- lift MCA eaters onto their seat when a seat-rooted AM\\xAM_Eater.kf wins
         mcaSitterFacingEnabled = config.isMcaActive(),
         mcaSitterSeatEnabled = config.isMcaActive(),
+
+        -- Let There Be Darkness: interiors Cell Fixes rebuilt keep their own lighting, not LTBD's table
+        ltbdRebuiltCellsEnabled = config.isLetThereBeDarknessInstalled(),
     }
 end
 
@@ -469,7 +473,7 @@ end
 
 if config.mcaPartySize == 3 then
     config.mcaPartySize = 2
-    mwse.log("[mwpluginpatches] MCA party size 3 was invalid; changed it to MCA's largest option (2-20).")
+    logInfo("[mwpluginpatches] MCA party size 3 was invalid; changed it to MCA's largest option (2-20).")
     needsSave = true
 end
 if needsSave then

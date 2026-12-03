@@ -156,7 +156,7 @@ OWN_MODS_FALLBACK = frozenset({
     "mwcollide", "mwcompanions", "mwconsole", "mwcriminal", "mwcustomclasspersistence", "mwdialogtrace",
     "mwexitguard", "mwfloatfix", "mwguard", "mwhangwatch", "mwinfoloop",
     "mwmouseguard", "mwperformers", "mwpersonaleffects", "mwplainpaperfix", "mwpluginpatches",
-    "mwquicktoggle", "mwsaveguard", "mwsoundfix", "mwsoundguard", "mwstranded", "mwteleportguard",
+    "mwquicktoggle", "mwsaveguard", "mwscriptfix", "mwsoundguard", "mwstranded", "mwteleportguard",
     "mwwarnsuppression", "mwmanager", "mwmanagermenu", "mwsuite"})
 OWN_MODS = OWN_MODS_FALLBACK                        # backward-compatible alias for the fallback list
 _OWN_MODS_WARNED = set()
@@ -4673,18 +4673,28 @@ def write_in_place(path, data):
     """Rewrite the file through the same handle (r+b, then truncate): the file keeps its identity, so a Vortex
     hard link between staging and Data Files stays shared and both copies receive the patch. During a staged run
     a write whose path is under Data Files is still refused (check_write). Replacing the staged file used to
-    break the link, leave the live copy unpatched, and a later Vortex repair put the old staged file back."""
+    break the link, leave the live copy unpatched, and a later Vortex repair put the old staged file back.
+    An in-place write can't be atomic: if it fails, the original bytes are written straight back before the error
+    is raised, so neither name is left half written (the journal's backup covers a failure of that too)."""
     if MS.active():
         MS.check_write(path)
     with open(path, "r+b") as f:
-        f.seek(0)
-        f.write(data)
-        f.truncate()
-        f.flush()
-        os.fsync(f.fileno())
-        f.seek(0)
-        if f.read() != data:                       # read back: a short write is an error, never a silent change
-            raise OSError(f"{path}: the file reads back different after writing")
+        old = f.read()
+        try:
+            f.seek(0)
+            f.write(data)
+            f.truncate()
+            f.flush()
+            os.fsync(f.fileno())
+            f.seek(0)
+            if f.read() != data:                   # read back: a short write is an error, never a silent change
+                raise OSError(f"{path}: the file reads back different after writing")
+        except OSError:
+            f.seek(0)
+            f.write(old)
+            f.truncate()
+            f.flush()
+            raise
 
 
 # ---------------------------------------------------------------------------------------------- checking mods

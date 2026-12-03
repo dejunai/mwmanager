@@ -7,6 +7,9 @@
     selected; pressing OK there makes the class exactly as the game does for a hand-made one. This mod never
     calculates or sets a stat itself and never edits a base-game class.
 
+    The race, sex, face and hair accepted in the race menu are saved too (config\savedCharacterLook.json) and
+    picked again, through the menu's own buttons, the first time that menu opens in a later game.
+
     How the Create Class menu keeps its choices (read from Morrowind.exe; the same in every build, because these
     are element names and record layout, not code addresses):
       - the class being built is the menu's "MenuCreateClass_Class" property; picking something writes straight
@@ -16,15 +19,22 @@
       - the name is the text of "MenuCreateClass_NameSpace"
 ]]
 
+local logInfo = require("suitelog").info
+
 local CONFIG_FILE = "savedCustomClasses"
 local CHARGEN_ID = "newclassid_chargen"
 local SLOT = { "One", "Two", "Three", "Four", "Five" }
-local log = function(fmt, ...) mwse.log("[mwcustomclasspersistence] " .. fmt, ...) end
+local function log(fmt, ...)
+    logInfo("[mwcustomclasspersistence] " .. fmt, ...)
+end
+local function logError(fmt, ...)
+    mwse.log("[mwcustomclasspersistence] " .. fmt, ...)
+end
 
 local function trim(s) return (s or ""):match("^%s*(.-)%s*$") end
 local function loadSaved() return mwse.loadConfig(CONFIG_FILE, {}) or {} end
 -- settings live apart from the saved classes, which are a plain list
-local settings = mwse.loadConfig("mwcustomclasspersistence", { enabled = false })
+local settings = mwse.loadConfig("mwcustomclasspersistence", { enabled = false, rememberLook = true })
 
 --- true when a class of the game or of a plugin already has this name (a saved custom class may be overwritten)
 local function isKnownClassName(name)
@@ -120,7 +130,7 @@ local function onMenuCreateClass(e)
         if ok then
             log("'%s' loaded into the Create Class menu.", data.name)
         else
-            log("Could not load '%s' into the Create Class menu: %s", data.name, err)
+            logError("Could not load '%s' into the Create Class menu: %s", data.name, err)
             tes3.messageBox("The saved class '%s' could not be loaded. Check every choice before accepting.", data.name)
         end
     end
@@ -178,7 +188,7 @@ local function setAttributeTexts(menu, texts)
     end
     walk(menu)
     if #found ~= 2 then
-        log("Choose Class menu: expected 2 attribute labels, found %d.", #found)
+        logError("Choose Class menu: expected 2 attribute labels, found %d.", #found)
         return
     end
     for i = 1, 2 do found[i].text = texts[i] end
@@ -270,8 +280,90 @@ local function onMenuChooseClass(e)
     end)
 end
 
+-- Race and sex menu: the last race, sex, face and hair accepted are picked again in the next new game -----
+
+local LOOK_FILE = "savedCharacterLook"
+local lookApplied   -- once per game, so going back to the menu later keeps what the player chose then
+
+local function currentLook()
+    local npc = tes3.player and tes3.player.baseObject
+    if not (npc and npc.race and npc.head and npc.hair) then return nil end
+    return { race = npc.race.id, female = npc.female, head = npc.head.id, hair = npc.hair.id }
+end
+
+--- clicks a button until `done()` or it has gone round once; true when done
+local function stepUntil(menu, id, done)
+    local button = menu:findChild(id)
+    if not button then return false end
+    for _ = 1, 500 do
+        if done() then return true end
+        button:triggerEvent("mouseClick")
+    end
+    return done()
+end
+
+local function applyLook(menu, look)
+    local pane = menu:findChild("PartScrollPane_pane")
+    local picked = false
+    for _, layout in ipairs(pane and pane.children or {}) do
+        local entry = layout.children[1]
+        local ok, race = false, nil
+        if entry then ok, race = pcall(entry.getPropertyObject, entry, "MenuRaceSex_ListNumber") end
+        if ok and race and race.id:lower() == look.race:lower() then
+            entry:triggerEvent("mouseClick")
+            picked = true
+            break
+        end
+    end
+    if not picked then return false, "race " .. look.race .. " is not in the list" end
+    local npc = tes3.player.baseObject
+    if npc.female ~= look.female then menu:findChild("MenuRaceSex_ChangeSexbuttonForward"):triggerEvent("mouseClick") end
+    if npc.female ~= look.female then return false, "the sex did not change" end
+    -- the face and hair buttons step through the parts of the race and sex; a part gone from the load order is never met
+    local faceOk = stepUntil(menu, "MenuRaceSex_ChangeFacebuttonForward",
+        function() return npc.head and npc.head.id:lower() == look.head:lower() end)
+    local hairOk = stepUntil(menu, "MenuRaceSex_ChangeHairbuttonForward",
+        function() return npc.hair and npc.hair.id:lower() == look.hair:lower() end)
+    menu:updateLayout()
+    if not (faceOk and hairOk) then return false, (faceOk and "hair " .. look.hair or "face " .. look.head) .. " not found" end
+    return true
+end
+
+local function onMenuRaceSex(e)
+    if not (settings.enabled and settings.rememberLook) then return end
+    local menu = e.element
+    local look = mwse.loadConfig(LOOK_FILE)
+    if look and not lookApplied and type(look.race) == "string" and type(look.head) == "string"
+        and type(look.hair) == "string" then
+        lookApplied = true
+        timer.delayOneFrame(function()
+            if not menu.visible then return end
+            local ok, done, why = pcall(applyLook, menu, look)
+            if ok and done then
+                log("Picked the saved look: %s %s, %s, %s.", look.race, look.female and "female" or "male", look.head, look.hair)
+            else
+                logError("Could not pick the saved look: %s", tostring(ok and why or done))
+            end
+        end, timer.real)
+    end
+    local okButton = menu:findChild("MenuRaceSex_Okbutton")
+    if not okButton then return end
+    okButton:registerBefore("mouseClick", function()
+        timer.delayOneFrame(function()
+            if tes3ui.findMenu("MenuRaceSex") then return end    -- not accepted (the game asked for something)
+            local now = currentLook()
+            if now then
+                mwse.saveConfig(LOOK_FILE, now)
+                log("Saved the look: %s %s, %s, %s.", now.race, now.female and "female" or "male", now.head, now.hair)
+            end
+        end, timer.real)
+    end)
+end
+
+event.register("loaded", function() lookApplied = nil end)
 event.register("uiActivated", onMenuChooseClass, { filter = "MenuChooseClass" })
 event.register("uiActivated", onMenuCreateClass, { filter = "MenuCreateClass" })
+event.register("uiActivated", onMenuRaceSex, { filter = "MenuRaceSex" })
 
 event.register("modConfigReady", function()
     local template = mwse.mcm.createTemplate({ name = "Custom Class Persistence",
@@ -284,6 +376,12 @@ event.register("modConfigReady", function()
         description = "Saves the classes you make in the Create Class menu and lists them at the bottom of the class list "
             .. "in later new games, so you don't have to build them again.",
         variable = mwse.mcm.createTableVariable({ id = "enabled", table = settings }),
+    })
+    page:createYesNoButton({
+        label = "Remember race, sex, face and hair",
+        description = "The race, sex, face and hair you accept are picked again in the race menu of your next new game. "
+            .. "You can still change them there.",
+        variable = mwse.mcm.createTableVariable({ id = "rememberLook", table = settings }),
     })
     template:register()
 end)

@@ -4,6 +4,17 @@ The current Lua suite deploys under `MWSE\mods\mwsuite`, with a bootstrap that p
 imports. Earlier dated notes below describe their original flat layout. MWManager archives old flat copies;
 Vortex-staged flat suite folders must be moved and redeployed before an upgrade.
 
+## Sync to Conflict Tools `afae413` (2026-12-02)
+
+Run the local `sync.py` in the Conflict Tools checkout with the MWManager folder and `--dry-run` first.
+It refreshes both Python copies, the vendored tests and Lua suite, and the provenance manifests.
+Do not sync a dirty upstream checkout when pinning a commit.
+
+This update replaces `mwdialog_soundfix.py` and the `mwsoundfix` Lua mod with their ScriptFix counterparts.
+MWManager's `--init` archives installed copies of the old mod and installs the suite's shared Lua files.
+Recreate old Tidy plans before applying them: a plan stamped by different Conflict Tools code is refused.
+Validate the update with `python -X utf8 -m pytest -q -p no:cacheprovider tests tools\steam-upstream\tests`.
+
 ## Checkout line-ending policy
 
 Shared Python helpers are checked out with LF through `.gitattributes`, and each

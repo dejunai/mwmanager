@@ -1,4 +1,4 @@
--- Run by test_unified_menu.py: luajit unified_menu_driver.lua <path to mwmanagermenu\main.lua>
+-- Run by test_unified_menu.py from the temporary game directory.
 -- Stands in for MWSE: three mods register a settings page (two suite mods, one other), then the menu is used.
 local log = {}
 local function note(...) log[#log + 1] = table.concat({ ... }, " ") end
@@ -36,7 +36,9 @@ local function element(kind, text)
     return e
 end
 
-local menu = assert(loadfile(arg[1]))()
+local suite = ".\\Data Files\\MWSE\\mods\\mwsuite\\"
+dofile(suite .. "main.lua")
+dofile(suite .. "mwmanagermenu\\main.lua")
 
 -- each mod's own code, as MWSE would run it from that mod's folder
 local saves = {}

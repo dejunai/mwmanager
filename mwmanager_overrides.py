@@ -7,6 +7,7 @@ MWManager\\disabled_plugins, mlox rules kept in the MWManager folder, sounds con
 sky plugin kept before the generated tail. Everything else comes from upstream unchanged.
 """
 from mwdialog_check import *  # noqa: F401,F403  (names resolve in mwdialog_check when composed)
+from mwdialog_generated import find_vortex_root
 
 _upstream_launch_game = launch_game
 
@@ -444,7 +445,7 @@ def activate_generated_patches(args, plugins, patch_path, place_built, game_dir)
 
 def _journal_mwse_data(args, filename, write):
     """Run an upstream writer of Data Files\\MWSE\\config\\<filename> and journal the file, so rollback can
-    explain and remove it (mwcollide_data.json, mwstranded_data.json: rebuilt by every --full)."""
+    explain and remove it."""
     import mwmanager_journal
     game_dir = Path(args.data_dir).resolve().parent
     target = Path(args.data_dir).resolve() / "MWSE" / "config" / filename
@@ -467,11 +468,16 @@ def _journal_mwse_data(args, filename, write):
 
 
 _upstream_write_collide_data = write_collide_data
+_upstream_write_quest_data = write_quest_data
 _upstream_write_stranded_data = write_stranded_data
 
 
 def write_collide_data(args, *rest):
     return _journal_mwse_data(args, COLLIDE_DATA, lambda: _upstream_write_collide_data(args, *rest))
+
+
+def write_quest_data(args, order):
+    return _journal_mwse_data(args, QUESTS_DATA, lambda: _upstream_write_quest_data(args, order))
 
 
 def write_stranded_data(args, *rest):

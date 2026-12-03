@@ -46,7 +46,8 @@ def mods(tmp_path):
 BOOT = r"""
 local handlers, logs, boxes = {}, {}, {}
 event = { register = function(n, f) handlers[n] = f end }
-mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end }, }
 tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }) }
 tes3.messageBox = function(first, ...)
   local text = type(first) == "table" and first.message or string.format(first, ...)

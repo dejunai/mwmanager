@@ -13,7 +13,7 @@
     It works only in the interiors MWSE\config\mwperformers_data.json lists (written by mwdialog_check --fix and
     --cell-conflicts: each interior with performers placed in it, and who); anywhere else it does nothing. A listed
     performer not found in the place is logged once a session. Without the list it handles no one, and one line in
-    MWSE.log says so. The Mod Config menu can pick again for the place you're in. Off: everyone performs again.
+    MWSE\logs\mwsuite.log says so. The Mod Config menu can pick again for the place you're in. Off: everyone performs again.
     Its Listed Performers page shows that list by place (read only when it is opened).
     Performers that an older version hid (disabled) are shown again when their place is next visited.
     Decisions are written to Data Files\MWSE\logs\mwperformers.log.
@@ -28,6 +28,8 @@
     runs; menuExit / cellChanged are a backstop for any performer left plain.
 ]]
 
+local logInfo = require("suitelog").info
+
 local CONFIG_NAME = "mwperformers"
 local config = mwse.loadConfig(CONFIG_NAME, { enabled = false, log = true, dialogueAnimation = true, restoreDelay = 3 })
 
@@ -41,7 +43,7 @@ do
             if type(cellId) == "string" and type(list) == "table" then known[cellId:lower()] = list end
         end
     else
-        mwse.log("[mwperformers] MWSE\\config\\mwperformers_data.json is missing: no performers are handled "
+        logInfo("[mwperformers] MWSE\\config\\mwperformers_data.json is missing: no performers are handled "
             .. "(mwdialog_check --fix, or --cell-conflicts, writes it)")
     end
 end
@@ -181,21 +183,11 @@ local function holdScript(script)
     end
 end
 
--- MWSE logs "An unhandled exception occurred: Animation file failed to load." from its C++ side for every plain-animation
--- swap, even inside pcall (the plain animation has no custom animation layer, which MWSE checks for after it has
--- already swapped the model). The swap works; the entry is harmless. So the entry is never a mystery in MWSE.log,
--- a notice naming the NPC and the file is written just before it, always (not only when the mod's own log is on).
-local function noticeExpectedThrow(ref, file)
+-- MWSE can report a missing override layer after applying a plain animation.
+local function notePlainAnimation(ref, file)
     local ok, who = pcall(describe, ref)
-    local text = string.format(
-        "[mwperformers] NOTICE: stopping the performance of %s by loading the plain animation '%s'. This animation "
-        .. "has no custom (override) animation file, so MWSE will log 'An unhandled exception occurred: Animation "
-        .. "file failed to load.' immediately after this line. That entry is expected and harmless: the plain "
-        .. "animation is applied, and playback and the restore of the performer's own animation are unaffected. "
-        .. "No action is needed.",
-        ok and who or "an NPC", tostring(file))
-    pcall(mwse.log, "%s", text)
-    log("%s", text)
+    logInfo("[mwperformers] %s: loading %s (MWSE can report a missing override layer after the swap)",
+        ok and who or "an NPC", file)
 end
 
 local function plainAnim(base)
@@ -217,7 +209,7 @@ local function stopPerforming(ref)
             -- MWSE swaps the model first and only then looks for an override layer; a plain animation has none, so it
             -- throws "Animation file failed to load" with the plain animation loaded all the same. Count it as loaded.
             local file = plainAnim(base)
-            noticeExpectedThrow(ref, file)
+            notePlainAnimation(ref, file)
             pcall(tes3.loadAnimation, { reference = ref, file = file })
             animStopped[ref] = ref.sceneNode
         end
@@ -361,6 +353,8 @@ end
 
 -- the bard's own script is skipped while the dialogue is open (its filter: only that script reaches this)
 local function keepQuiet(e)
+    -- a dialogue result (e.info) runs in his script's context: blocking it lost its Choice buttons and its commands
+    if e.info then return end
     if quietBard and quietBard:valid() and e.reference == quietBard:getObject() then
         e.block = true
         return false
@@ -450,7 +444,7 @@ local function stopAnimation(ref)
         -- plain animation on him all the same: count it as loaded, or restoreAnimation never gives his own back.
         touched[ref] = state.handle
         local file = plainAnim(base)
-        noticeExpectedThrow(ref, file)
+        notePlainAnimation(ref, file)
         local ok, err = pcall(tes3.loadAnimation, { reference = ref, file = file })
         if not ok and not loggedPlainThrow then
             loggedPlainThrow = true
@@ -681,6 +675,13 @@ event.register(tes3.event.modConfigReady, function()
             configName = "mwperformers_data",
             noun = "performers",
             byCell = true,                 -- each place is the header, its performers under it with their plugin
+            cells = function(data)         -- only places with more than one performer: the rest have nothing to pick
+                local shared = {}
+                for key, list in pairs(data.cells) do
+                    if type(list) == "table" and #list > 1 then shared[key] = list end
+                end
+                return shared
+            end,
             describe = function(e)
                 local from = (type(e.from) == "string" and e.from ~= "") and e.from or "(unknown plugin)"
                 return listPages.objectName(e.id) .. " - " .. from
@@ -688,7 +689,8 @@ event.register(tes3.event.modConfigReady, function()
             note = "In any place with more than one bard, one of them is picked at random to perform, once for each "
                 .. "playthrough: it stays the same on every visit in that game, and a new game picks again.",
             summary = function(data, total, nMods, nCells)
-                return string.format("%d performer(s) in %d place(s), from %d plugin(s), listed %s. Each place below "
+                return string.format("%d performer(s) in %d place(s) with more than one, from %d plugin(s), listed %s "
+                    .. "(places with a single performer are not shown). Each place below "
                     .. "lists its performers, each with the plugin that placed them (or made them perform). One "
                     .. "performer per place is %s (Settings page).", total, nCells, nMods,
                     tostring(data.generated or "?"), config.enabled and "on" or "off")

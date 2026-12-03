@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Watch the Skies: if its metadata file is missing, util.metadataMissing() shows a message and then throws,
 -- which stops the mod starting. That throw is logged instead and the mod keeps going. Replaces an old
 -- hand edit of tew\Watch the Skies\util.lua; that file stays as released. By dej (dejunai).
@@ -31,7 +33,7 @@ function this.init()
     active = intercept.errorToLog(rule) == true
     if active then
         event.register(tes3.event.initialized, this.unload, { priority = LAST })
-        mwse.log("[mwpluginpatches] Watch the Skies: a missing-metadata error is logged instead of stopping the mod (until initialized ends).")
+        logInfo("[mwpluginpatches] Watch the Skies: a missing-metadata error is logged instead of stopping the mod (until initialized ends).")
     else
         rule = nil
     end

@@ -200,6 +200,21 @@ def test_tidy_lua_only_apply_blanks_lua_but_keeps_pending_moves(tidy_lua):
     assert tidy_lua.lua.read_text() == PUDDLE and (tidy_lua.mod / "readme.txt").exists()
 
 
+def test_tidy_refuses_a_plan_made_by_other_code(tidy_lua, monkeypatch):
+    assert tidy_lua() == 0
+    plan = open(vt.PLAN).read()
+    assert vt.plan_stamp(plan) == vt.tools_stamp()
+    monkeypatch.setattr(vt, "tools_stamp", lambda: "vortex_tidy test, code 000000000000")   # the tools updated
+    assert tidy_lua("--apply", "--yes") == 2
+    assert tidy_lua.lua.read_text() == PUDDLE                                 # nothing enacted
+    assert open(PF.prev_path(vt.PLAN)).read() == plan                         # the one reviewed, kept
+    assert vt.plan_stamp(open(vt.PLAN).read()) == "vortex_tidy test, code 000000000000"
+    stripped = "".join(ln for ln in plan.splitlines(True) if not ln.startswith(vt.STAMP_PREFIX))
+    open(vt.PLAN, "w").write(stripped)                                        # a plan from before stamps
+    assert tidy_lua("--apply", "--yes") == 2 and tidy_lua.lua.read_text() == PUDDLE
+    assert tidy_lua("--apply", "--yes") == 0                                  # the fresh plan, reviewed: enacted
+
+
 def test_tidy_lua_refused_write_stays_in_the_plan(tidy_lua, monkeypatch):
     tidy_lua("--lua-only")
     monkeypatch.setattr(lf, "write_in_place", lambda p, b: (_ for _ in ()).throw(PermissionError("locked")))

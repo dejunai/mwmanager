@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Ruins'n'Relics (The Wanderer and dietBob) hands the player an "Old Journal" (rnr_old_journal) from its `loaded`
 -- handler, every time a game finishes loading that has no do-once flag, and tells you with a tes3.messageBox. On a
 -- new game that is a pop-up in the middle of character creation, and the flag it keeps is written to e.reference,
@@ -61,8 +63,11 @@ local ACTIVATE_FILTER = { filter = ITEM }
 this.CELL, this.ITEM, this.FLAG = CELL, ITEM, FLAG
 
 local function log(fmt, ...)
-    local ok, text = pcall(string.format, fmt, ...)
-    mwse.log("[mwpluginpatches] %s", ok and text or tostring(fmt))
+    logInfo("[mwpluginpatches] " .. fmt, ...)
+end
+
+local function logError(fmt, ...)
+    mwse.log("[mwpluginpatches] " .. fmt, ...)
 end
 
 local function get(t, k)
@@ -134,7 +139,7 @@ local function createIn(cell)
         position = { 145, -228, 263.9 }, orientation = { 0, 0, 1.5707964 },
     })
     if ok and ref then return ref end
-    if not ok then log("Ruins'n'Relics: could not create the Old Journal in the office yet: %s", tostring(ref)) end
+    if not ok then logError("Ruins'n'Relics: could not create the Old Journal in the office yet: %s", tostring(ref)) end
     return nil
 end
 
@@ -329,7 +334,7 @@ function this.onLoaded(e)
             log("Ruins'n'Relics: the Old Journal was added to the inventory without a message; this intercept has unloaded.")
             this.finish()
         else
-            log("Ruins'n'Relics: could not add the Old Journal: %s", tostring(err))
+            logError("Ruins'n'Relics: could not add the Old Journal: %s", tostring(err))
         end
         return
     end
@@ -363,7 +368,7 @@ function this.init()
             this.originalLoaded = original
             this.ourLoaded = function(e)
                 local ok, err = pcall(this.onLoaded, e)
-                if not ok then log("Ruins'n'Relics: the journal placement raised an error: %s", tostring(err)) end
+                if not ok then logError("Ruins'n'Relics: the journal placement raised an error: %s", tostring(err)) end
                 return nil
             end
             return this.ourLoaded

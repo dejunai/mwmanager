@@ -1,19 +1,21 @@
 --[[
-    mwsoundfix - the MWSE side of mwdialog_check --soundfix.
+    mwscriptfix - the MWSE side of mwdialog_check --scriptfix.
 
-    --soundfix rewrites the scripts that started a sound only while GetSoundPlaying said it wasn't playing (this
-    engine answers 0 for object sounds, so they restarted it every frame) into 'mwdialog_check - MWSoundFix.esp':
+    --scriptfix rewrites the scripts that started a sound only while GetSoundPlaying said it wasn't playing (this
+    engine answers 0 for object sounds, so they restarted it every frame) into 'mwdialog_check - MWScriptFix.esp':
     each loop now starts once and keeps a flag (mwsfOn<n>), each one-shot a timer (mwsfT<n>). This helper does the
     two things MWScript can't:
       * on every game load (and a new game) it bumps the MWSF_Epoch global, so each patched script re-arms once:
         nothing it started survives a load;
       * in flag mode, when a reference with a patched script becomes active again (its cell loads), it zeroes that
         script's loop flags, so the loop the engine stopped when the cell unloaded starts again.
-    Which scripts and flags: Data Files\MWSE\config\mwsoundfix_data.json, written by --soundfix.
+    Which scripts and flags: Data Files\MWSE\config\mwscriptfix_data.json, written by --scriptfix.
     Idle (nothing registered) when the patch isn't active. It never blocks a sound and saves nothing of its own.
 ]]
 
-local PATCH = "mwdialog_check - MWSoundFix.esp"
+local logInfo = require("suitelog").info
+
+local PATCH = "mwdialog_check - MWScriptFix.esp"
 local flagsByScript = {}
 local errors = 0
 local PAGE_SIZE = 100
@@ -28,7 +30,7 @@ local function guarded(fn)
         local ok, err = pcall(fn, e)
         if not ok then
             errors = errors + 1
-            if errors == 1 then mwse.log("[mwsoundfix] error (ignored): %s", tostring(err)) end
+            if errors == 1 then mwse.log("[mwscriptfix] error (ignored): %s", tostring(err)) end
         end
     end
 end
@@ -52,10 +54,10 @@ end
 
 local function start()
     if not tes3.findGlobal("MWSF_Epoch") then
-        mwse.log("[mwsoundfix] idle: %s is not active", PATCH)
+        logInfo("[mwscriptfix] idle: %s is not active", PATCH)
         return
     end
-    local ok, data = pcall(mwse.loadConfig, "mwsoundfix_data")
+    local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
     local count = 0
     if ok and type(data) == "table" and data.version == 1 and type(data.scripts) == "table" then
         for id, info in pairs(data.scripts) do
@@ -65,13 +67,13 @@ local function start()
             end
         end
     else
-        mwse.log("[mwsoundfix] mwsoundfix_data.json missing or unreadable: loops re-arm on loads only")
+        logInfo("[mwscriptfix] mwscriptfix_data.json missing or unreadable: loops re-arm on loads only")
     end
     event.register(tes3.event.loaded, guarded(onLoaded))
     if count > 0 and not (type(data) == "table" and data.loopMode == "restart") then
         event.register(tes3.event.referenceActivated, guarded(onReferenceActivated))
     end
-    mwse.log("[mwsoundfix] ready: %d script(s) with loop flags", count)
+    logInfo("[mwscriptfix] ready: %d script(s) with loop flags", count)
 end
 
 event.register(tes3.event.initialized, start)
@@ -221,11 +223,11 @@ end
 -- Plugin names are MCM Category headers again (headerColor + font 1), as they were before paging,
 -- so they stay distinct from the body Info used for the sound/script lines.
 local function registerMcm()
-    local template = mwse.mcm.createTemplate({ name = "mwsoundfix" })
+    local template = mwse.mcm.createTemplate({ name = "mwscriptfix" })
     local page = template:createPage({ label = "Repaired sound scripts" })
-    local ok, data = pcall(mwse.loadConfig, "mwsoundfix_data")
+    local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
     if not (ok and type(data) == "table" and type(data.scripts) == "table") then
-        page:createInfo({ text = "No sound scripts are repaired yet. mwdialog_check --soundfix (or --fix) builds "
+        page:createInfo({ text = "No sound scripts are repaired yet. mwdialog_check --scriptfix (or --fix) builds "
             .. PATCH .. ", and this page lists what it repaired." })
         template:register()
         return

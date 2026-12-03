@@ -139,7 +139,8 @@ cd /d "%GAME%"
 
 set "PY="
 where py >nul 2>nul && set "PY=py -3"
-if not defined PY where python >nul 2>nul && set "PY=python"
+rem the first python on PATH that isn't the Windows Store placeholder (WindowsApps\python.exe only opens the Store)
+if not defined PY for /f "delims=" %%P in ('where python 2^>nul') do if not defined PY (echo %%P| "%SystemRoot%\System32\find.exe" /i "\WindowsApps\" >nul || set "PY="%%P"")
 if not defined PY (
     echo Python 3 was not found. Install it from https://www.python.org/downloads/
     echo and tick "Add python.exe to PATH" during setup.

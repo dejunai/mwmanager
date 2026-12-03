@@ -15,10 +15,19 @@
     --fix now deletes most of these in "mwdialog_check Cell Fixes.esp" (listed in mwdialog_doubled_deleted.txt);
     this mod is left for the ones it can't (another mod changes that copy) and to show again, in older saves,
     what it hid before.
+
+    Unrelated objects are never hidden. The list's "spread" part names loose items one mod put near something
+    another, unrelated mod put there (a helm on an anvil, a book where a vase stands). With "Move clipping items
+    aside" on, each such item whose bounding box really clips into the other's is moved a little (at most 48
+    units, onto the same surface, clear of everything near it: mwcollide.spread); with no such spot it stays.
+    An item already moved from where its mod put it (by you or another mod) is left alone. Switched off, or no
+    longer listed, a moved item goes back where its mod put it, unless it was moved again since.
 ]]
 
+local spreadMath = require("mwcollide.spread")
+
 local CONFIG_NAME = "mwcollide"
-local config = mwse.loadConfig(CONFIG_NAME, { enabled = false, log = true })
+local config = mwse.loadConfig(CONFIG_NAME, { enabled = false, spread = false, log = true })
 
 local LOG_DIR = "Data Files\\MWSE\\logs"
 local logFile
@@ -58,7 +67,21 @@ local function loadData()
         end
         lists[cellId:lower()] = set
     end
-    log("list from %s: %d object(s) in %d cell(s)", tostring(data.generated), n, table.size(lists))
+    local ns = 0
+    for cellId, entries in pairs(type(data.spread) == "table" and data.spread or {}) do
+        local set = lists[cellId:lower()] or { byKey = {}, ids = {} }
+        set.spread = {}
+        for _, e in ipairs(entries) do
+            if type(e.id) == "string" and type(e.near) == "string" and type(e.pos) == "table" and #e.pos >= 3
+                    and type(e.nearPos) == "table" and #e.nearPos >= 3 then
+                set.spread[#set.spread + 1] = e
+                ns = ns + 1
+            end
+        end
+        lists[cellId:lower()] = set
+    end
+    log("list from %s: %d object(s) in %d cell(s), %d item(s) to check for clipping", tostring(data.generated), n,
+        table.size(lists), ns)
 end
 
 local function round(v) return math.floor(v + 0.5) end
@@ -126,8 +149,145 @@ local function settleCell(cell)
     return hid, shown
 end
 
+-- unrelated items that clip: moved aside (spread) ---------------------------------------------------------
+local DOWN = tes3vector3.new(0, 0, -1)
+local UP = tes3vector3.new(0, 0, 1)
+local NEAR = 160                                   -- boxes this far from the item count as in the way
+
+local function startKey(id, p)
+    return string.format("%s|%d|%d|%d", id:lower(), round(p.x or p[1]), round(p.y or p[2]), round(p.z or p[3]))
+end
+
+-- where this mod moved items, kept with the player: cell -> { start key -> { x, y, z } it was moved to }
+local function movedIn(cellId, create)
+    local all = tes3.player.data.mwcollideSpread
+    if not all then
+        if not create then return nil end
+        all = {}
+        tes3.player.data.mwcollideSpread = all
+    end
+    local mine = all[cellId]
+    if not mine and create then
+        mine = {}
+        all[cellId] = mine
+    end
+    return mine
+end
+
+local function worldBox(ref)
+    local node = ref.sceneNode
+    if not node then return nil end
+    local bb = (node.createBoundingBox and node:createBoundingBox()) or (ref.object and ref.object.boundingBox)
+    local t = node.worldTransform
+    if not (bb and bb.min and bb.max and t and t.rotation and t.scale and t.translation) then return nil end
+    local corners = {}
+    for _, x in ipairs({ bb.min.x, bb.max.x }) do
+        for _, y in ipairs({ bb.min.y, bb.max.y }) do
+            for _, z in ipairs({ bb.min.z, bb.max.z }) do
+                corners[#corners + 1] = t.rotation * tes3vector3.new(x, y, z) * t.scale + t.translation
+            end
+        end
+    end
+    return spreadMath.boxOf(corners)
+end
+
+local function seen(ref)                           -- something with a model you can see, not a person or a marker
+    local obj = ref.object
+    if not obj or ref.disabled or ref.deleted or not ref.sceneNode then return false end
+    local t = obj.objectType
+    if t == tes3.objectType.npc or t == tes3.objectType.creature then return false end
+    local id = obj.id:lower()
+    return not (id:find("marker", 1, true) or (obj.mesh and obj.mesh:lower():find("marker", 1, true)))
+end
+
+local function settleSpread(cell)
+    if not cell or not tes3.player then return 0, 0 end
+    local cellId = cellKey(cell)
+    local set = lists[cellId]
+    local entries = config.enabled and config.spread and set and set.spread or nil
+    local mine = movedIn(cellId, false)
+    if not entries and (not mine or next(mine) == nil) then return 0, 0 end
+    local want = {}                                -- start key -> true: the refs to find in this cell
+    for _, e in ipairs(entries or {}) do
+        want[startKey(e.id, e.pos)] = true
+        want[startKey(e.near, e.nearPos)] = true
+    end
+    for k in pairs(mine or {}) do want[k] = true end
+    local byStart, all = {}, {}
+    for ref in cell:iterateReferences() do
+        if ref.object and not ref.deleted then
+            local sp = ref.startingPosition
+            if sp then
+                local k = startKey(ref.object.id, sp)
+                if want[k] then byStart[k] = ref end
+            end
+            all[#all + 1] = ref
+        end
+    end
+    local listed, moved, back = {}, 0, 0
+    for _, e in ipairs(entries or {}) do
+        local k = startKey(e.id, e.pos)
+        listed[k] = true
+        local item, other = byStart[k], byStart[startKey(e.near, e.nearPos)]
+        local at = item and item.position
+        local untouched = at and math.abs(at.x - item.startingPosition.x) < 1 and math.abs(at.y - item.startingPosition.y) < 1
+            and math.abs(at.z - item.startingPosition.z) < 1
+        if item and other and not (mine and mine[k]) and untouched and seen(item) and seen(other) then
+            local box, otherBox = worldBox(item), worldBox(other)
+            if box and otherBox and spreadMath.clips(box, otherBox) then
+                local near = {}
+                for _, r in ipairs(all) do
+                    if r ~= item and r ~= other and seen(r) and r.position:distance(item.position) <= NEAR then
+                        local b = worldBox(r)
+                        if b then near[#near + 1] = b end
+                    end
+                end
+                local ignore = { item, tes3.player }
+                local function surfaceAt(x, y, zTop)
+                    local hit = tes3.rayTest({ position = tes3vector3.new(x, y, zTop), direction = DOWN,
+                        maxDistance = 256, ignore = ignore, returnNormal = true })
+                    if not hit or not hit.intersection then return nil end
+                    if hit.normal and hit.normal.z < 0.7 then return nil end      -- a slope or a wall
+                    return hit.intersection.z
+                end
+                local function roomAt(x, y, z, height)
+                    return tes3.rayTest({ position = tes3vector3.new(x, y, z + 1), direction = UP,
+                        maxDistance = math.max(height, 1), ignore = ignore }) == nil
+                end
+                local dx, dy, dz = spreadMath.findSpot(box, otherBox, near, surfaceAt, roomAt)
+                if dx then
+                    local to = tes3vector3.new(at.x + dx, at.y + dy, at.z + dz)
+                    item.position = to                       -- sets the reference as modified (kept in the save)
+                    mine = mine or movedIn(cellId, true)
+                    mine[k] = { to.x, to.y, to.z }
+                    moved = moved + 1
+                    log("%s: moved %s (%s) %.0f units aside: it clipped into %s (%s)", cell.editorName,
+                        item.object.id, e.from, math.sqrt(dx * dx + dy * dy), other.object.id, e.nearFrom)
+                else
+                    log("%s: %s (%s) clips into %s (%s), but there is no clear spot within %d units: left as it is",
+                        cell.editorName, item.object.id, e.from, other.object.id, e.nearFrom, spreadMath.MAX_SHIFT)
+                end
+            end
+        end
+    end
+    for k, to in pairs(mine or {}) do                -- moved before, and now switched off or no longer listed
+        if not listed[k] then
+            local item = byStart[k]
+            local p = item and item.position
+            if p and math.abs(p.x - to[1]) < 1 and math.abs(p.y - to[2]) < 1 and math.abs(p.z - to[3]) < 1 then
+                item.position = item.startingPosition:copy()
+                back = back + 1
+                log("%s: %s put back where its mod placed it (%s)", cell.editorName, item.object.id,
+                    (config.enabled and config.spread) and "no longer on the list" or "switched off")
+            end
+            if p then mine[k] = nil end            -- put back, or moved again since: no longer ours
+        end
+    end
+    return moved, back
+end
+
 local function settleActive()
-    local hid, shown = 0, 0
+    local hid, shown, moved, back = 0, 0, 0, 0
     for _, cell in ipairs(tes3.getActiveCells()) do
         local ok, h, s = pcall(settleCell, cell)
         if ok then
@@ -135,8 +295,14 @@ local function settleActive()
         else
             log("error in %s: %s", tostring(cell.id), tostring(h))
         end
+        local ok2, mv, bk = pcall(settleSpread, cell)
+        if ok2 then
+            moved, back = moved + (mv or 0), back + (bk or 0)
+        else
+            log("error moving items in %s: %s", tostring(cell.id), tostring(mv))
+        end
     end
-    return hid, shown
+    return hid, shown, moved, back
 end
 
 event.register(tes3.event.initialized, loadData)
@@ -166,6 +332,17 @@ event.register(tes3.event.modConfigReady, function()
         variable = mwse.mcm.createTableVariable({ id = "enabled", table = config }),
         callback = function() if tes3.player then settleActive() end end,
     })
+    page:createOnOffButton({
+        label = "Move clipping items aside",
+        description = "Some mods put a loose item where another, unrelated mod has something else (a helm inside an "
+            .. "anvil, a book inside a vase). Those are never hidden; with this on, an item whose shape really "
+            .. "clips into the other is moved a little (at most 48 units, onto the same surface, clear of "
+            .. "everything near it). If there is no such spot it stays. Items you or another mod already moved "
+            .. "are left alone. Off: the items it moved go back as you visit each place again. Needs \"Hide "
+            .. "doubled objects\" on as well.",
+        variable = mwse.mcm.createTableVariable({ id = "spread", table = config }),
+        callback = function() if tes3.player then settleActive() end end,
+    })
     page:createButton({
         buttonText = "Re-read the list and apply it here now",
         description = "Use after running mwdialog_check again, or to apply the switch above to the place you are in "
@@ -177,8 +354,9 @@ event.register(tes3.event.modConfigReady, function()
                     tes3.messageBox("List re-read. It is applied once you load a game.")
                     return
                 end
-                local h, s = settleActive()
-                tes3.messageBox("Doubled objects here: %d hidden, %d shown again.", h, s)
+                local h, s, mv, bk = settleActive()
+                tes3.messageBox("Doubled objects here: %d hidden, %d shown again. Clipping items: %d moved aside, "
+                    .. "%d put back.", h, s, mv, bk)
             end)
             if not ok then
                 mwse.log("[mwcollide] re-reading the list failed: %s", tostring(err))

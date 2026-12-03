@@ -126,7 +126,7 @@ def test_fix_refreshes_the_suite_data_from_the_load_order_file_last():
 
     at = first("run_cell_conflicts(args, final_plugins, aux_only=True)")
     assert first("run_multipatch(args, plugins, world)") < at
-    assert first("mwdialog_soundfix.run_soundfix(args, sf_plugins") < at
+    assert first("mwdialog_scriptfix.run_scriptfix(args, sf_plugins") < at
     assert any(i < at and t in ("final_plugins, _b, _d = resolve(args, Report())",
                                 "(final_plugins, _b, _d) = resolve(args, Report())")
                for i, t in enumerate(steps))
@@ -147,6 +147,7 @@ timer = { real = 1, delayOneFrame = function(f) f() end }
 lfs = { attributes = function(p) if p == "Data Files\\Cell Fixes.esp" then return { size = SIZE_NOW, modification = 7 } end end,
         mkdir = function() end }
 mwse = { log = function(fmt, ...) logged[#logged + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
          loadConfig = function(name, defaults)
     if name == "mwfloatfix" then defaults.enabled = true; defaults.log = false; return defaults end
     if name == "mwfloatfix_data" then return { sources = { ["Cell Fixes.esp"] = { size = 100, mtime = 7 } },

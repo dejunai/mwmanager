@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Attend Me (MWSE) casts the same 65536-unit eye ray up to four times in one frame while its command wheel is open
 -- (the Move, Loot and Action labels each cast one, the target HUD another). Nothing in the world moves inside one
 -- simulate pass, so here, only while its simulate handler runs, a repeat of the same ray (same start, direction,
@@ -95,7 +97,7 @@ function this.init()
         return false
     end
     if this.prepatched() then
-        mwse.log("[mwpluginpatches] Attend Me: actions.lua already shares its eye rays (old luafix KP1 edit); this intercept stands down.")
+        logInfo("[mwpluginpatches] Attend Me: actions.lua already shares its eye rays (old luafix KP1 edit); this intercept stands down.")
         return false
     end
     active = intercept.wrapHandlers({
@@ -114,7 +116,7 @@ function this.init()
         end,
     }) == true
     if active then
-        mwse.log("[mwpluginpatches] Attend Me: its command wheel casts one eye ray per ignore set per frame.")
+        logInfo("[mwpluginpatches] Attend Me: its command wheel casts one eye ray per ignore set per frame.")
     end
     return active
 end

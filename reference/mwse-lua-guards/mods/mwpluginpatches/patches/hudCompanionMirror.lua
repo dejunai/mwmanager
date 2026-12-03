@@ -18,6 +18,8 @@
     table is the one its own code reads, and it is saved the way its menu saves it.
 ]]
 
+local logInfo = require("suitelog").info
+
 local this = {}
 
 local HUD_CONFIG = "Pirate.HUD Companion Health Bar.config"
@@ -98,7 +100,7 @@ function this.sync()
     end
     mwse.saveConfig(STATE, { hud = lowerSet(list), mwc = M })
     if toComp + toHud > 0 then
-        mwse.log("[mwpluginpatches] HUD Companion Health Bar mirror: %d change(s) to mwcompanions, %d to HUD Companion "
+        logInfo("[mwpluginpatches] HUD Companion Health Bar mirror: %d change(s) to mwcompanions, %d to HUD Companion "
             .. "Health Bar", toComp, toHud)
     end
     return toComp, toHud
@@ -113,7 +115,7 @@ function this.init()
     event.register(tes3.event.loaded, safeSync)
     event.register("mwcompanions:changed", safeSync, { priority = -100 })   -- after mwcompanions rebuilds its list
     event.register(tes3.event.menuExit, safeSync)
-    mwse.log("[mwpluginpatches] HUD Companion Health Bar blacklist mirrors mwcompanions' never-followers list.")
+    logInfo("[mwpluginpatches] HUD Companion Health Bar blacklist mirrors mwcompanions' never-followers list.")
 end
 
 return this

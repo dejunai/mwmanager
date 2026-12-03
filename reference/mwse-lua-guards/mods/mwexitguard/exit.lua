@@ -14,6 +14,8 @@
     If TerminateProcess is turned off (skipDllTeardown) or fails, it falls back to ExitProcess(0), the old behaviour.
 ]]--
 
+local logInfo = require("suitelog").info
+
 local M = {}
 
 local ffi = require("ffi")
@@ -37,7 +39,7 @@ end
 
 local function log(config, fmt, ...)
     if config.logToMWSE ~= false then
-        mwse.log(fmt, ...)
+        logInfo(fmt, ...)
     end
 end
 
@@ -75,7 +77,7 @@ function M.now(reason)
             return ffi.C.TerminateProcess(ffi.C.GetCurrentProcess(), 0)
         end)
         -- TerminateProcess on our own process only comes back if it failed
-        log(config, "[mwexitguard] TerminateProcess did not end the game (%s); falling back to ExitProcess(0).",
+        mwse.log("[mwexitguard] TerminateProcess did not end the game (%s); falling back to ExitProcess(0).",
             ok and "returned" or tostring(err))
         M.flush()
     end

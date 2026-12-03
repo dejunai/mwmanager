@@ -23,6 +23,8 @@
   Log: Data Files\MWSE\logs\mwinfoloop.log (new each session, capped at 5 MB).
 ]]
 
+local logInfo = require("suitelog").info
+
 local VERSION = "2.0.0"
 local CACHE_VERSION = 2
 local CACHE_NAME = "mwinfoloop_cache" -- Data Files\MWSE\config\mwinfoloop_cache.json
@@ -380,7 +382,7 @@ finishScan = function(reason)
             circular = cyc, problems = s.problems, anomalies = s.anomalies })
         log("checked %d topics (%d responses) in %.2f s: %d circular, %d other problem(s)",
             #s.dials, s.infos, secs, cyc, s.problems - cyc)
-        pcall(mwse.log, "[mwinfoloop] checked %d topics in %.2f s: %d circular list(s)%s", #s.dials, secs, cyc,
+        pcall(logInfo, "[mwinfoloop] checked %d topics in %.2f s: %d circular list(s)%s", #s.dials, secs, cyc,
             s.problems > 0 and " (see MWSE\\logs\\mwinfoloop.log)" or "")
         if cyc > 0 then
             pcall(tes3ui.showNotifyMenu, "mwinfoloop: %d dialogue topic(s) loop; they are guarded. See MWSE\\logs\\mwinfoloop.log", cyc)
@@ -394,7 +396,7 @@ finishScan = function(reason)
         statusKnown = false
         log("check ended early (%s) after %d of %d topics, %.2f s; it runs again next launch",
             reason, s.index, #s.dials, secs)
-        pcall(mwse.log, "[mwinfoloop] dialogue check ended early (%s); it runs again next launch", reason)
+        pcall(logInfo, "[mwinfoloop] dialogue check ended early (%s); it runs again next launch", reason)
     end
     s.seen, s.pos, s.dials = nil, nil, {}
     for k in pairs(order) do order[k] = nil end
@@ -466,7 +468,7 @@ event.register(tes3.event.initialized, function()
         log("load order unchanged since %s: %d topics, %d circular (cached, no check needed)",
             tostring(cache.checked), cache.topics or 0, cache.circular or 0)
         if (cache.circular or 0) > 0 then
-            pcall(mwse.log, "[mwinfoloop] %d circular topic(s) from the cache are guarded", cache.circular)
+            pcall(logInfo, "[mwinfoloop] %d circular topic(s) from the cache are guarded", cache.circular)
         end
         retireStartupHooks()
     else

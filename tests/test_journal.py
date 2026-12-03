@@ -231,7 +231,7 @@ class BaselineTests(Fixture):
         self.journal.capture_baseline(self.game)
         self.journal.capture_prerequisites(self.game)
         paths = [write(self.game / f"Data Files/MWSE/config/{name}", b"{}")
-                 for name in ("mwsoundguard_data.json", "mwsoundfix_data.json",
+                 for name in ("mwsoundguard_data.json", "mwsoundfix_data.json", "mwscriptfix_data.json",
                               "mwinfoloop_cache.json")]
         plan = self.journal.plan_rollback(self.game)
         self.assertEqual((plan["refuse"], plan["unexplained"]), ([], []))
@@ -248,7 +248,7 @@ class BaselineTests(Fixture):
             "mwperformers.json", "mwcollide.json", "mwstranded.json",
             "mwcompanions.json", "mwcriminal.json", "mwcustomclasspersistence.json",
             "mweffectinspector.json", "mwexitguard.json", "mwmouseguard.json",
-            "mwpluginpatches.json", "mwquicktoggle.json", "mwteleportguard.json",
+            "mwpluginpatches.json", "mwpluginpatches_typos.txt", "mwquicktoggle.json", "mwteleportguard.json",
             "mwwarnsuppression.json",
         )
         for name in settings:
@@ -256,7 +256,7 @@ class BaselineTests(Fixture):
             self.assertFalse(mj.generated_runtime(f"data files/mwse/config/{name}"), name)
         # a prereq's own config, and journaled suite data, stay outside user-data
         self.assertEqual(mj.classify("Data Files/MWSE/config/mwse.json"), "prereq:mwse")
-        for name in ("mwcollide_data.json", "mwstranded_data.json"):
+        for name in ("mwcollide_data.json", "mwstranded_data.json", "mwpluginpatches_quests.json"):
             self.assertEqual(mj.classify(f"Data Files/MWSE/config/{name}"), "prereq:mwse", name)
             self.assertFalse(mj.generated_runtime(f"data files/mwse/config/{name}"), name)
         self.journal.capture_baseline(self.game)

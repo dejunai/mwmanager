@@ -106,6 +106,12 @@ local function armDrinkBlock()
     end
 end
 
+-- GULP_PATHS are from Data Files (the file check); tes3.playSound's soundPath starts in
+-- Data Files\Sound, so the leading Sound\ goes (kept, the engine looked in Sound\Sound\).
+function this.playPath(path)
+    return (path:gsub("^[Ss][Oo][Uu][Nn][Dd][\\/]", ""))
+end
+
 function this.pickGulpPath()
     local found = this.collectGulpPaths()
     if #found == 0 then
@@ -117,7 +123,7 @@ end
 function this.playGulpOrDrink(reference)
     local path = this.pickGulpPath()
     if path and tes3 and tes3.playSound then
-        tes3.playSound({ reference = reference, soundPath = path })
+        tes3.playSound({ reference = reference, soundPath = this.playPath(path) })
         return "gulp", path
     end
     if tes3 and tes3.playSound then

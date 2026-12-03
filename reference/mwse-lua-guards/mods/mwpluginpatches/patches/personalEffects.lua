@@ -6,6 +6,8 @@ player clones are cleaned up. The save keeps its "mwpersonaleffectsFilled" flag 
 standalone mod is not refilled.
 ]]
 
+local logInfo = require("suitelog").info
+
 local config = require("mwpluginpatches.config")
 
 local personalEffectsFix = {}
@@ -223,7 +225,7 @@ local function handlePersonalEffectsUnlock()
 
     if not unlockLogged then
         unlockLogged = true
-        mwse.log("[mwpluginpatches] Personal effects chest unlocked and loaded for class '%s'.", classId)
+        logInfo("[mwpluginpatches] Personal effects chest unlocked and loaded for class '%s'.", classId)
     end
 end
 
@@ -354,7 +356,7 @@ function personalEffectsFix.init()
         event.unregister(tes3.event.cellChanged, onCellChanged)
         stopBackgroundCheck()
         cached = {}
-        mwse.log("[mwpluginpatches] Personal Effects: %s; handlers removed.", reason)
+        logInfo("[mwpluginpatches] Personal Effects: %s; handlers removed.", reason)
     end
     personalEffectsFix.unloaded = function() return unloaded end   -- for tests
     local function charGenOver()
@@ -385,7 +387,7 @@ function personalEffectsFix.init()
     event.register(tes3.event.loaded, onLoaded)
     event.register(tes3.event.cellChanged, onCellChanged)
 
-    mwse.log("[mwpluginpatches] Personal Effects Sellus Gravius & Census Door Guard script overrides and facing fixes active.")
+    logInfo("[mwpluginpatches] Personal Effects Sellus Gravius & Census Door Guard script overrides and facing fixes active.")
 end
 
 return personalEffectsFix

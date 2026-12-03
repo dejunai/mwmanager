@@ -182,6 +182,32 @@ def test_overwritten_files_are_backed_up_with_sums_and_a_relative_rollback(proj)
     assert (target / "vortex_tidy.py").read_text() == "print(1)\n"
 
 
+def test_a_file_the_project_renamed_away_is_retired_from_the_target(proj, capsys):
+    """The old mwsoundfix helper stayed in the deployed lua tools after the rename, and --play kept putting it
+    back into Data Files. A shipped file git no longer tracks is backed up, then removed; one changed in the
+    target is kept."""
+    p, dep, tmp = proj
+    target, backups = tmp / "t", tmp / "bk"
+    put(p / "mwdialog_edited.py", "e\n")
+    git(p, "add", "mwdialog_edited.py")
+    git(p, "commit", "-q", "-m", "edited")
+    assert run(dep, p, str(target), "--backups", str(backups)) == 0
+    old = "lua tools/MWSE/mods/mwsuite/mwguard/main.lua"
+    git(p, "mv", "lua tools/MWSE/mods/mwsuite/mwguard", "lua tools/MWSE/mods/mwsuite/mwwatch")
+    git(p, "rm", "-q", "mwdialog_edited.py")
+    git(p, "commit", "-q", "-m", "rename")
+    (target / "mwdialog_edited.py").write_text("changed in the target\n")
+    capsys.readouterr()
+    assert run(dep, p) == 0
+    out = capsys.readouterr().out
+    assert not (target / old).exists() and not (target / "lua tools/MWSE/mods/mwsuite/mwguard").exists()
+    assert (target / "lua tools/MWSE/mods/mwsuite/mwwatch/main.lua").read_text() == "return 1\n"
+    assert "WARNING: kept mwdialog_edited.py" in out and (target / "mwdialog_edited.py").exists()
+    (b,) = [x for x in sorted(os.listdir(str(backups))) if x.startswith("conflict-tools-deploy-")][-1:]
+    sums = (backups / b / "SHA256SUMS.txt").read_text()
+    assert f"  t/{old}" in sums and (backups / b / "t" / old).read_text() == "return 1\n"     # ROLLBACK restores it
+
+
 def test_backups_inside_the_target_or_its_game_are_refused(proj, capsys):
     p, dep, tmp = proj
     game = tmp / "Morrowind"

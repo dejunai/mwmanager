@@ -29,6 +29,8 @@ from collections import Counter, OrderedDict, defaultdict
 from pathlib import Path
 
 import mwdialog_offlayout as OL
+from mwdialog_restore import BAK_RE, CLEANUP_BAK_RE
+from mwdialog_state import read_generated_record, write_generated_record
 
 MANAGER_DIR = (os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False)
                else os.path.dirname(os.path.abspath(sys.modules["mwmanager_upstream"].__file__)))
@@ -200,7 +202,7 @@ def cell_fixes_report_path(_game_dir):
 # record, cache, log or report a sync adds is never created in a game folder; it goes to outputs. A file that is
 # already there (one the player keeps in the game folder) is still used where it is. The --play hash record is set through mwdialog_hashes.RECORD_DIR
 # (outputs), which also moves an older copy out of the game folder.
-_STATE_ROUTES = {"mwdialog_soundfix_report.txt": output_file, "mwdialog_patch_inputs.json": manager_file}
+_STATE_ROUTES = {"mwdialog_scriptfix_report.txt": output_file, "mwdialog_patch_inputs.json": manager_file}
 
 
 def _state_route(base, name):

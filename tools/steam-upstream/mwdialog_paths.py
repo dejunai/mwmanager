@@ -54,6 +54,7 @@ PLANS_DIR = os.path.join(TOOL_DIR, "plans")                # vortex_tidy's and l
 
 
 GENERATED_DIR = os.path.join(TOOL_DIR, "generated")       # the tools' own files, when installed in the game
+LOG_CAPTURES_DIR = os.path.join(TOOL_DIR, "reports", "log-captures")   # --play --capture-logs
 
 
 def state_path(base, name):
@@ -276,6 +277,21 @@ _CFG_REL = re.compile(r"^config[\\/]+([^\\/]+)$", re.I)
 
 def _rkey(rel):
     return os.path.normcase(os.path.normpath(rel))
+
+
+def relative_to(root):
+    """Return a relpath function for a fixed root, with a fast path for descendants."""
+    prefix = os.path.join(os.path.abspath(root), "")
+    length = len(prefix)
+
+    def relative(path):
+        if path:
+            absolute = os.path.abspath(path)
+            if absolute.startswith(prefix) and len(absolute) > length:
+                return absolute[length:]
+        return os.path.relpath(path, root)
+
+    return relative
 
 
 def _mrel(rel):
@@ -587,11 +603,12 @@ def _write_json_atomic(path, obj):
 
 
 def _lua_tools_files(src):
+    relative = relative_to(src)
     out = []
     for root, dirs, files in os.walk(src):
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         for fn in sorted(files):
-            out.append(os.path.relpath(os.path.join(root, fn), src))
+            out.append(relative(os.path.join(root, fn)))
     return out
 
 
@@ -705,12 +722,13 @@ def deploy_lua_tools(data_dir, src=None, backup_dir=None, manifest_path=None, pr
         if info["suite"]:                             # what it writes now: kept for after its Lua is gone
             info["configs"] = mod_configs(src, mod, overrides)[0]
     suite = os.path.join(data_dir, "MWSE", "mods", "mwsuite")
+    relative = relative_to(data_dir)
     for root, dirs, fs in os.walk(suite):
         dirs[:] = sorted(d for d in dirs if not omw_generated_dir(os.path.join(root, d)))   # converter output
         if root != suite and omw_generated_dir(root):
             continue
         for fn in sorted(fs):
-            rel = os.path.relpath(os.path.join(root, fn), data_dir)
+            rel = relative(os.path.join(root, fn))
             if _rkey(rel) not in have:
                 res["retired"].append(rel)
     if newer_version:
@@ -746,6 +764,7 @@ def prune_lua_deploy(data_dir, src, old, res, prune_dir=None):
     alone ("kept"). Folders left empty are removed. Fills res["pruned"] ({rel, mod, why, edited, config}),
     "edited", "kept" ((rel, mod, reason)), "prune_backup", "journal", "retired_done"."""
     data_dir = os.path.abspath(data_dir)
+    relative = relative_to(data_dir)
     files = _lua_tools_files(src)
     have = {_rkey(r) for r in files}
     suite_leaves, other_tops = lua_tools_names(src)
@@ -778,7 +797,7 @@ def prune_lua_deploy(data_dir, src, old, res, prune_dir=None):
         if _cfg_key(name) in in_use:
             target = os.path.join(data_dir, "MWSE", "config", name.rstrip("/") + ("" if name.endswith("/") else ".json"))
             if os.path.exists(target):
-                res["kept"].append((os.path.relpath(target, data_dir), mod,
+                res["kept"].append((relative(target), mod,
                                     f"settings still {in_use[_cfg_key(name)]} in lua tools: left alone"))
             return
         if name.endswith("/"):
@@ -787,7 +806,7 @@ def prune_lua_deploy(data_dir, src, old, res, prune_dir=None):
                 dirs.sort()
                 folders.append(root)
                 for fn in sorted(fs):
-                    add(os.path.relpath(os.path.join(root, fn), data_dir), mod, why, None, True, True)
+                    add(relative(os.path.join(root, fn)), mod, why, None, True, True)
         else:
             add(os.path.join("MWSE", "config", name + ".json"), mod, why, None, True, True)
 
@@ -819,7 +838,7 @@ def prune_lua_deploy(data_dir, src, old, res, prune_dir=None):
         for root, dirs, fs in os.walk(folder):
             dirs.sort()
             for fn in sorted(fs):
-                add(os.path.relpath(os.path.join(root, fn), data_dir), mod, why, None, True, False)
+                add(relative(os.path.join(root, fn)), mod, why, None, True, False)
         add(name + "-metadata.toml", mod, why, None, True, False)
         for c in configs:
             add_config(c, mod, "settings of a retired mod")
@@ -874,7 +893,7 @@ def prune_lua_deploy(data_dir, src, old, res, prune_dir=None):
             while (os.path.normcase(d) not in keep and _is_under(d, data_dir) and os.path.isdir(d)
                    and not os.listdir(d)):
                 os.rmdir(d)
-                journal.write(json.dumps({"op": "rmdir", "rel": _mrel(os.path.relpath(d, data_dir))}) + "\n")
+                journal.write(json.dumps({"op": "rmdir", "rel": _mrel(relative(d))}) + "\n")
                 d = os.path.dirname(d)
     finally:
         if journal:

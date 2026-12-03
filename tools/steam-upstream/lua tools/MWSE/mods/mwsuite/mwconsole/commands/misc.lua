@@ -66,7 +66,7 @@ return function(add)
     add({ name = "qqq", aliases = { "quitgame" }, description = "Quit the game now, without saving", needsGame = false,
           callback = function() quit() end })
 
-    add({ name = "sel", aliases = { "selinfo" }, description = "Print the selection panel's details into the console (sel log: also MWSE.log)",
+    add({ name = "sel", aliases = { "selinfo" }, description = "Print the selection panel's details into the console (sel log: also mwsuite.log)",
           arguments = { { index = 1, metavar = "log", required = false, choices = { "log" } } },
           callback = function(argv, ctx)
               require("mwconsole.selection.panel").printRows(ctx.ref, argv[1] == "log")

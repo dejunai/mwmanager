@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 local config = require("mwpluginpatches.config")
 
 local autoStartup = require("mwpluginpatches.patches.autoStartup")
@@ -7,8 +9,7 @@ local jiubDelay = require("mwpluginpatches.patches.jiubDelay")
 local friendsAndFrensLore = require("mwpluginpatches.patches.friendsAndFrensLore")
 local lostHeirDelay = require("mwpluginpatches.patches.lostHeirDelay")
 local mabrDist = require("mwpluginpatches.patches.mabrDist")
-local talesHandwritingFix = require("mwpluginpatches.patches.talesHandwritingFix")
-local bitterAndBlightedTopicFix = require("mwpluginpatches.patches.bitterAndBlightedTopicFix")
+local questTidy = require("mwpluginpatches.patches.questTidy")
 local trainerLogUnlock = require("mwpluginpatches.patches.trainerLogUnlock")
 local coastGuardContraband = require("mwpluginpatches.patches.coastGuardContraband")
 local graphicHerbalismRespawn = require("mwpluginpatches.patches.graphicHerbalismRespawn")
@@ -36,9 +37,15 @@ local affreshShippingLog = require("mwpluginpatches.patches.affreshShippingLog")
 local killMertaFix = require("mwpluginpatches.patches.killMertaFix")
 local immersiveTravelAutosave = require("mwpluginpatches.patches.immersiveTravelAutosave")
 local immersiveTravelHours = require("mwpluginpatches.patches.immersiveTravelHours")
+local immersiveTravelBubble = require("mwpluginpatches.patches.immersiveTravelBubble")
+local robenHoodHelmets = require("mwpluginpatches.patches.robenHoodHelmets")
+local enchantingRealismSpells = require("mwpluginpatches.patches.enchantingRealismSpells")
 local mcaSitters = require("mwpluginpatches.patches.mcaSitters")
+local ltbdRebuiltCells = require("mwpluginpatches.patches.ltbdRebuiltCells")
 local potionDrinkSound = require("mwpluginpatches.patches.potionDrinkSound")
 local emptyBarterHide = require("mwpluginpatches.patches.emptyBarterHide")
+local textFixes = require("mwpluginpatches.patches.textFixes")
+local ssqnIcons = require("mwpluginpatches.patches.ssqnIcons")
 
 -- OAAB and Garden of Dreams call include("MWCA.interop") at file scope when their
 -- main.lua is loaded. That is after this file (load-priority 4500) and before
@@ -70,10 +77,10 @@ end
 
 local function onInitialized()
     if not config.enabled then
-        mwse.log("[mwpluginpatches] Off: no patch is applied (turn it on in its MCM, then restart).")
+        logInfo("[mwpluginpatches] Off: no patch is applied (turn it on in its MCM, then restart).")
         return
     end
-    mwse.log("[mwpluginpatches] Initializing unified plugin compatibility patches...")
+    logInfo("[mwpluginpatches] Initializing unified plugin compatibility patches...")
 
     -- 1. AutoStartup (MCA & Ebonheart Underworks)
     if (config.mcaEnabled and config.isMcaActive()) or (config.euEnabled and config.isEbonheartUnderworksActive()) then
@@ -109,16 +116,11 @@ local function onInitialized()
     end
 
     -- Looping sound scripts (Cave Drips, Yet Another Better Sounds Patch, Expanded Sounds) are left to
-    -- conflict-tools --soundfix, which rewrites every GetSoundPlaying-guarded loop at its root.
+    -- conflict-tools --scriptfix, which rewrites every GetSoundPlaying-guarded loop at its root.
 
-    -- 10. Clean Tales of Seyda Neen: Illegible Handwriting Dialogue Filter
-    if config.talesHandwritingFixEnabled and config.isTalesOfSeydaNeenActive() then
-        talesHandwritingFix.init()
-    end
-
-    -- 10b. Bitter and Blighted: Abaesen-Pulu Egg Mine topic filter
-    if config.bitterAndBlightedTopicFixEnabled and config.isBitterAndBlightedActive() then
-        bitterAndBlightedTopicFix.init()
+    -- 10. Quest tidy (every quest plugin, from mwdialog_check's quest data)
+    if config.questTidyEnabled then
+        questTidy.init()
     end
 
     -- 11. Trainer Log: Auto-Unlock Training Topics
@@ -167,6 +169,18 @@ local function onInitialized()
         local ok, err = pcall(immersiveTravelHours.init)
         if not ok then mwse.log("[mwpluginpatches] Immersive Travel hours intercept failed to start: %s", tostring(err)) end
     end
+    if config.immersiveTravelBubbleEnabled and config.isImmersiveTravelInstalled() then
+        local ok, err = pcall(immersiveTravelBubble.init)
+        if not ok then mwse.log("[mwpluginpatches] Immersive Travel bubble failed to start: %s", tostring(err)) end
+    end
+    if config.robenHoodHelmetsEnabled and robenHoodHelmets.installed() then
+        local ok, err = pcall(robenHoodHelmets.init)
+        if not ok then mwse.log("[mwpluginpatches] Robe-n-Hood helmet guard failed to start: %s", tostring(err)) end
+    end
+    if config.enchantingRealismSpellsEnabled and enchantingRealismSpells.installed() then
+        local ok, err = pcall(enchantingRealismSpells.init)
+        if not ok then mwse.log("[mwpluginpatches] Enchanting Realism spell guard failed to start: %s", tostring(err)) end
+    end
 
     if (config.mrMapTravelVisitedEnabled and config.isMechanicsRemasteredInstalled())
         or (config.igmmIconTravelEnabled and config.isImprovedGlobalMapMarkersInstalled()) then
@@ -180,6 +194,9 @@ local function onInitialized()
         if not ok then mwse.log("[mwpluginpatches] Empty barter hide failed to start: %s", tostring(err)) end
     end
 
+    -- Dialogue typo fixes: each is tied to its plugin, topic, info id and broken passage.
+    textFixes.init()
+
     -- Morrowind Comes Alive sitters: facing kept around Small QoL's activate turn
     -- (priority 10000 / -10000) and MCA eaters lifted onto their seat once per actor.
     if (config.mcaSitterFacingEnabled or config.mcaSitterSeatEnabled) and config.isMcaActive() then
@@ -187,7 +204,13 @@ local function onInitialized()
         if not ok then mwse.log("[mwpluginpatches] MCA sitters intercept failed to start: %s", tostring(err)) end
     end
 
-    mwse.log("[mwpluginpatches] Unified plugin compatibility patches initialized.")
+    -- Let There Be Darkness: interiors Cell Fixes rebuilt keep their own lighting, not LTBD's table for the
+    -- original layout (its table is read on each cellChanged, so before the first one is soon enough).
+    local okLtbd, errLtbd = pcall(ltbdRebuiltCells.init)
+    if not okLtbd then mwse.log("[mwpluginpatches] Let There Be Darkness patch failed to start: %s", tostring(errLtbd)) end
+
+    ssqnIcons.init()
+    logInfo("[mwpluginpatches] Unified plugin compatibility patches initialized.")
 end
 
 event.register(tes3.event.initialized, onInitialized)

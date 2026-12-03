@@ -3,6 +3,8 @@
     Merges Smart Companions' validFollower and Attend Me's crash-safe `companion` read; also used by other mods
     (require("mwcompanions.core").isFollower(mobile)).
 ]]
+
+local logInfo = require("suitelog").info
 local config = require("mwcompanions.config")
 local core = {}
 
@@ -128,7 +130,7 @@ function core.rebuildPluginLists()
             end
         end
     end
-    mwse.log("[mwcompanions] %d creature(s) from %d excluded plugin(s) are never followers", count, plugins)
+    logInfo("[mwcompanions] %d creature(s) from %d excluded plugin(s) are never followers", count, plugins)
     return count
 end
 

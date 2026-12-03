@@ -32,6 +32,7 @@ event = {
   registered = handlers,
 }
 mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
          loadConfig = function() return nil end }
 function logged(text) for _, l in ipairs(logs) do if l:find(text, 1, true) then return true end end return false end
 tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }), player = { data = {} },

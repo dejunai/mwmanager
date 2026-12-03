@@ -7,6 +7,8 @@ Friends & Frens' own companions, and NPCs that were meant to have no lore, are l
 What an NPC's script was is read from the three vanilla masters: no list of NPCs. The value lives in the save.
 ]]
 
+local logInfo = require("suitelog").info
+
 local this = {}
 
 local MASTERS = { "Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm" }
@@ -75,7 +77,7 @@ end
 function this.init()
     event.register(tes3.event.mobileActivated, function(e) restore(e.reference) end)
     event.register(tes3.event.activate, function(e) restore(e.target) end)
-    mwse.log("[mwpluginpatches] Friends & Frens: converted vanilla NPCs keep their generic dialogue.")
+    logInfo("[mwpluginpatches] Friends & Frens: converted vanilla NPCs keep their generic dialogue.")
 end
 
 return this

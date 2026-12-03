@@ -39,7 +39,7 @@ def test_deferred_run_fix_skips_esm_and_place_patches(tmp_path, monkeypatch):
     m.FULL_FINAL_PASS = False
     try:
         rc = m.main([str(df), "--plugins", "Base.esm", "Mod.esp", "--fix", "--yes",
-                     "--no-vortex", "--no-archive-lookup", "--no-soundfix", "--no-doubled",
+                     "--no-vortex", "--no-archive-lookup", "--no-scriptfix", "--no-doubled",
                      "--fix-log", str(g / "fix.log")])
     finally:
         m.IN_FULL = False
@@ -63,8 +63,8 @@ def test_final_pass_and_standalone_still_build_generated_work(tmp_path, monkeypa
             return None
         return real_cc(*a, **k)
     monkeypatch.setattr(m, "run_cell_conflicts", spy_cc)
-    import mwdialog_soundfix as sf
-    monkeypatch.setattr(sf, "run_soundfix", lambda *a, **k: calls.append("soundfix") or 0)
+    import mwdialog_scriptfix as sf
+    monkeypatch.setattr(sf, "run_scriptfix", lambda *a, **k: calls.append("scriptfix") or 0)
     monkeypatch.setattr(m, "sync_master_sizes_now", lambda *a, **k: calls.append("sync") or 0)
 
     def run(flag_in_full, final):
@@ -80,15 +80,15 @@ def test_final_pass_and_standalone_still_build_generated_work(tmp_path, monkeypa
             m.FULL_FINAL_PASS = False
 
     run(True, False)
-    assert "soundfix" not in calls and "multipatch" not in calls and "aux" not in calls
+    assert "scriptfix" not in calls and "multipatch" not in calls and "aux" not in calls
     assert "sync" in calls
 
     run(True, True)
-    assert "soundfix" in calls and "multipatch" in calls
+    assert "scriptfix" in calls and "multipatch" in calls
     assert calls[-1] == "sync"
 
     run(False, False)
-    assert "soundfix" in calls and "multipatch" in calls
+    assert "scriptfix" in calls and "multipatch" in calls
     assert calls[-1] == "sync"
 
 

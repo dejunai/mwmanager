@@ -48,7 +48,10 @@ def mods(tmp_path):
 
 BOOT = r"""
 local logs, handlers = {}, {}
-mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function()
+    return { outputFile = true, info = function(_, fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+  end }, }
 local function list(name) handlers[name] = handlers[name] or {} return handlers[name] end
 event = {
   register = function(name, fn) local l = list(name) for _, f in ipairs(l) do if f == fn then return end end l[#l + 1] = fn end,

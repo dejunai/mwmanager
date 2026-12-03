@@ -130,7 +130,7 @@ function store.writeTemplate(name)
             "-- mwconsole user command: " .. name,
             "-- Runs when you type `" .. name .. "` in the lua console. Edit this file, then type `alias reload`.",
             "-- Available: ... and args (the words typed after the name), argc, ref (console selection), player,",
-            "-- target (crosshair), print (console), log (MWSE.log), num(s, default), cmd(name, ...), mw(line), json.",
+            "-- target (crosshair), print (console), log (mwsuite.log), num(s, default), cmd(name, ...), mw(line), json.",
             "-- Developer feature: what a script does can't be undone. Back up your saves.",
             "",
             'print("' .. name .. ': edit " .. "' .. path:gsub("\\", "\\\\") .. '")',

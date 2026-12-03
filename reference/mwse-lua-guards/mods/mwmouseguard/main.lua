@@ -11,6 +11,8 @@
     as soon as you Alt-Tab or press the Windows key.
 ]]
 
+local logInfo = require("suitelog").info
+
 local config = require("mwmouseguard.config")
 local ffi = require("ffi")
 
@@ -164,7 +166,7 @@ event.register(tes3.event.mouseWheel, function()
 end)
 
 local function onInitialized()
-    mwse.log("[mwmouseguard] Initialized cursor & scroll containment protection.")
+    logInfo("[mwmouseguard] Initialized cursor & scroll containment protection.")
 end
 event.register(tes3.event.initialized, onInitialized)
 

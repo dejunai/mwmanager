@@ -1,4 +1,4 @@
-"""mwsuite.mwsoundfix: bumps MWSF_Epoch on every load, zeroes a patched script's loop flags when its reference
+"""mwsuite.mwscriptfix: bumps MWSF_Epoch on every load, zeroes a patched script's loop flags when its reference
 becomes active again (skipping a reference with no script context yet), and stays idle without the patch.
 Its MCM lists repaired scripts 100 per page, with Previous/Next and a Page X of Y label.
 Plugin names are MCM Category headers (headerColor + font 1); sound lines are Info text indented by a left border,
@@ -10,7 +10,7 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LUAJIT = os.environ.get("MWMANAGER_LUAJIT", os.path.join(ROOT, "tools", "luajit", "luajit.exe"))
-MAIN = os.path.join(ROOT, "lua tools", "MWSE", "mods", "mwsuite", "mwsoundfix", "main.lua").replace("\\", "/")
+MAIN = os.path.join(ROOT, "lua tools", "MWSE", "mods", "mwsuite", "mwscriptfix", "main.lua").replace("\\", "/")
 pytestmark = pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not available")
 
 PAGING = r"""
@@ -161,6 +161,7 @@ local page = {
   end,
 }
 mwse = { log = function(f, ...) logs[#logs + 1] = string.format(f, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
          mcm = { createTemplate = function() return { createPage = function() return page end, register = function() end } end },
          loadConfig = function()
            local scripts = SCRIPTS

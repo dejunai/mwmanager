@@ -91,6 +91,8 @@ check(bard.state == 1 and stopped == 1, "the song stops and the script skips its
 check(count("enterFrame") == 0, "no frame handler")
 for _ = 1, 3 do check(not runs(ref), "his script is skipped through the dialogue") end
 check(runs({}), "the same script on another NPC still runs")
+do local e = { reference = ref, script = script, info = { id = "choice" } }; fire("scriptExecute", e)
+  check(not e.block, "his dialogue results still run (Choice buttons, travel menus)") end
 fire("uiActivated")                           -- back from barter
 check(count("scriptExecute") == 1, "one script handler, however often the dialogue shows")
 fire("menuExit")
@@ -546,7 +548,8 @@ include = function() end
 lfs = { mkdir = function() end }
 io.open = function() return { write = function(_, ...) for _, s in ipairs({ ... }) do lines[#lines + 1] = s end end,
                               flush = function() end } end
-mwse = { log = function(fmt, ...) logged[#logged + 1] = string.format(fmt, ...) end, saveConfig = function() end,
+mwse = { log = function(fmt, ...) logged[#logged + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end }, saveConfig = function() end,
          loadConfig = function(name, d)
            if name == "mwperformers_data" then return DATA end
            d.enabled = true; d.log = true; return d end }
@@ -565,7 +568,7 @@ def _known(data):
     return out.stdout
 
 
-def test_without_the_list_no_one_is_handled_and_mwse_log_says_so_once():
+def test_without_the_list_no_one_is_handled_and_suite_log_says_so_once():
     out = _known("nil")
     assert out.count("mwperformers_data.json is missing: no performers are handled") == 1
     assert "lines=\n" in out or out.rstrip().endswith("lines=")              # its own log: nothing decided

@@ -3,6 +3,8 @@
     demand when the player activates something; nothing is scanned per frame or kept in a growing table (only
     the keyring containers are remembered, as safe handles).
 ]]
+
+local logInfo = require("suitelog").info
 local config = require("mwcriminal.config")
 
 local core = {}
@@ -40,6 +42,14 @@ end
 
 function core.isSneaking()
     return tes3.mobilePlayer ~= nil and tes3.mobilePlayer.isSneaking
+end
+
+--- sneaking, or holding the steal-standing key: some things can't be seen from a sneaking crouch
+function core.meansToSteal()
+    if core.isSneaking() then return true end
+    local key = config.standingStealKey
+    local ic = key and key.keyCode and tes3.worldController and tes3.worldController.inputController
+    return ic ~= nil and ic:isKeyDown(key.keyCode) == true
 end
 
 -- A faction owner whose plugin left the rank at -1 ("any rank": 5244 placed things in Dej's load order, 2516 of
@@ -125,6 +135,30 @@ function core.npcAlive(npc)
     return not (ref and ref.isDead == true)   -- an owner that can't be found is treated as alive
 end
 
+-- a home whose household is all dead: no one is left to lock its door. Its references are only in memory while
+-- the cell is (or was lately) loaded, so what was seen is kept in the player's save, by cell id, until someone
+-- alive is seen there again.
+function core.householdDead(cell)
+    local living, dead = 0, 0
+    for ref in cell:iterateReferences(tes3.objectType.npc) do
+        if alive(ref) then living = living + 1 elseif ref.isDead == true then dead = dead + 1 end
+    end
+    local seen = tes3.player and tes3.player.data
+    if seen then
+        seen.mwcriminalDeadHomes = seen.mwcriminalDeadHomes or {}
+        seen = seen.mwcriminalDeadHomes
+    end
+    if living > 0 then
+        if seen then seen[cell.id] = nil end
+        return false
+    end
+    if dead > 0 then
+        if seen then seen[cell.id] = true end
+        return true
+    end
+    return seen ~= nil and seen[cell.id] == true
+end
+
 local function inside(npc, cell)
     for _, ref in ipairs(core.livingNPCs(cell)) do
         if ref.baseObject == npc or ref.object == npc then return true end
@@ -132,8 +166,24 @@ local function inside(npc, cell)
     return false
 end
 
+-- the hours doors stay locked: Intruder's trespass hours when the player chose them (and its rule can be read,
+-- core.intruderRule), else mwcriminal's own. Intruder's last trespass hour 6 means doors open at 7.
+function core.usingIntruderHours()
+    return config.useIntruderHours == true and core.intruderRule() ~= nil
+end
+
+function core.lockHours()
+    if core.usingIntruderHours() then
+        local c = core.intruder.config
+        local close, last = tonumber(c.startTrespass), tonumber(c.endTrespass)
+        if close and last then return (math.floor(last) + 1) % 24, close end
+    end
+    return config.openHour or 7, config.closeHour or 19
+end
+
 function core.isEvening(hour)
-    return hour < config.openHour or hour >= config.closeHour
+    local openH, closeH = core.lockHours()
+    return hour < openH or hour >= closeH
 end
 
 -- a dest we can inspect (the player's cell, or one still in the active set). Unloaded
@@ -180,18 +230,99 @@ function core.hasKey(ref)
     return false
 end
 
+-- Intruder (Syanide) turns the people inside hostile when the player enters a place it calls private after hours.
+-- Its rule (cell keywords, blacklist, hours) is read from its own detectSneak handler, never copied, so its
+-- settings stay the one source: core.intruder is { match = isMatchingCell, config = its live config }, false
+-- when Intruder is absent or its rule can't be read, nil until first asked.
+local INTRUDER_MAIN = "syanide\\intruder\\main.lua"
+function core.intruderRule()
+    if core.intruder ~= nil then return core.intruder or nil end
+    core.intruder = false
+    local ok, events = pcall(require, "mwsaveguard.events")
+    if not ok then return nil end
+    for _, h in ipairs(events.handlers("detectSneak")) do
+        local info = debug.getinfo(h.fn, "S") or {}
+        if ((info.source or ""):lower():gsub("/", "\\")):find(INTRUDER_MAIN, 1, true) then
+            local match, cfg = events.upvalue(h.fn, "isMatchingCell"), events.upvalue(h.fn, "config")
+            if type(match) == "function" and type(cfg) == "table" then core.intruder = { match = match, config = cfg } end
+            break
+        end
+    end
+    if not core.intruder and lfs.fileexists("Data Files\\MWSE\\mods\\Syanide\\Intruder\\main.lua") then
+        logInfo("[mwcriminal] Intruder is installed, but its trespass rule could not be read (another version?); "
+            .. "evening locks follow mwcriminal's own rule only.")
+    end
+    return core.intruder or nil
+end
+
+-- The cell an answered knock let the player into (its id): an invited guest, not a trespasser, until they leave.
+core.invitedCell = nil
+function core.isInvitedHere()
+    local here = core.invitedCell and tes3.getPlayerCell()
+    return here ~= nil and here.id == core.invitedCell
+end
+
+-- Intruder judges by cell name and hour alone: an invited guest, or a home whose household is all dead, has no one
+-- to trespass against
+function core.intruderExempt()
+    if core.isInvitedHere() then return true end
+    local here = tes3.getPlayerCell()
+    return here ~= nil and here.isInterior == true and core.householdDead(here)
+end
+
+-- Intruder's handlers that turn the household hostile (seeing, talking) or forbid resting are passed over while
+-- core.intruderExempt(). Wrapped once, in place in MWSE's event table with their own priorities; Intruder's files
+-- are not edited. The rule is read first: once wrapped, its detectSneak handler is no longer found by its file.
+local INTRUDER_EVENTS = { "detectSneak", "activate", "uiShowRestMenu" }
+function core.wrapIntruder()
+    if core.intruderWrapped then return core.intruderWrapped end
+    core.intruderRule()
+    core.intruderWrapped = 0
+    local ok, events = pcall(require, "mwsaveguard.events")
+    if not ok then return 0 end
+    for _, name in ipairs(INTRUDER_EVENTS) do
+        for _, h in ipairs(events.handlers(name)) do
+            local info = debug.getinfo(h.fn, "S") or {}
+            if ((info.source or ""):lower():gsub("/", "\\")):find(INTRUDER_MAIN, 1, true) then
+                local original = h.fn
+                event.unregister(name, original)
+                event.register(name, function(e)
+                    if core.intruderExempt() then return end
+                    return original(e)
+                end, { priority = h.priority })
+                core.intruderWrapped = core.intruderWrapped + 1
+            end
+        end
+    end
+    return core.intruderWrapped
+end
+
+-- would Intruder call entering this cell at this hour trespassing?
+function core.intruderTrespass(cell, hour)
+    local r = core.intruderRule()
+    if not r or not cell or not cell.id then return false end
+    local c = r.config
+    if c.blacklist and c.blacklist[cell.id] then return false end
+    if not (hour >= (c.startTrespass or 24) or hour <= (c.endTrespass or -1)) then return false end
+    local ok, hit = pcall(r.match, cell.id)
+    return ok and hit == true
+end
+
 --[[ What the evening rule wants for a door into an interior:
     "open"   unlock any lock (dead owner, faction member)
     "unlock" remove mwcriminal's own lock
     "lock"   lock it if it isn't
-    nil      not a door mwcriminal manages ]]
+    nil      not a door mwcriminal manages
+    Where Intruder would call entering trespassing, the door is locked: its own rule, on top of this one. Access
+    (owner, faction, dead owner), quest scripts, ladders and never locking the player in still come first. ]]
 function core.lockVerdict(door, hour)
     local dest = door.destination and door.destination.cell
     local src = door.cell
     if not dest or not src or core.isOutside(dest) or dest == src then return nil end
     if door.object.script then return nil end             -- quest and lock-script doors keep their own logic
     if core.isLadderOrHatch(door) then return nil end     -- ladders and sewer hatches are never evening-locked
-    if core.isPublic(dest) then return nil end            -- a door into a hall, plaza or tavern is not a shop front
+    local trespass = core.intruderTrespass(dest, hour)
+    if core.isPublic(dest) and not trespass then return nil end   -- a door into a hall, plaza or tavern is not a shop front
     if not (core.isOutside(src) or core.isPublic(src)) then return nil end   -- never lock the player in a home
     local owner = tes3.getOwner({ reference = door })
     if owner and owner.objectType == tes3.objectType.faction then
@@ -200,16 +331,17 @@ function core.lockVerdict(door, hour)
         if not core.npcAlive(owner) then return "open" end
         if core.hasAccess(door) then return "unlock" end
         if not inside(owner, dest) then return "lock" end  -- home empty, owner alive elsewhere
-        return core.isEvening(hour) and "lock" or "unlock"
+        return (core.isEvening(hour) or trespass) and "lock" or "unlock"
     end
     local here = place(src)
-    if not here or place(dest) ~= here or core.matchesAny(dest.id, SKIP_NAMES) then return nil end
+    if not here or place(dest) ~= here or core.matchesAny(dest.id, SKIP_NAMES) then return trespass and "lock" or nil end
+    if core.householdDead(dest) then return "open" end   -- no one left alive to lock it
     if #core.livingNPCs(dest) == 0 then
         -- an empty room we can see stays open; a dest that is not loaded may still
         -- have people inside, so after hours it is locked (Vivec shops off a hall)
         if cellIsActive(dest) then return "unlock" end
     end
-    return core.isEvening(hour) and "lock" or "unlock"
+    return (core.isEvening(hour) or trespass) and "lock" or "unlock"
 end
 
 -- mwcriminal's own unlocks are marked: only those doors may lock again
@@ -254,6 +386,9 @@ end
 
 -- apply the evening rule to one door; if mwcriminal no longer manages it, drop only our own lock
 function core.applyEveningDoor(door, hour)
+    -- PrisonMarker is a door with a destination; any lock node on it (even tes3.unlock's) is saved, and a save
+    -- holding one crashed on load. Never lock or unlock a location marker, whatever its old data says.
+    if door.object.isLocationMarker then return false end
     local verdict = core.lockVerdict(door, hour)
     if verdict then
         return core.applyVerdict(door, verdict)
@@ -278,13 +413,13 @@ end
 -- who opens when the player knocks: awake hours, friendly enough, nearest to the arrival marker
 function core.opener(door, hour)
     local dest = door.destination
-    local night = hour >= config.knockUntilHour or hour < config.openHour
+    local night = hour >= config.knockUntilHour or hour < (core.lockHours())
     local best, bestDist
     for _, ref in ipairs(core.livingNPCs(dest.cell)) do
         local obj = ref.object
         local member = obj.faction ~= nil and obj.faction.playerJoined
         local fight = obj.aiConfig and obj.aiConfig.fight or 100
-        local disposition = obj.disposition or obj.baseDisposition or 0
+        local disposition = core.effectiveDisposition(ref)
         local willing = member or (not night and disposition >= 33)
         if willing and fight <= 75 and not obj.id:lower():find("child", 1, true) then
             local d = dest.marker and ref.position:distance(dest.marker.position) or 0
@@ -320,6 +455,57 @@ local function clamp(x, lo, hi)
     return x
 end
 
+local function gmst(id, default)
+    local g = tes3.gmst and tes3.gmst[id] and tes3.findGMST(tes3.gmst[id])
+    return g and tonumber(g.value) or default
+end
+
+local function playerDiseased(player)
+    local found = false
+    pcall(function()
+        for _, s in pairs(player.spells) do
+            if s.isCommonDisease or s.isBlightDisease then found = true; return end
+        end
+    end)
+    return found
+end
+
+--[[ The disposition an NPC would show the player in dialogue. MWSE has it (the NPC instance's .disposition) only
+    for a loaded NPC, and one behind a door usually isn't: it was read as the raw base disposition, so an NPC at
+    30 in dialogue (50 base) answered almost every knock. Worked out here the way the engine does
+    (OpenMW's MechanicsManager::getDerivedDisposition), with the game settings as installed: race, personality,
+    faction reaction and rank, bounty, disease. Changes made earlier in play (ModDisposition, persuasion) live on
+    the instance, so they are not known for an NPC that was never loaded. ]]
+function core.effectiveDisposition(ref)
+    local obj = ref and ref.object
+    if not obj then return 0 end
+    if obj.disposition ~= nil then return tonumber(obj.disposition) or 0 end
+    local x = tonumber(obj.baseDisposition) or 0
+    local player = tes3.player and tes3.player.object
+    if player and obj.race and player.race == obj.race then x = x + gmst("fDispRaceMod", 5) end
+    x = x + (statCurrent(tes3.mobilePlayer, "personality") - gmst("fDispPersonalityBase", 50))
+        * gmst("fDispPersonalityMult", 0.5)
+    local fac = obj.faction
+    if fac then
+        local reaction, rank = 0, 0
+        if fac.playerJoined then
+            if not fac.playerExpelled then               -- a member: the faction's reaction to itself
+                for _, r in ipairs(fac.reactions or {}) do if r.faction == fac then reaction = r.reputation end end
+                rank = fac.playerRank or 0
+            end
+        else                                            -- not a member: its worst reaction to a faction the player joined
+            local low, lowFac = fac:getLowestJoinedReaction()
+            if low then reaction, rank = low, lowFac and lowFac.playerRank or 0 end
+        end
+        x = x + (gmst("fDispFactionRankMult", 0.5) * rank + gmst("fDispFactionRankBase", 1))
+            * gmst("fDispFactionMod", 3) * reaction
+    end
+    local bounty = tes3.mobilePlayer and tonumber(tes3.mobilePlayer.bounty) or 0
+    x = x - gmst("fDispCrimeMod", 0) * bounty
+    if player and playerDiseased(player) then x = x + gmst("fDispDiseaseMod", -10) end
+    return clamp(x, 0, 100)
+end
+
 --[[ Chance a willing NPC actually opens, after the 3 s wait.
 
     base = knockAnswerFloor/100 + (knockAnswerCap - knockAnswerFloor)/100 * (disposition / 100)
@@ -340,8 +526,7 @@ end
     A second knock on the same door in the same game day and hour reuses the yes/no result.
 ]]
 function core.knockLateness(hour)
-    local openH = config.openHour or 7
-    local closeH = config.closeHour or 19
+    local openH, closeH = core.lockHours()
     local untilH = config.knockUntilHour or 22
     if hour < openH or hour >= untilH then return 1 end
     if hour < closeH then return 0 end
@@ -355,7 +540,7 @@ function core.knockChance(who, hour)
     if floorPct > capPct then floorPct, capPct = capPct, floorPct end
     local cap, floor = capPct / 100, floorPct / 100
     local obj = who and who.object or {}
-    local disposition = tonumber(obj.disposition or obj.baseDisposition) or 0
+    local disposition = core.effectiveDisposition(who)
     local player = tes3.mobilePlayer
     local speech = statCurrent(player, "speechcraft")
     local pers = statCurrent(player, "personality")
@@ -567,7 +752,7 @@ function core.rebuildDetectionPlugins()
         end
     end
     if plugins > 0 then   -- nothing listed is installed: no line
-        mwse.log("[mwcriminal] %d creature(s) from %d listed plugin(s) are ignored as sneak witnesses up to fight %d",
+        logInfo("[mwcriminal] %d creature(s) from %d listed plugin(s) are ignored as sneak witnesses up to fight %d",
             count, plugins, core.pluginFightCap())
     end
     return count

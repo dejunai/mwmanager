@@ -12,8 +12,9 @@ documented read this switch does there (mwdialog_staged.PACK_REPORT_READS); noth
 Scrub (copies only): the user's absolute paths become <MORROWIND> (the game folder), <STAGING> (Vortex's or
 MWManager's staging folders), <DOWNLOADS> (the downloads folder) and <USERPROFILE> (the Windows profile), the
 longest match first (a staging folder inside the profile is <STAGING>), with either slash style, doubled
-backslashes (as JSON writes them) and any letter case. The Windows user name is replaced by <USERNAME> wherever it
-appears as a whole token, in any case.
+backslashes (as JSON writes them) and any letter case. The Windows user name is replaced by <USERNAME> and the PC
+name (%COMPUTERNAME%) by <COMPUTERNAME> wherever they appear as a whole token, in any case, and a Windows account
+id (S-1-5-21-...) by <SID>.
 
 Non-text files (an SQLite cache, anything with a NUL byte or a binary extension, UTF-16 text) are EXCLUDED, not
 scrubbed: a binary can hold the same names in forms no text scrub can promise to find. Links, unreadable files and
@@ -47,6 +48,12 @@ BINARY_EXT = {".sqlite", ".sqlite3", ".db", ".bin", ".dll", ".exe", ".esp", ".es
               ".mp3", ".wav", ".ogg", ".mpg", ".bik", ".pyc"}
 PLACEHOLDERS = ("<MORROWIND>", "<STAGING>", "<DOWNLOADS>", "<USERPROFILE>")
 USERNAME_PLACEHOLDER = "<USERNAME>"
+# Windows account names that are ordinary words: not scrubbed as words, since they say nothing about who it is
+COMMON_ACCOUNT_NAMES = frozenset(("user", "users", "owner", "admin", "administrator", "guest", "default", "game",
+                                  "games", "player", "test", "home", "pc", "windows", "public"))
+COMPUTER_PLACEHOLDER = "<COMPUTERNAME>"
+SID_PLACEHOLDER = "<SID>"
+SID_RE = re.compile(r"\bS-1-5-21(?:-\d+)+", re.I)       # a Windows account id (Application Error events name it)
 
 
 class ReportError(Exception):
@@ -80,8 +87,15 @@ def _path_regex(path):
     return r"(?:[\\/]{2}\?[\\/])?" + head + body + r"(?![\w.-])"
 
 
+def _token_regex(words):
+    """Any of `words` as a whole token (not inside a longer name), any case; None for no words."""
+    toks = sorted({w for w in words if w}, key=lambda w: -len(w))
+    return re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(w) for w in toks) +
+                      r")(?![A-Za-z0-9_])", re.I) if toks else None
+
+
 def identity():
-    """(user profile folders, Windows user names) of whoever runs this, from the environment."""
+    """(user profile folders, Windows user names, PC names) of whoever runs this, from the environment."""
     profiles, names = [], []
     for p in (os.environ.get("USERPROFILE"), os.path.expanduser("~")):
         if p and p != "~" and os.path.normcase(p) not in [os.path.normcase(x) for x in profiles]:
@@ -95,13 +109,13 @@ def identity():
     for n in cands:
         if n and n.lower() not in [x.lower() for x in names]:
             names.append(n)
-    return profiles, names
+    return profiles, names, [os.environ.get("COMPUTERNAME") or ""]
 
 
 class Scrubber:
     """scrub(text) -> (text, number of replacements). Built from the paths of THIS run."""
 
-    def __init__(self, game, staging=(), downloads=(), profiles=(), names=()):
+    def __init__(self, game, staging=(), downloads=(), profiles=(), names=(), computers=()):
         bases = []
         for tag, paths in (("<MORROWIND>", [game]), ("<STAGING>", staging), ("<DOWNLOADS>", downloads),
                            ("<USERPROFILE>", profiles)):
@@ -117,9 +131,10 @@ class Scrubber:
             parts.append(f"(?P<p{i}>{rx})")
             self.tags.append(tag)
         self.paths = re.compile("|".join(parts), re.I) if parts else None
-        toks = sorted({n for n in names if n}, key=lambda n: -len(n))
-        self.user = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(re.escape(n) for n in toks) +
-                               r")(?![A-Za-z0-9_])", re.I) if toks else None
+        # an account named "User" or "Admin" would turn those words in every log line into <USERNAME>; a name that
+        # short or that common says nothing about who it is, and the profile folder is replaced by its path anyway
+        self.user = _token_regex([n for n in names if len(n) >= 3 and n.lower() not in COMMON_ACCOUNT_NAMES])
+        self.computer = _token_regex(computers)
 
     def scrub(self, text):
         n = 0
@@ -128,9 +143,11 @@ class Scrubber:
                 return self.tags[int(m.lastgroup[1:])]
             text, k = self.paths.subn(tag, text)
             n += k
-        if self.user:
-            text, k = self.user.subn(USERNAME_PLACEHOLDER, text)
-            n += k
+        for rx, tag in ((self.user, USERNAME_PLACEHOLDER), (self.computer, COMPUTER_PLACEHOLDER),
+                        (SID_RE, SID_PLACEHOLDER)):
+            if rx:
+                text, k = rx.subn(tag, text)
+                n += k
         return text, n
 
     def scrub_bytes(self, data):
@@ -229,7 +246,7 @@ def summary_text(counts, missing, excluded, stamp):
     lines = ["conflict-tools report: scrub summary",
              f"version: {mwdialog_version.__version__}",
              f"made: {stamp}", "",
-             "Replacements per file (paths and the user name were replaced in copies only):"]
+             "Replacements per file (paths, the user name, PC name and account id were replaced in copies only):"]
     lines += [f"  {n:6d}  {name}" for name, n in sorted(counts.items())] or ["  (no files)"]
     lines += [f"  {sum(counts.values()):6d}  total", "", "Skipped (not found):"]
     lines += [f"  {m}" for m in missing] or ["  none"]
@@ -249,7 +266,7 @@ def _unique(path):
 
 
 def pack_report(game_dir, staging=(), downloads=(), out_dir=None, now=None, seven_zip=None, temp_root=None,
-                profiles=None, names=None):
+                profiles=None, names=None, computers=None):
     """Make the report; returns the archive's path. out_dir: where it goes (tests, a smoke run); the default is
     <game>\\conflict-tools\\reports\\, which is created only here, once the archive exists. Raises ReportError."""
     game = os.path.abspath(game_dir)
@@ -257,10 +274,9 @@ def pack_report(game_dir, staging=(), downloads=(), out_dir=None, now=None, seve
     if not z:
         raise ReportError("Could not make the report: 7-Zip (7z) was not found. Place 7z.exe and 7z.dll in "
                           "conflict-tools\\tools\\7z\\, or install 7-Zip and add it to PATH.", code=2)
-    if profiles is None or names is None:
-        p, n = identity()
-        profiles, names = (p if profiles is None else profiles), (n if names is None else names)
-    scrubber = Scrubber(game, staging, downloads, profiles, names)
+    p, n, c = identity()
+    scrubber = Scrubber(game, staging, downloads, p if profiles is None else profiles, n if names is None else names,
+                        c if computers is None else computers)
     stamp = time.strftime("%Y%m%d-%H%M%S", now or time.localtime())
     work = tempfile.mkdtemp(prefix="ct-report-", dir=temp_root)
     try:

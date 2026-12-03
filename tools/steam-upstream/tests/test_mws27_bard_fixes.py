@@ -237,9 +237,15 @@ def test_one_performer_per_inn_when_the_plain_load_throws():
                                  'if p.file then error("Animation file failed to load.") end end,')
     assert "mwse = { log = function() end," in script and script.rstrip().endswith('print("ok")')
     script = script.replace("mwse = { log = function() end,",
-                            "NOTES = {}; mwse = { log = function(f, ...) NOTES[#NOTES + 1] = string.format(f, ...) end,")
+                            "NOTES = {}; MWLOG = {}; mwse = { log = function(f, ...) MWLOG[#MWLOG + 1] = string.format(f, ...) end, "
+                            "Logger = { new = function() return { outputFile = true, info = function(_, f, ...) "
+                            "NOTES[#NOTES + 1] = string.format(f, ...) end } end },")
     script = script.rstrip()[:-len('print("ok")')] + '''
-assert(#NOTES >= 1 and NOTES[1]:find("expected and harmless", 1, true) and NOTES[1]:find("lutist", 1, true), tostring(NOTES[1]))
+local noted
+for _, line in ipairs(NOTES) do
+    if line:find("missing override layer", 1, true) and line:find("lutist", 1, true) then noted = true end
+end
+assert(noted and #MWLOG == 0, "the animation notice stays in the suite log")
 print("ok")
 '''
     lua(script)
@@ -251,23 +257,28 @@ def test_restore_pause_is_a_game_time_timer_with_a_slider():
     assert 'id = "restoreDelay"' in main and "createSlider" in main
 
 @need_lua
-def test_expected_animation_error_is_announced_in_mwse_log_before_it_happens():
+def test_expected_animation_notice_goes_only_to_the_suite_log():
     script = ANIM_SCRIPT.replace("DIALOGUE_ANIMATION", "true").replace("[[MOD]]", "[[" + MOD + "]]")
     head = script.split('\nfire("initialized")\n')[0]
     lua(head + r'''
 fire("initialized")
 speaker = performer("am\\am_bard2.nif", "DM_Bard_script", { 0, 0, 255 }, true)
 speaker.reference.object.name = "Raflod the Braggart"
+local notices = {}
+mwse.Logger = { new = function()
+    return { outputFile = true, info = function(_, f, ...) notices[#notices + 1] = string.format(f, ...) end }
+end }
 local orderAtThrow
-tes3.loadAnimation = function(p) if p.file then orderAtThrow = #MWLOG end calls[#calls + 1] = "load:" .. tostring(p.file or "own") end
+tes3.loadAnimation = function(p)
+    if p.file then orderAtThrow = #notices end
+    calls[#calls + 1] = "load:" .. tostring(p.file or "own")
+end
 fire("uiActivated")
-check(#MWLOG == 1 and orderAtThrow == 1, "the notice is written before the swap: " .. tostring(orderAtThrow))
-local m = MWLOG[1]
-check(m:find("NOTICE", 1, true) and m:find("Raflod the Braggart (bard)", 1, true), "it names the NPC: " .. m)
-check(m:find("'base_anim.nif'", 1, true), "it names the file: " .. m)
-check(m:find("Animation file failed to load", 1, true) and m:find("expected and harmless", 1, true)
-      and m:find("restore of the performer's own animation are unaffected", 1, true), "it says what follows is harmless: " .. m)
+check(#MWLOG == 0 and #notices == 1 and orderAtThrow == 1, "the notice is written only to the suite log before the swap")
+local m = notices[1]
+check(m:find("Raflod the Braggart (bard)", 1, true) and m:find("base_anim.nif", 1, true)
+      and m:find("missing override layer", 1, true), "the notice names the actor and animation: " .. m)
 fire("menuExit"); fireTimers()
-check(#MWLOG == 1, "the restore is not announced: it does not throw")
+check(#MWLOG == 0 and #notices == 1, "the restore does not add another notice")
 print("ok")
 ''')

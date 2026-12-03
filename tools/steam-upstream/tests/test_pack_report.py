@@ -20,6 +20,8 @@ MR = _load("mwdialog_report")
 MS = _load("mwdialog_staged")
 MP = vt.MP
 USER = "Zorbathrax"
+PC = "ZORB-RIG9"
+SID = "S-1-5-21-1111111111-2222222222-333333333-1001"
 
 pytestmark = pytest.mark.skipif(MP.find_7z() is None, reason="needs the bundled 7-Zip (tools\\7z)")
 
@@ -52,6 +54,7 @@ def world(tmp_path, monkeypatch):
         d.mkdir(parents=True)
     for var in ("USERNAME", "LOGNAME", "USER", "LNAME"):
         monkeypatch.setenv(var, USER)
+    monkeypatch.setenv("COMPUTERNAME", PC)
     monkeypatch.setenv("USERPROFILE", str(profile))
     monkeypatch.setenv("HOME", str(profile))
     put(game / "Morrowind.ini", "[Game Files]\nGameFile0=Morrowind.esm\n")
@@ -253,6 +256,15 @@ def test_longest_match_first_staging_inside_the_profile(world, monkeypatch, caps
     extract(archive, tmp_path / "x")
     log = (tmp_path / "x" / "MWSE.log").read_text(encoding="utf-8")
     assert log == "mod <STAGING>\\A\\b.lua\nprofile <USERPROFILE>\\Documents\n"
+
+
+def test_the_pc_name_and_account_id_are_scrubbed(world, monkeypatch, capsys, tmp_path):
+    put(world.game / "Data Files" / "MWSE" / "logs" / "ticker.log",
+        f"User: {SID}\nComputer: {PC}\non {PC.lower()}, not {PC}X\nntdll.dll\n")
+    archive = make(world, monkeypatch, capsys).strip()
+    extract(archive, tmp_path / "x")
+    log = (tmp_path / "x" / "MWSE-logs" / "ticker.log").read_text(encoding="utf-8")
+    assert log == f"User: <SID>\nComputer: <COMPUTERNAME>\non <COMPUTERNAME>, not {PC}X\nntdll.dll\n"
 
 
 def test_scrubber_forms_and_boundaries():

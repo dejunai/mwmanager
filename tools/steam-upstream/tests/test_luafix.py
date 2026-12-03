@@ -1296,6 +1296,20 @@ def test_apply_in_place_keeps_hard_link_and_undo_restores(tmp_path):
     assert (root / "main.lua").read_bytes() == crlf and os.path.samefile(root / "main.lua", linked)
 
 
+def test_write_in_place_puts_the_original_back_when_a_linked_write_fails(tmp_path, monkeypatch):
+    staged, live = tmp_path / "staged.lua", tmp_path / "live.lua"
+    staged.write_bytes(b"original text\n")
+    os.link(staged, live)                                    # Vortex's hard link: written in place
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        lf.write_in_place(str(staged), b"patched text, much longer than before\n")
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    assert staged.read_bytes() == b"original text\n" and os.path.samefile(staged, live)   # neither half written
+    lf.write_in_place(str(staged), b"patched\n")
+    assert live.read_bytes() == b"patched\n" and os.path.samefile(staged, live)
+
+
 def test_apply_during_staged_run_keeps_hard_link_so_the_live_copy_is_patched(tmp_path):
     """tidy --apply runs luafix inside a staged_run. Replacing the staged file broke the Vortex hard
     link into Data Files, so the live copy stayed unpatched and a later repair restored the old staged

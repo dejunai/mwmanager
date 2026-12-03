@@ -33,7 +33,10 @@ function fire(name, e)
   for _, fn in ipairs(handlers[tostring(name)] or {}) do fn(e) end
   return e
 end
-mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end, loadConfig = function() return nil end }
+mwse = { log = function() error("routine shipping log messages must stay out of MWSE.log") end,
+  Logger = { new = function()
+    return { outputFile = true, info = function(_, fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+  end }, loadConfig = function() return nil end }
 local books = {
   { id = "bk_Warehouse_log", name = "Warehouse Shipping Log" },
   { id = "AM_Warehouse_log", name = "Warehouse Shipping Log" },

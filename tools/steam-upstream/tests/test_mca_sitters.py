@@ -44,6 +44,7 @@ function fire(name, e)
   for _, h in ipairs(list) do h.fn(e) end
 end
 mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
          loadConfig = function() return nil end, saveConfig = function() end }
 function logged(text) for _, l in ipairs(logs) do if l:find(text, 1, true) then return true end end return false end
 local wanders = {}
@@ -292,6 +293,52 @@ local d2 = npc("_mca_sitbar_nord_f1", { mesh = "MCA\\MCA_AM_SitBar.nif", script 
 assert(patch.fixDrinker(d2) == "has a resting idle" and #plays == 3, "a drinker file with its own Idle is left alone")
 patch.kfCache = {}
 kfFiles[DRINKER_KEY] = MCA_DRINKER
+
+-- 7c. lost seats (Balmora, South Wall Cornerclub after South Wall_TG_Hideout's layout won: MCA's drinker
+-- 126 units from the nearest stool, in mid-air): a sitter with no seat where it was placed is moved onto
+-- the nearest free one on its floor, facing the seat's way, one per seat; none free: left and logged.
+local function seat(id, x, y, z, top, low, rz)
+  return { id = id, object = { id = id, mesh = "f\\" .. id .. ".nif", boundingBox = { max = { z = top }, min = { z = low } } },
+           position = { x = x, y = y, z = z }, orientation = { x = 0, y = 0, z = rz or 0 }, scale = 1 }
+end
+local stoolA = seat("furn_de_p_stool_01", 100, 0, 10, 20, -10, math.pi / 2)   -- floor 0, top 30
+local benchB = seat("furn_de_ex_bench_01", 0, 150, 10, 20, -10, 0)
+local upstairs = seat("furn_de_p_stool_02", 30, 0, 310, 20, -10, 0)            -- next floor up
+local plant = seat("flora_plant_01", 5, 5, 0, 40, 0, 0)
+local clubRefs = { plant, upstairs, benchB, stoolA }
+local club = cell(clubRefs)
+local floater = npc("_mca_sitbar_dunmer_f9", { mesh = "MCA\\MCA_AM_SitBar.nif", script = sitterScript, pkg = wander0,
+                    x = 0, y = 0, z = 20, cell = club })
+table.insert(clubRefs, 1, floater)
+fire("mobileActivated", { reference = floater })
+assert(math.abs(floater.position.x - 124) < 1e-6 and math.abs(floater.position.y) < 1e-6 and floater.position.z == 0,
+  "drinker 24 units in front of the stool, on the floor: " .. floater.position.x .. "," .. floater.position.y .. "," .. floater.position.z)
+assert(floater.facing == math.pi / 2, "facing the stool's way")
+assert(logged("_mca_sitbar_dunmer_f9 had no seat where it was placed (0,0,20); moved onto furn_de_p_stool_01 100 units"),
+  "latch logged")
+local floatEater = npc("_mca_sitbar_dunmer_m9", { mesh = "AM\\AM_Eater.nif", script = sitterScript, pkg = wander0,
+                       x = 0, y = 40, z = 20, cell = club })
+table.insert(clubRefs, 1, floatEater)
+assert(patch.fixSeat(floatEater) == "latched", "eater latched")
+assert(floatEater.position.x == 0 and floatEater.position.y == 150 and floatEater.position.z == 30,
+  "the stool is taken: onto the bench's top (seat-rooted eater)")
+local third = npc("_mca_sitbar_dunmer_m8", { mesh = "AM\\AM_Eater.nif", script = sitterScript, pkg = wander0,
+                  x = 10, y = 10, z = 20, cell = club })
+assert(patch.fixSeat(third) == "no seat" and third.position.x == 10 and third.position.z == 20,
+  "no free seat on its floor (the one upstairs does not count): left where it is")
+assert(logged("_mca_sitbar_dunmer_m8 has no seat where it was placed and no free one within 192 units"), "logged")
+patch.drinkerDone[floater] = nil
+patch.fixDrinker(floater)
+assert(math.abs(floater.position.x - 124) < 1e-6, "latched drinker stays put when loaded again")
+-- a seat another sitter already uses is not free
+local stoolC = seat("furn_de_p_stool_01", 0, 0, 10, 20, -10, 0)
+local seated = npc("_mca_sitbar_nord_m9", { mesh = "MCA\\MCA_AM_SitBar.nif", script = sitterScript, pkg = wander0,
+                   x = 0, y = 20, z = 0 })
+local lost = npc("_mca_sitbar_nord_m7", { mesh = "AM\\AM_Eater.nif", script = sitterScript, pkg = wander0,
+                 x = 100, y = 0, z = 0 })
+seated.cell = cell({ seated, lost, stoolC })
+lost.cell = seated.cell
+assert(patch.fixSeat(lost) == "no seat" and lost.position.x == 100, "an occupied seat is not taken")
 
 -- 8. nil pieces do not error
 local bare = npc("_mca_sitbar_orc_m2", { mesh = "AM\\AM_Eater.nif", script = sitterScript, pkg = wander0 })

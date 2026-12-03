@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Essential Indicators shows its "thread of prophecy" warning whenever an essential NPC takes damage,
 -- whoever hits them. Here the warning is held back unless the hit came from the player, a creature the
 -- player summoned, or the player's projectile or spell. Its damage handling is unchanged. Replaces part of
@@ -93,7 +95,7 @@ function this.init()
     })
     active = wrapped == true and dropped == true
     if active then
-        mwse.log("[mwpluginpatches] Essential Indicators: its essential-NPC warning shows only for the player's own hits.")
+        logInfo("[mwpluginpatches] Essential Indicators: its essential-NPC warning shows only for the player's own hits.")
     end
     return active
 end

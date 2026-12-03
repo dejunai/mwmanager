@@ -113,7 +113,8 @@ event = {
 }
 local nativeRegister = event.register
 local function trigger(name, e) e = e or {} for _, f in ipairs({ unpack(list(name)) }) do f(e) end return e end
-mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end }, }
 local menu = false
 tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }), menuMode = function() return menu end }
 tes3.player = { id = "player" }

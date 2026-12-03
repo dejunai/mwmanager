@@ -293,16 +293,6 @@ def test_restore_textures_keeps_the_lines_it_could_not_restore(df):
     assert "x.dds" in record.read_text()
 
 
-def test_both_typos_of_one_response_are_fixed(df):
-    info = rec("INFO", sub("INAM", z("1")) + sub("PNAM", z("")) + sub("NNAM", z(""))
-               + sub("DATA", struct.pack("<B3xibbbb", 0, 10, -1, -1, -1, 0))
-               + sub("NAME", b"He asked me to find his fried, Sky-Crest. He is true friend of mine."))
-    plugin(df / "AFFresh.esm", [], [rec("DIAL", sub("NAME", z("T")) + sub("DATA", b"\0")), info])
-    fix(df, ["AFFresh.esm"], "--no-follow-fix")
-    data = (df / m.PATCH_NAME).read_bytes()
-    assert b"his friend," in data and b"is a true friend" in data
-
-
 def test_a_merge_that_fails_its_check_leaves_no_temp_file(df, monkeypatch):
     plugin(df / "Base.esm", [], [misc("gold_001")])
     masters = [("Base.esm", (df / "Base.esm").stat().st_size)]

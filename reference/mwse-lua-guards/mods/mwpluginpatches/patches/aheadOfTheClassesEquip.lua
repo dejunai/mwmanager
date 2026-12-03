@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Ahead of the Classes (Danae) gives the new character class gear when chargen ends: a 0.7 s timer runs startClass(),
 -- whose addGear() adds the items and then loops pairs(tes3.player.object.inventory), calling tes3.equip on every
 -- armor, weapon and clothing stack. Equipping changes the inventory while it is walked, so the same items come round
@@ -156,7 +158,7 @@ local function guardedEquip(params, ...)
     end
     if reason then
         skipped = skipped + 1
-        mwse.log("[mwpluginpatches] Ahead of the Classes: skipped %s, slot %s: %s.", me, key, reason)
+        logInfo("[mwpluginpatches] Ahead of the Classes: skipped %s, slot %s: %s.", me, key, reason)
         return false
     end
     local result = original(params, ...)
@@ -228,7 +230,7 @@ disarm = function(reason)
         timer.start = savedStart
     end
     if reason then
-        mwse.log("[mwpluginpatches] Ahead of the Classes: %s", reason)
+        logInfo("[mwpluginpatches] Ahead of the Classes: %s", reason)
     end
 end
 
@@ -251,7 +253,7 @@ local function endPass()
     local n = skipped
     claimed = nil
     if n > 0 then
-        mwse.log("[mwpluginpatches] Ahead of the Classes: equipped %d item(s) and skipped %d repeat or occupied-slot equip call(s).",
+        logInfo("[mwpluginpatches] Ahead of the Classes: equipped %d item(s) and skipped %d repeat or occupied-slot equip call(s).",
             equipped, n)
     end
 end
@@ -265,6 +267,7 @@ end
 
 local function wrapCallback(callback)
     return function(...)
+        if not armed then return callback(...) end    -- a repeating timer keeps calling: pass-through once disarmed
         beginPass()
         return finish(pcall(callback, ...))
     end
@@ -298,7 +301,7 @@ local function arm()
     armed = true
     sawPending, afterChargen = true, nil
     startWatching()
-    mwse.log("[mwpluginpatches] Ahead of the Classes: its post-chargen equip pass fills each slot with at most one item.")
+    logInfo("[mwpluginpatches] Ahead of the Classes: its post-chargen equip pass fills each slot with at most one item.")
     return true
 end
 
@@ -329,7 +332,7 @@ function this.init()
     ready = true
     -- a game already running (unusual at initialized): arm or unload now
     if tes3.player then onLoaded() end
-    mwse.log("[mwpluginpatches] Ahead of the Classes: equip intercept will arm while chargen is pending, then unload.")
+    logInfo("[mwpluginpatches] Ahead of the Classes: equip intercept will arm while chargen is pending, then unload.")
     return true
 end
 

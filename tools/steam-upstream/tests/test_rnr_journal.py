@@ -82,7 +82,8 @@ function count(name)
   for k, l in pairs(handlers) do if k:sub(1, #prefix) == prefix then n = n + #l end end
   return n
 end
-mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end }, }
 function logged(text) for _, l in ipairs(logs) do if l:find(text, 1, true) then return true end end return false end
 mwscript = { addItem = function() mwscriptAdds = (mwscriptAdds or 0) + 1 end }
 local ITEM_PRESENT = @@ITEM@@

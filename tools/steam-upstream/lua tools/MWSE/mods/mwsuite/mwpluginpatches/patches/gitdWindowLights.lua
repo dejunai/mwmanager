@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Glow in the Dahrk (Melchior Dahrk / NullCascade) attaches a dynamic light to
 -- interior windows. If the Light attachment is cleared while the scene node is
 -- kept (a cell left and re-entered while it is still in memory),
@@ -417,7 +419,7 @@ function this.init()
     event.register(ev.referenceDeactivated or "referenceDeactivated", this.onReferenceDeactivated, { priority = this.PRIO_BEFORE })
     event.register(ev.cellChanged or "cellChanged", this.onCellChanged, { priority = this.PRIO_AFTER })
     active = true
-    mwse.log("[mwpluginpatches] Glow in the Dahrk: interior window lights are kept to one per window. Glow in the Dahrk's files are not edited.")
+    logInfo("[mwpluginpatches] Glow in the Dahrk: interior window lights are kept to one per window. Glow in the Dahrk's files are not edited.")
     return true
 end
 

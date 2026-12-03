@@ -10,6 +10,8 @@
     session, New Game is blocked until Morrowind is restarted, because MGE XE does not reset in-session.
 ]]--
 
+local logInfo = require("suitelog").info
+
 local config = require("mwexitguard.config")
 local exit = require("mwexitguard.exit")
 
@@ -100,7 +102,7 @@ local function onInitialized()
     local ok, err = pcall(function() require("mwexitguard.newgame").init() end)
     if not ok then mwse.log("[mwexitguard] New Game block did not start: %s", tostring(err)) end
 
-    mwse.log("[mwexitguard] Initialized clean fast exit protection suite tool.")
+    logInfo("[mwexitguard] Initialized clean fast exit protection suite tool.")
 end
 
 event.register("initialized", onInitialized)

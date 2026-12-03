@@ -1,5 +1,5 @@
 """CR-18: mwsoundguard names the Lua caller and the object behind a numeric id, and can watch actor loops (log
-only); mwhangwatch's memory warning is opt-in, a toast instead of a modal, and leaves one line in MWSE.log;
+only); mwhangwatch's memory warning is opt-in, a toast instead of a modal, and stays in its own log;
 mwsaveguard says when another mod swallowed a save, and drops the leftover logToMWSE key. LuaJIT, stub MWSE."""
 import os
 import re
@@ -148,7 +148,7 @@ print("OK")
 
 
 @need_lua
-def test_hangwatch_memory_warning_is_a_toast_and_one_mwse_log_line(tmp_path):
+def test_hangwatch_memory_warning_is_a_toast_and_stays_in_its_own_log(tmp_path):
     run(tmp_path, "SAVED = true\n" + HANGWATCH + r'''
 assert(#timers == 1, "the saved opt-in starts the memory timer")
 timers[1].callback()
@@ -156,9 +156,7 @@ assert(#boxes == 1, "one notice")
 local b = boxes[1]
 assert(type(b) == "table" and b.buttons == nil and b.callback == nil, "a toast has no buttons")
 assert(b.message:find("memory at 96%%"), b.message)
-local hits = 0
-for _, l in ipairs(logged) do if l:find("^%[mwhangwatch%] MEMORY WARNING: 96%% used") then hits = hits + 1 end end
-assert(hits == 1, "one line in MWSE.log")
+assert(#logged == 0, "memory warnings stay out of MWSE.log")
 print("OK")
 ''')
     assert "MEMORY WARNING" in own_log(tmp_path, "mwhangwatch.log")
@@ -319,7 +317,7 @@ assert(WBSR.blocking(), "WBSR's block stays")
 for _, l in ipairs(logged) do print(l) end
 print("OK")
 ''')
-    assert "left to WBSR" in out
+    assert "left to WBSR" not in out
 
 
 @need_lua

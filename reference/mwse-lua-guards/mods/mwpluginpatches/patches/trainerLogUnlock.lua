@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Trainer Log: the 27 training topics are added once per loaded game (on load, or when the first trainer is
 -- talked to), and UI Expansion's training menu icons are scaled every time that menu opens. The topic hook on
 -- MenuDialog is one-shot: it is registered only while the topics are still to be added and comes off once they
@@ -93,7 +95,7 @@ local function unlockTopics()
         tes3.addTopic({ topic = topic })
     end
     unlocked = true
-    mwse.log("[mwpluginpatches] Trainer Log: auto-unlocked 27 training topics.")
+    logInfo("[mwpluginpatches] Trainer Log: auto-unlocked 27 training topics.")
 end
 
 onMenuDialog = function(e)
@@ -124,7 +126,7 @@ function trainerLogUnlock.init()
     end)
 
     event.register(tes3.event.uiActivated, onMenuServiceTraining, { filter = "MenuServiceTraining", priority = -10 })
-    mwse.log("[mwpluginpatches] Trainer Log topic unlock and training icon scaling patches active.")
+    logInfo("[mwpluginpatches] Trainer Log topic unlock and training icon scaling patches active.")
 end
 
 return trainerLogUnlock

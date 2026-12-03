@@ -113,7 +113,8 @@ def _aux(tmp_path):
 
 
 def _quiet_other_writers(monkeypatch):
-    for name in ("write_collide_data", "write_ghost_statics", "write_performer_data", "write_stranded_data"):
+    for name in ("write_collide_data", "write_ghost_statics", "write_performer_data", "write_stranded_data",
+                 "write_quest_data"):
         monkeypatch.setattr(m, name, lambda *a, **k: 0)
 
 

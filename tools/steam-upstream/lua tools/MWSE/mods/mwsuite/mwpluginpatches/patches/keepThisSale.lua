@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 -- Keep This (Greguru / Diablo0987) marks inventory items so they are not dropped or sold, but its
 -- barterOffer hook only treats an item as marked when the charge and condition in the offer tile
 -- match the mark exactly. Offer tiles often have no itemData, or slightly different values, so a
@@ -206,7 +208,7 @@ function this.init()
     event.register(ev.barterOffer or "barterOffer", this.onBarterOffer, { priority = this.PRIORITY })
     event.register(ev.itemTileUpdated or "itemTileUpdated", this.onItemTileUpdated)
     active = true
-    mwse.log("[mwpluginpatches] Keep This: marked items stay out of the barter offer, and an offer that already has one is blocked.")
+    logInfo("[mwpluginpatches] Keep This: marked items stay out of the barter offer, and an offer that already has one is blocked.")
     return true
 end
 

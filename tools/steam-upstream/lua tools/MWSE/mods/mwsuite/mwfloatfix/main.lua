@@ -30,6 +30,8 @@
     shows it and can bring the last one back.
 ]]
 
+local logInfo = require("suitelog").info
+
 local CONFIG_NAME = "mwfloatfix"
 local defaults = {
     enabled      = false,
@@ -631,11 +633,11 @@ do
         end
     end
     if stale then
-        mwse.log("[mwfloatfix] mwfloatfix_data.json doesn't match %s, which %s: no items are checked until "
+        logInfo("[mwfloatfix] mwfloatfix_data.json doesn't match %s, which %s: no items are checked until "
             .. "mwdialog_check --fix (or --cell-conflicts) writes it again", stale, why)
         data = nil
     elseif not data then
-        mwse.log("[mwfloatfix] MWSE\\config\\mwfloatfix_data.json is missing: no items are checked "
+        logInfo("[mwfloatfix] MWSE\\config\\mwfloatfix_data.json is missing: no items are checked "
             .. "(mwdialog_check --fix, or --cell-conflicts, writes it)")
     end
     if data and type(data.cells) == "table" then

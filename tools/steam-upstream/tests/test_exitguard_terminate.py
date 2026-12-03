@@ -15,7 +15,7 @@ GUARD = os.path.join(SUITE, "mwexitguard")
 needs_luajit = pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not available")
 
 BOOT = r"""
-calls, logs, cdefs = {}, {}, {}
+calls, logs, suiteLogs, cdefs = {}, {}, {}, {}
 terminateWorks = true
 local function rec(name) calls[#calls + 1] = name end
 local C = {
@@ -35,7 +35,16 @@ package.loaded.ffi = {
     return { _flushall = function() rec("flush:" .. name) return 0 end }
   end,
 }
-mwse = { log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end }
+mwse = {
+  log = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+  Logger = { new = function(opts)
+    assert(opts.outputFile == "mwsuite.log")
+    return { outputFile = true, info = function(_, fmt, ...)
+      suiteLogs[#suiteLogs + 1] = string.format(fmt, ...)
+      rec("suite log")
+    end }
+  end },
+}
 function logged(text) for _, l in ipairs(logs) do if l:find(text, 1, true) then return true end end return false end
 function index(name) for i, c in ipairs(calls) do if c == name then return i end end end
 package.loaded["mwexitguard.config"] = @@CONFIG@@
@@ -61,7 +70,8 @@ def test_exit_uses_terminate_process_and_never_exit_process():
 quit("Exit Guard")
 assert(index("TerminateProcess"), "TerminateProcess must be called")
 assert(not index("ExitProcess"), "ExitProcess runs DLL teardown, which crashes in d3d8.dll")
-assert(logged("TerminateProcess") and logged("Exit Guard"))
+assert(#logs == 0 and #suiteLogs == 1)
+assert(suiteLogs[1]:find("TerminateProcess") and suiteLogs[1]:find("Exit Guard"))
 print("ok")
 """)
 
@@ -73,7 +83,8 @@ quit("qqq")
 local t = index("TerminateProcess")
 assert(index("flush:ucrtbase") and index("flush:ucrtbase") < t, "ucrt streams must be flushed first")
 assert(index("flush:msvcrt") and index("flush:msvcrt") < t, "msvcrt streams must be flushed first")
-assert(#logs == 1 and logs[1]:find("qqq", 1, true))
+assert(#logs == 0 and #suiteLogs == 1 and suiteLogs[1]:find("qqq", 1, true))
+assert(index("suite log") < t, "the notice is written before termination")
 print("ok")
 """)
 
@@ -94,9 +105,21 @@ def test_switch_off_restores_exit_process():
     run(r"""
 quit("Exit Guard")
 assert(not index("TerminateProcess") and index("ExitProcess"))
-assert(logged("via ExitProcess(0)"))
+assert(#logs == 0 and suiteLogs[1]:find("via ExitProcess(0)", 1, true))
 print("ok")
 """, config="{ enabled = true, skipDllTeardown = false }")
+
+
+@needs_luajit
+def test_log_file_failure_cannot_send_a_quit_notice_to_mwse_log():
+    run(r"""
+mwse.Logger.new = function()
+  return { info = function(_, fmt, ...) mwse.log(fmt, ...) end }
+end
+quit("Exit Guard")
+assert(#logs == 0 and #suiteLogs == 0 and index("TerminateProcess"))
+print("ok")
+""")
 
 
 @needs_luajit
@@ -114,7 +137,7 @@ print("ok")
 def test_logging_off_writes_nothing():
     run(r"""
 quit("Exit Guard")
-assert(#logs == 0 and index("TerminateProcess"))
+assert(#logs == 0 and #suiteLogs == 0 and index("TerminateProcess"))
 print("ok")
 """, config="{ enabled = true, logToMWSE = false }")
 

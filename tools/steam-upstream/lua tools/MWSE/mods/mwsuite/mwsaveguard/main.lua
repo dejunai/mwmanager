@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 local validator = require("mwsaveguard.validator")
 local travel = require("mwsaveguard.immersive_travel")
 
@@ -10,21 +12,19 @@ local defaults = {
 	enabled = false,
 	settleWindow = 5.0,
 	validateOnLoad = true,
-	copyNoticesToMWSELog = false,   -- every save's notices go to MWSE\logs\mwsaveguard.log; this copies them too
 	cleanClones = true,
 	retrySwallowedSaves = true,   -- a save another mod holds back is asked for again every second, for a while
 }
 local config = mwse.loadConfig(CONFIG_NAME, defaults)
--- an older build wrote "logToMWSE"; nothing reads it (copyNoticesToMWSELog is the switch), so it only looked
--- enabled. Drop it from the saved file once.
-if config.logToMWSE ~= nil then
+-- Drop the retired options that copied routine save notices to MWSE.log.
+if config.logToMWSE ~= nil or config.copyNoticesToMWSELog ~= nil then
 	config.logToMWSE = nil
+	config.copyNoticesToMWSELog = nil
 	pcall(mwse.saveConfig, CONFIG_NAME, config)
 end
 
 -- Routine notices (each save requested, deferred, completed) go to their own log, one per session: in MWSE.log
--- they buried everything else. Problems (a corrupt save blocked, a save that failed, a player clone) still go to
--- MWSE.log too.
+-- they buried everything else. Save failures and corrupt saves still go to MWSE.log.
 local LOG_DIR = "Data Files\\MWSE\\logs"
 local logFile, logTried = nil, false
 
@@ -41,9 +41,6 @@ local function logMsg(fmt, ...)
 	if logFile then
 		logFile:write(os.date("%H:%M:%S  "), line, "\n")
 		logFile:flush()
-	end
-	if config.copyNoticesToMWSELog or not logFile then
-		mwse.log("%s", line)
 	end
 end
 
@@ -115,7 +112,7 @@ local function onPreLoad(e)
 		-- 2. Move the save out of the way (never deleted): saves\quarantine\
 		local movedTo = quarantine(resolvedPath, saveBaseName)
 		if movedTo then
-			mwse.log("[mwsaveguard] Quarantined: '%s' -> '%s'", tostring(resolvedPath), movedTo)
+			logInfo("[mwsaveguard] Quarantined: '%s' -> '%s'", tostring(resolvedPath), movedTo)
 		else
 			mwse.log("[mwsaveguard] Could not move '%s' to quarantine; it was left where it is.", tostring(resolvedPath))
 		end
@@ -209,7 +206,7 @@ local function purgePlayerClones()
 		local ref = entry.ref
 		local refName = (ref.object and ref.object.name) or "Player"
 		local refId = (ref.baseObject and ref.baseObject.id) or (ref.id or "unknown")
-		mwse.log("[mwsaveguard] Detected duplicate player clone '%s' [%s] in %s. Disabling reference.",
+		logInfo("[mwsaveguard] Detected duplicate player clone '%s' [%s] in %s. Disabling reference.",
 			refName, refId, entry.cellName)
 
 		pcall(function()
@@ -417,54 +414,8 @@ local renamedTo = nil                   -- { filename, name } as the default-pri
 local retrying = nil                    -- a swallowed save being asked for again: { filename, name, menu, since, tries, timer }
 local RETRY_EVERY, RETRY_MAX = 1.0, 20.0       -- s
 
--- A named upvalue of a function (nil when it has none, or it is a C function).
-local function upvalue(fn, want)
-	if type(fn) ~= "function" then return nil end
-	for i = 1, 200 do
-		local n, v = debug.getupvalue(fn, i)
-		if n == nil then return nil end
-		if n == want then return v end
-	end
-end
-
--- MWSE's own event.register: the one that holds getEventTable and eventPriorities. Other mods wrap event.register
--- and keep the one they wrapped under a name of their own (mwguard: origRegister, mwhangwatch: realRegister,
--- mwpluginpatches: nativeRegister), so this follows every function upvalue, breadth first, whatever it is called,
--- until it finds the one with both. (A wrapper's unregister / isRegistered upvalues have getEventTable but not
--- eventPriorities, so they are passed over.)
-local function coreRegister(start)
-	local queue, seen, head = { start }, {}, 1
-	while head <= #queue and head <= 64 do
-		local fn = queue[head]
-		head = head + 1
-		if type(fn) == "function" and not seen[fn] then
-			seen[fn] = true
-			if upvalue(fn, "getEventTable") and upvalue(fn, "eventPriorities") then return fn end
-			for i = 1, 200 do
-				local n, v = debug.getupvalue(fn, i)
-				if n == nil then break end
-				if type(v) == "function" and not seen[v] then queue[#queue + 1] = v end
-			end
-		end
-	end
-	return nil
-end
-
--- { {fn, priority} } of an event's callbacks, highest priority first, read from MWSE's event table (empty when it
--- can't be read)
-local function eventHandlers(name)
-	local out = {}
-	pcall(function()
-		local register = coreRegister(event.register)
-		if not register then return end
-		local general = upvalue(upvalue(register, "getEventTable"), "generalEvents")
-		local priorities = upvalue(register, "eventPriorities") or {}
-		for _, cb in ipairs(general and general[name] or {}) do
-			out[#out + 1] = { fn = cb, priority = priorities[cb] }
-		end
-	end)
-	return out
-end
+local events = require("mwsaveguard.events")
+local eventHandlers = events.handlers
 
 local function saveHandlers()
 	local out = {}
@@ -533,7 +484,6 @@ retryTick = function()
 		retrying = nil
 		logMsg("[mwsaveguard] Gave up on save '%s' after %.0f s: another mod kept holding it back.", tostring(r.filename), RETRY_MAX)
 		if travel.isImmersiveTraveling(eventHandlers("save")) then
-			mwse.log("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
 			logMsg("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
 			return
 		end
@@ -585,6 +535,15 @@ local function checkSaveReached()
 	local renamed = renamedTo
 	renamedTo = nil
 	if not missed then return end
+	if travel.isImmersiveTraveling(eventHandlers("save")) then
+		logMsg("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
+		if travel.isAutosaveRequest(missed) then
+			logMsg("[mwsaveguard] The blocked save was an autosave during travel; leaving it to pass without a retry.")
+		else
+			logMsg("[mwsaveguard] The blocked save was a player save during travel; leaving it to pass without a retry.")
+		end
+		return
+	end
 	local handlers = saveHandlers()
 	local asked = tostring(missed.filename or missed.name or "save")
 	local renamers
@@ -599,16 +558,6 @@ local function checkSaveReached()
 		#handlers > 0 and table.concat(handlers, "; ") or "(MWSE's event table could not be read)")
 	logMsg("[mwsaveguard] Save swallowed by another mod: file='%s' (requested name; renamers reached: %s) (handlers: %s)",
 		asked, renamers, #handlers > 0 and table.concat(handlers, "; ") or "?")
-	if travel.isImmersiveTraveling(eventHandlers("save")) then
-		mwse.log("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
-		logMsg("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
-		if travel.isAutosaveRequest(missed) then
-			logMsg("[mwsaveguard] The blocked save was an autosave during travel; leaving it to pass without a retry.")
-		else
-			logMsg("[mwsaveguard] The blocked save was a player save during travel; leaving it to pass without a retry.")
-		end
-		return
-	end
 	startRetry(missed)
 end
 
@@ -698,14 +647,6 @@ event.register(tes3.event.modConfigReady, function()
 	})
 
 	page:createOnOffButton({
-		label = "Also copy save notices to MWSE.log",
-		description = "Every save's routine notices (requested, waiting, done) go to "
-			.. "Data Files\\MWSE\\logs\\mwsaveguard.log. This copies them to MWSE.log too. Problems (a damaged "
-			.. "save stopped, a failed save, a copy of your character removed) always go to MWSE.log.",
-		variable = mwse.mcm.createTableVariable({ id = "copyNoticesToMWSELog", table = config }),
-	})
-
-	page:createOnOffButton({
 		label = "Ask again for a save another mod held back",
 		description = "Another mod can stop a save without a word (abot's WBSR does while a voice line plays). On: "
 			.. "the save is asked for again every second for up to 20 seconds and you get a short note; the "
@@ -745,4 +686,4 @@ end)
 -- already taken (mwplainpaperfix).
 ----------------------------------------------------------------------------------------------------
 
-mwse.log("[mwsaveguard] Initialized successfully. Core save integrity and settling delay active.")
+logInfo("[mwsaveguard] Initialized successfully. Core save integrity and settling delay active.")

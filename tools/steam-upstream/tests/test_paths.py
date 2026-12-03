@@ -13,6 +13,28 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import mwdialog_paths as P                       # noqa: E402
 
 
+def test_relative_to_matches_relpath(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = Path("Assets")
+    paths = [
+        root / "Meshes" / "MixedCase.nif",
+        root.absolute() / "é.dds",
+        root,
+        Path("Assets-old") / "file",
+        root / ".." / "elsewhere",
+        root.absolute().parent / "ASSETS" / "file",
+        os.path.join(str(root), "nested", "..", "file"),
+    ]
+    if os.name == "nt":
+        paths.append("Assets/Meshes/file.dds ")
+    for base in (root, root.absolute(), Path(tmp_path.anchor)):
+        relative = P.relative_to(base)
+        for path in paths:
+            assert relative(path) == os.path.relpath(path, base)
+    with pytest.raises(ValueError):
+        P.relative_to(root)("")
+
+
 # ------------------------------------------------------------------------------------ lint
 
 # Production code and docs (not tests, not git, not tool binaries).

@@ -1,3 +1,5 @@
+
+local logInfo = require("suitelog").info
 local config = require("mwpluginpatches.config")
 
 local pandsfixes = {}
@@ -134,7 +136,7 @@ local function check()
             local v, why = detectGuards(tes3.player.cell)
             if v > 0 then
                 callCell.value = v
-                mwse.log("[mwpluginpatches] %s: %s guards (%s)", tes3.player.cell.id, NAMES[v], why)
+                logInfo("[mwpluginpatches] %s: %s guards (%s)", tes3.player.cell.id, NAMES[v], why)
             end
         end
         if running and callCell.value == 0 then
@@ -143,7 +145,7 @@ local function check()
             local putBack = global("ABM_PutItBack")
             if putBack and putBack.value ~= 3 then putBack.value = 0 end
             running = false
-            mwse.log("[mwpluginpatches] stopped %s (no guards for %s)", name,
+            logInfo("[mwpluginpatches] stopped %s (no guards for %s)", name,
                 tes3.player and tes3.player.cell.id or "?")
             timer.start({
                 type = timer.real,
@@ -159,7 +161,7 @@ local function check()
                 duration = 1.0,
                 callback = function()
                     if not guardNearby() and fadeBackIn() then
-                        mwse.log("[mwpluginpatches] %s ended with no guard; fading in", name)
+                        logInfo("[mwpluginpatches] %s ended with no guard; fading in", name)
                     end
                 end
             })
@@ -220,7 +222,7 @@ function pandsfixes.init()
 
     event.register(tes3.event.infoFilter, onInfoFilter)
 
-    mwse.log("[mwpluginpatches] Privileges & Services guard call, fade, and target-topic filter active.")
+    logInfo("[mwpluginpatches] Privileges & Services guard call, fade, and target-topic filter active.")
 end
 
 return pandsfixes

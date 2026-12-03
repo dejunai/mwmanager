@@ -153,3 +153,46 @@ def test_double_rank_prefers_the_same_object_to_a_renamed_copy():
     same = _rank(o, ("a", 30.0, 0.0, 0.0, None, "t", (0.0, 0.0, 0.0), 1.0), 900.0, tag_of, model_of)
     renamed = _rank(o, ("b", 1.0, 0.0, 0.0, None, "t", (0.0, 0.0, 0.0), 1.0), 1.0, tag_of, model_of)
     assert same is not None and renamed is not None and same < renamed
+
+# ------------------------------------------------------------ unrelated objects that may clip: moved, never hidden
+def _overlaps(tmp_path, a_refs, b_refs):
+    """[(item to move, x, y, z, its plugin, what it may clip, that plugin)] as --cell-conflicts lists them."""
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    size = len(plugin(data / "Master.esm", [], _objects() + [_cell()]))
+    plugin(data / "A.esp", [("Master.esm", size)], [_cell(*[_ref(i + 1, *r) for i, r in enumerate(a_refs)])])
+    plugin(data / "B.esp", [("Master.esm", size)], [_cell(*[_ref(i + 1, *r) for i, r in enumerate(b_refs)])])
+    order = ["Master.esm", "A.esp", "B.esp"]
+    (tmp_path / "Morrowind.ini").write_text("[Game Files]\n" + "".join(f"GameFile{i}={n}\n" for i, n in enumerate(order)))
+    m.write_load_order(str(tmp_path), order, "test")
+    args = types.SimpleNamespace(data_dir=str(data), dry_run=True, ini=str(tmp_path / "Morrowind.ini"), fix=False)
+    ctx = m.run_cell_conflicts(args, [(n, str(data / n)) for n in order], collect=True)
+    return sorted((mv[0].lower(), mv[1], mv[2], mv[3], mv[4], ot[0].lower(), ot[4])
+                  for pairs in ctx["overlaps"]().values() for mv, ot in pairs)
+
+
+def test_a_helm_beside_an_anvil_is_a_candidate_to_move(tmp_path):
+    # the earlier mod's helm moves (the anvil is a fixture), never hidden
+    got = _overlaps(tmp_path, [("adamantium_helm", 0.0, 0.0, 0.0)], [("sb_smith", 12.0, 0.0, -6.0)])
+    assert got == [("adamantium_helm", 0, 0, 0, "A.esp", "sb_smith", "B.esp")]
+
+
+def test_of_two_loose_items_the_later_mods_one_moves(tmp_path):
+    got = _overlaps(tmp_path, [("misc_com_bottle_01", 0.0, 0.0, 0.0)], [("adamantium_helm", 20.0, 0.0, 0.0)])
+    assert got == [("adamantium_helm", 20, 0, 0, "B.esp", "misc_com_bottle_01", "A.esp")]
+
+
+def test_fixtures_far_items_and_doubles_are_not_candidates(tmp_path):
+    got = _overlaps(tmp_path,
+                    [("flora_ivy_01", 0.0, 0.0, 0.0), ("misc_com_bottle_01", 500.0, 0.0, 0.0),
+                     ("adamantium_helm", 900.0, 0.0, 0.0)],
+                    [("furn_com_rm_shelf_01", 10.0, 0.0, 0.0),            # two fixtures: nothing moves
+                     ("misc_com_bottle_01", 502.0, 0.0, 0.0),             # a double: hidden, not moved
+                     ("sb_smith", 1000.0, 0.0, 0.0)])                     # 100 units away: not near
+    assert got == []
+
+
+def test_ivy_is_never_what_an_item_clips(tmp_path):
+    # Vibrant Ivy's ivy beside South Wall's bread: the ivy's box is mostly air
+    got = _overlaps(tmp_path, [("flora_ivy_01", 0.0, 0.0, 0.0)], [("misc_com_bottle_01", 10.0, 0.0, 0.0)])
+    assert got == []

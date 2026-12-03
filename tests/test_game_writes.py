@@ -244,15 +244,21 @@ class BackupsStayOutOfTheGame(unittest.TestCase):
         def upstream(args, *rest):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('{"cells": {}}', encoding="utf-8")
+        args = types.SimpleNamespace(data_dir=str(self.data))
         with mock.patch.object(self.m, "_upstream_write_collide_data", upstream):
-            self.m.write_collide_data(types.SimpleNamespace(data_dir=str(self.data)), [], {}, {}, {}, {}, {}, {})
+            self.m.write_collide_data(args, [], {}, {}, {}, {}, {}, {})
+        self.m.write_quest_data(args, [])
+        quest_data = self.data / "MWSE" / "config" / self.m.QUESTS_DATA
+        self.assertTrue(quest_data.is_file())
         entries, _problems = journal.entries()
-        self.assertEqual((entries[-1]["path"], entries[-1]["tag"]),
-                         ("Data Files/MWSE/config/mwcollide_data.json", "mwse-data"))
+        self.assertEqual([(entry["path"], entry["tag"]) for entry in entries],
+                         [("Data Files/MWSE/config/mwcollide_data.json", "mwse-data"),
+                          ("Data Files/MWSE/config/mwpluginpatches_quests.json", "mwse-data")])
         plan = journal.plan_rollback(self.game)
         self.assertEqual(plan["unexplained"], [])
         journal.execute_rollback(self.game, plan)
         self.assertFalse(target.exists())
+        self.assertFalse(quest_data.exists())
 
     def test_unused_original_that_is_needed_again_is_moved_back(self):
         import mwmanager_journal
@@ -474,6 +480,9 @@ class MwseCoreOriginalsStayInTheInstall(unittest.TestCase):
         nested = self.mwse / "mods" / "mwsuite"
         (nested / "mwfloatfix").mkdir(parents=True)
         (nested / "mwfloatfix" / "stale.lua").write_text("-- stale nested\n", encoding="utf-8")
+        soundfix = nested / "mwsoundfix" / "main.lua"
+        soundfix.parent.mkdir()
+        soundfix.write_text("-- retired sound repair\n", encoding="utf-8")
         (nested / "personalmod").mkdir()
         (nested / "personalmod" / "main.lua").write_text("-- private\n", encoding="utf-8")
         (self.mwse / "mods" / "mouseBleedFix").mkdir(parents=True)
@@ -491,8 +500,12 @@ class MwseCoreOriginalsStayInTheInstall(unittest.TestCase):
         live = sorted(p.name for p in (self.mwse / "mods").iterdir())
         names = sorted(p.name for p in (suite / "mods").iterdir())
         self.assertEqual(live, sorted(["mwsuite", "mouseBleedFix", "somemod"]))
-        self.assertEqual(sorted(p.name for p in (self.mwse / "mods" / "mwsuite").iterdir()),
-                         sorted(names + ["mwmanagermenu", "main.lua", "personalmod"]))
+        shared_files = ["ownmods.json", "suitelistpages.lua", "suitelog.lua"]
+        self.assertEqual(sorted(p.name for p in nested.iterdir()),
+                         sorted(names + ["mwmanagermenu", "main.lua", "personalmod"] + shared_files))
+        vendored_suite = ROOT / "tools" / "steam-upstream" / "lua tools" / "MWSE" / "mods" / "mwsuite"
+        for name in shared_files:
+            self.assertEqual((nested / name).read_bytes(), (vendored_suite / name).read_bytes(), name)
         menu = ROOT / "reference" / "mwmanager-menu"
         self.assertEqual((menu / "mods" / "mwmanagermenu" / "main.lua").read_bytes(),
                          (self.mwse / "mods" / "mwsuite" / "mwmanagermenu" / "main.lua").read_bytes())
@@ -506,6 +519,9 @@ class MwseCoreOriginalsStayInTheInstall(unittest.TestCase):
         self.assertTrue((backups / "MWManager" / "off" / "legacy-standalone" / "mwinfoloop" / "main.lua").is_file())
         self.assertTrue((backups / "mwquickfixes" / "main.lua").is_file())
         self.assertTrue((backups / "mwplainpaperfix" / "main.lua").is_file())
+        self.assertEqual((backups / "mwsoundfix" / "main.lua").read_text("utf-8"), "-- retired sound repair\n")
+        self.assertTrue((nested / "mwscriptfix" / "main.lua").is_file())
+        self.assertFalse(soundfix.exists())
         self.assertTrue((backups / "mwfloatfix" / "old_module.lua").is_file())
         self.assertTrue((backups / "mwfloatfix-2" / "stale.lua").is_file())
         self.assertEqual((nested / "personalmod" / "main.lua").read_text("utf-8"), "-- private\n")
@@ -527,6 +543,8 @@ class MwseCoreOriginalsStayInTheInstall(unittest.TestCase):
         self.assertTrue((self.mwse / "mods" / "MWManager" / "main.lua").is_file())
         self.assertTrue((self.mwse / "mods" / "mwplainpaperfix" / "main.lua").is_file())
         self.assertTrue((nested / "mwfloatfix" / "stale.lua").is_file())
+        self.assertTrue(soundfix.is_file())
+        self.assertFalse((nested / "suitelog.lua").exists())
         self.assertFalse((self.data / "mwmanagermenu-metadata.toml").exists())
 
     def test_dry_run_writes_nothing(self):
@@ -553,6 +571,27 @@ class MwseCoreOriginalsStayInTheInstall(unittest.TestCase):
             self.assertEqual(self.m.install_mwse_lua_guards(args), 2)
         self.assertIn("Vortex still stages", err.getvalue())
         self.assertFalse((self.mwse / "mods" / "mwsuite").exists())
+
+    def test_retired_nested_soundfix_is_not_moved_out_of_vortex_deployment(self):
+        staging = Path(self.tmp.name) / "vortex"
+        rel = Path("MWSE") / "mods" / "mwsuite" / "mwsoundfix" / "main.lua"
+        staged = staging / "suite" / rel
+        staged.parent.mkdir(parents=True)
+        staged.write_text("-- staged", encoding="utf-8")
+        deployed = self.data / rel
+        deployed.parent.mkdir(parents=True)
+        os.link(staged, deployed)
+        (self.data / "vortex.deployment.json").write_text(json.dumps({
+            "stagingPath": str(staging),
+            "files": [{"source": "suite", "relPath": str(rel)}],
+        }), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.m.install_mwse_lua_guards(types.SimpleNamespace(
+                data_dir=str(self.data), dry_run=False)), 2)
+        self.assertIn("Remove the retired mod from that package and redeploy", " ".join(err.getvalue().split()))
+        self.assertTrue(os.path.samefile(staged, deployed))
+        self.assertFalse((deployed.parents[1] / "mwscriptfix").exists())
 
 
 class LuaSuiteIsTheUsersCopy(unittest.TestCase):

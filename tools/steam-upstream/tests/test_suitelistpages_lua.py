@@ -2,7 +2,7 @@
 mwfloatfix, mwcollide and mwstranded group by plugin (header), cell (bulleted, indented) and object (indented
 further, no bullet); mwperformers groups by cell (header) with each performer bulleted under it and its plugin
 after it, under a note that one bard per place is picked at random each playthrough. 100 objects to a page with
-Previous/Next and Page X of Y, as mwsoundfix's page does. The file is read only when the page is opened, and
+Previous/Next and Page X of Y, as mwscriptfix's page does. The file is read only when the page is opened, and
 the parse is kept until the file changes.
 Every string is ASCII: the indents are label borders (borderLeft), never no-break spaces, whose UTF-8 lead byte
 the game's fonts draw as a letter. test_mwsuite_ui_strings_are_ascii checks the whole suite."""
@@ -337,7 +337,7 @@ print("ok")
 
 
 @need_lua
-def test_performers_page_by_cell_with_the_random_bard_note(tmp_path):
+def test_performers_page_by_cell_lists_only_shared_places(tmp_path):
     with open(os.path.join(SUITE, "mwperformers", "main.lua"), encoding="utf-8") as f:
         src = f.read()
     assert "picked at random" in src and "playthrough" in src and "byCell = true" in src
@@ -348,15 +348,14 @@ def test_performers_page_by_cell_with_the_random_bard_note(tmp_path):
 assert(p.label == "Listed Performers")
 assert(p.infos[1].text:find("picked at random", 1, true) and p.infos[1].text:find("playthrough", 1, true),
   "the note is the first thing on the page")
-assert(p.infos[2].text:find("3 performer%(s%) in 2 place%(s%), from 3 plugin%(s%)"), p.infos[2].text)
+assert(p.infos[2].text:find("2 performer%(s%) in 1 place%(s%) with more than one, from 2 plugin%(s%)"), p.infos[2].text)
 assert(p.infos[3].text == "Page 1 of 1")
-assert(#g == 2 and g[1].label == "Balmora, eight plates (2)" and g[2].label == "Hut (1)", g[1].label)
+assert(#g == 1 and g[1].label == "Balmora, eight plates (2)", "the hut has one performer: not listed")
 local want = table.concat({
   "16|- Hlora (hlora_id) - animated_morrowind - danaes edits - vv.esp",
   "16|- merthierry - morrowind.esm",
 }, "\n")
 assert(joined(g[1]) == want, joined(g[1]))
-assert(joined(g[2]) == "16|- drummer - A.esp", joined(g[2]))
 print("ok")
 """), tmp_path)
 

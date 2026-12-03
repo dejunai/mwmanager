@@ -15,6 +15,8 @@
     A real Data Files\MWSE\mods\MWCA\interop.lua is left alone. By dejunai.
 ]]
 
+local logInfo = require("suitelog").info
+
 local this = {}
 local stub
 
@@ -31,7 +33,7 @@ function this.init()
         return stub
     end
     if this.realInteropPresent() then
-        mwse.log("[mwpluginpatches] MWCA interop file already present; not injecting a stub.")
+        logInfo("[mwpluginpatches] MWCA interop file already present; not injecting a stub.")
         return nil
     end
     stub = {}
@@ -39,7 +41,7 @@ function this.init()
         return stub
     end
     package.loaded["MWCA.interop"] = stub
-    mwse.log("[mwpluginpatches] MWCA interop stub active (Animated Containers addons can register meshes).")
+    logInfo("[mwpluginpatches] MWCA interop stub active (Animated Containers addons can register meshes).")
     return stub
 end
 

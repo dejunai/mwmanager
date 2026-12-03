@@ -52,8 +52,8 @@ category:createSlider({
 })
 
 category:createYesNoButton({
-    label = "Log Interceptions to MWSE.log",
-    description = "Writes each caught move, and where it sent you, to MWSE.log.",
+    label = "Log interceptions",
+    description = "Writes each caught move to MWSE\\logs\\mwsuite.log.",
     variable = mwse.mcm.createTableVariable({ id = "logToMWSE", table = config }),
 })
 

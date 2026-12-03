@@ -60,8 +60,8 @@ def test_sync_runs_after_clean_and_generated_patches(tmp_path, monkeypatch):
 
     monkeypatch.setattr(m, "sync_master_sizes_now", spy_sync)
     monkeypatch.setattr(m, "run_multipatch", lambda *a, **k: order.append("multipatch"))
-    import mwdialog_soundfix as sf
-    monkeypatch.setattr(sf, "run_soundfix", lambda *a, **k: order.append("soundfix") or 0)
+    import mwdialog_scriptfix as sf
+    monkeypatch.setattr(sf, "run_scriptfix", lambda *a, **k: order.append("scriptfix") or 0)
     real_cc = m.run_cell_conflicts
     def spy_cc(*a, **k):
         if k.get("aux_only"):
@@ -75,6 +75,6 @@ def test_sync_runs_after_clean_and_generated_patches(tmp_path, monkeypatch):
     assert rc in (0, 1)
     assert "sync" in order
     assert order[-1] == "sync"
-    assert order.index("soundfix") < order.index("sync")
+    assert order.index("scriptfix") < order.index("sync")
     assert order.index("multipatch") < order.index("sync")
     assert order.index("aux") < order.index("sync")
