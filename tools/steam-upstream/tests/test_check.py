@@ -260,7 +260,8 @@ def _long_args(tmp_path, df, **kw):
     return argparse.Namespace(**a)
 
 
-def test_M3_long_id_renamed_in_cell_references(tmp_path):
+def test_M3_long_id_renamed_in_cell_references(tmp_path, monkeypatch):
+    monkeypatch.setattr(m.FixReview, "approve", lambda *_args: True)
     df = game(tmp_path)
     long_id = "a_very_long_object_identifier_xyz_123"
     p = df / "A.esp"

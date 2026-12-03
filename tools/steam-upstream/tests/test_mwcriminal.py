@@ -711,7 +711,7 @@ config.sneakToSteal = true
 reset()
 local protected = item(tes3.objectType.book, { bookType = 1, text = "", owner = who.object })
 check(activate(protected) == false and #added == 0, "the theft protection still takes precedence")
-heldKey = 29                                            -- Left Ctrl, the steal-standing key
+heldKey = tes3.scanCode.k                               -- hold the shared key while standing
 reset()
 local onShelf = item(tes3.objectType.miscItem, { id = "cup_high", owner = who.object })
 check(activate(onShelf) == nil, "holding the steal-standing key takes an owned item standing")
@@ -719,6 +719,23 @@ heldKey = nil
 reset()
 check(activate(item(tes3.objectType.miscItem, { id = "cup_high2", owner = who.object })) == false,
   "without it, sneaking is still needed")
+local inspector = require("mwcriminal.inspectorUI")
+local opened, closed = 0, 0
+inspector.open = function() opened = opened + 1 end
+inspector.close = function() closed = closed + 1 end
+handlers.keyDown({ keyCode = tes3.scanCode.k })
+check(opened == 0, "shared key does not open the inspector while standing")
+sneak(true)
+handlers.keyDown({ keyCode = tes3.scanCode.k })
+check(opened == 1, "shared key opens the inspector while sneaking")
+tes3ui.findMenu = function(id) if id == "mwcriminal:DetectionInspector" then return {} end end
+sneak(false)
+handlers.keyDown({ keyCode = tes3.scanCode.k })
+check(closed == 1, "the key still closes an open inspector")
+tes3ui.findMenu = function() return nil end
+config.inspectorKey.keyCode = 31
+handlers.keyDown({ keyCode = 31 })
+check(opened == 2, "a separately bound inspector still works while standing")
 ''')
 
 

@@ -171,21 +171,28 @@ local function clashCheck(p, name, override)
     return true
 end
 
-sub.add = function(p, rest)
-    local name, tail = rest:match("^(%S+)%s*(.*)$")
-    if not name then p("usage: alias add <name> [--override] <lua...>") return end
-    name = name:lower()
-    local override = false
-    if tail:match("^%-%-override%s") then override = true tail = tail:gsub("^%-%-override%s+", "") end
+function user.addInline(p, name, code, override)
+    if not config.userScripts.on then p(user.OFF_MESSAGE) return false end
+    name = name:match("^%s*(.-)%s*$"):lower()
     local ok, msg = user.validName(name)
-    if not ok then p(msg) return end
-    if store.get(name) then p(name .. " is already a user command; use alias edit") return end
-    if not clashCheck(p, name, override) then return end
-    if tail == "" then p("usage: alias add <name> [--override] <lua...>") return end
-    if not checkCode(p, name, tail) then return end
-    store.put(name, { code = tail, aliases = {}, args = {}, description = "", context = "lua", needsGame = true,
+    if not ok then p(msg) return false end
+    if store.get(name) then p(name .. " is already a user command; use alias edit") return false end
+    if not clashCheck(p, name, override) then return false end
+    if not code:find("%S") then p("Enter a Lua snippet first.") return false end
+    if not checkCode(p, name, code) then return false end
+    store.put(name, { code = code, aliases = {}, args = {}, description = "", context = "lua", needsGame = true,
                       on = true, override = override or nil })
-    saveAndReload(p, "added " .. name)
+    if saveAndReload(p, "added " .. name) then return true end
+    store.remove(name)
+    return false
+end
+
+sub.add = function(p, rest)
+    local name, code = rest:match("^(%S+)%s*(.*)$")
+    local override = code and code:match("^%-%-override%s") ~= nil
+    if override then code = code:gsub("^%-%-override%s+", "") end
+    if not name or code == "" then p("usage: alias add <name> [--override] <lua...>") return end
+    user.addInline(p, name, code, override)
 end
 
 sub.file = function(p, rest)

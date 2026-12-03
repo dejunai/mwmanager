@@ -15,6 +15,7 @@ mwmanager_disabled.txt
 mwmanager_added_masters.json
 mwmanager_cell_winners.txt
 mwmanager_conflict_answers.json
+mwmanager_fix_answers.json
 mwmanager_rules.txt
 mwmanager_conflict_blacklist.txt
 mwmanager_state_owner.json

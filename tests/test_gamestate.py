@@ -29,12 +29,14 @@ class GameStateTests(unittest.TestCase):
     def test_another_game_starts_clean_and_the_first_comes_back(self):
         self.assertIsNone(gamestate.use_game(self.manager, self.steam))        # first use: adopted as it is
         self.write("mwmanager_conflict_answers.json", "{\"steam\": 1}")
+        self.write("mwmanager_fix_answers.json", '{"repair": "keep"}')
         self.write("mwmanager_rules.txt", "[Order]\nsteam.esp\n")
         self.write("outputs/fomod_answers/nexus_1.json", "{}")
         self.write("mwmanager_core_addons.json", "{}")                        # MWManager's own: never moved
 
         self.assertIn("fresh start", gamestate.use_game(self.manager, self.gog))
         self.assertFalse((self.manager / "mwmanager_conflict_answers.json").exists())
+        self.assertFalse((self.manager / "mwmanager_fix_answers.json").exists())
         self.assertFalse((self.manager / "mwmanager_rules.txt").exists())
         self.assertFalse((self.manager / "outputs" / "fomod_answers").exists())
         self.assertTrue((self.manager / "mwmanager_core_addons.json").exists())
@@ -43,6 +45,7 @@ class GameStateTests(unittest.TestCase):
         self.assertIsNone(gamestate.use_game(self.manager, self.gog))          # same game: nothing moves
         gamestate.use_game(self.manager, self.steam)
         self.assertEqual((self.manager / "mwmanager_rules.txt").read_text(encoding="utf-8"), "[Order]\nsteam.esp\n")
+        self.assertEqual((self.manager / "mwmanager_fix_answers.json").read_text(encoding="utf-8"), '{"repair": "keep"}')
         self.assertTrue((self.manager / "outputs" / "fomod_answers" / "nexus_1.json").exists())
         gamestate.use_game(self.manager, self.gog)
         self.assertEqual((self.manager / "mwmanager_rules.txt").read_text(encoding="utf-8"), "[Order]\ngog.esp\n")

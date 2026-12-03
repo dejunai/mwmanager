@@ -1,5 +1,6 @@
 """MWManager's own versions of the 2026-11-22 audit's fixes: no repair, rename, clean-up or restore loses a file."""
 import argparse
+import json
 import os
 import shutil
 import struct
@@ -54,12 +55,91 @@ class AuditFixes(unittest.TestCase):
         state = mwmanager_upstream.use_manager_dir(self.manager)
         state.__enter__()
         self.addCleanup(state.__exit__, None, None, None)
+        self.addCleanup(self.ah.close_caches)
         owner = mock.patch.object(m, "asset_owner_folder", return_value=(None, None))
         owner.start()
         self.addCleanup(owner.stop)
 
     def kept(self, data):
         return [p for p in self.base.rglob("*") if p.is_file() and p.read_bytes() == data]
+
+    def test_gui_defers_content_repairs_and_replays_console_answers(self):
+        body = sub(b"NAME", b"owner\0") + sub(b"NPCO", struct.pack("<i32s", 1, b"missing_item"))
+        path = self.data / "Mod.esp"
+        original = plugin(path) + rec(b"NPC_", body)
+        put(path, original)
+        answers = self.manager / "mwmanager_fix_answers.json"
+        args = [str(self.data), "--plugins", path.name, "--only", path.name, "--fix", "--yes",
+                "--no-vortex", "--no-archive-lookup", "--no-sounds"]
+        with mock.patch.dict(os.environ, {"MWMANAGER_CONFLICT_GUI": "1"}), \
+                mock.patch("builtins.input", side_effect=AssertionError("GUI tried to read from the console")):
+            self.m.main(args)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(answers.exists())
+
+        with mock.patch.dict(os.environ, {"MWMANAGER_CONFLICT_GUI": "0"}), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                mock.patch.object(sys.stdout, "isatty", return_value=True), \
+                mock.patch("builtins.input", return_value="a") as prompt:
+            self.m.main(args)
+        prompt.assert_called_once()
+        self.assertNotIn(b"missing_item", path.read_bytes())
+        self.assertEqual(list(json.loads(answers.read_text(encoding="utf-8")).values()), ["apply"])
+        self.assertFalse((self.data.parent / "mwdialog_fix_answers.json").exists())
+
+        put(path, original)
+        self.m.forget_cached(str(path))
+        with mock.patch.dict(os.environ, {"MWMANAGER_CONFLICT_GUI": "1"}), \
+                mock.patch("builtins.input", side_effect=AssertionError("GUI asked for a saved answer")):
+            self.m.main(args)
+        self.assertNotIn(b"missing_item", path.read_bytes())
+
+        reset = [str(self.data), "--discard-fix-answers"]
+        self.assertEqual(self.m.main(reset + ["--dry-run"]), 0)
+        self.assertTrue(answers.exists())
+        with self.assertRaises(SystemExit) as invalid:
+            self.m.main([str(self.base / "missing"), "--discard-fix-answers"])
+        self.assertEqual(invalid.exception.code, 2)
+        self.assertTrue(answers.exists())
+        self.assertEqual(self.m.main(reset), 0)
+        self.assertFalse(answers.exists())
+
+    def test_filtered_fix_skips_global_cell_repairs(self):
+        path = self.data / "Mod.esp"
+        plugin(path)
+        with mock.patch.object(self.m, "fix_doubled", return_value=[]) as doubled, \
+                mock.patch.object(self.m, "fix_cell_winners") as winners, \
+                mock.patch.object(self.m, "retire_performers_patch") as retire:
+            self.m.main([str(self.data), "--plugins", path.name, "--only", path.name,
+                         "--fix", "--yes", "--no-vortex", "--no-archive-lookup", "--no-sounds"])
+        doubled.assert_not_called()
+        winners.assert_not_called()
+        retire.assert_not_called()
+
+    def test_dry_run_does_not_replace_csv(self):
+        path = self.data / "Mod.esp"
+        plugin(path)
+        report = self.base / "report.csv"
+        put(report, b"previous report\n")
+        self.m.main([str(self.data), "--plugins", path.name, "--no-vortex", "--no-archive-lookup", "--no-sounds",
+                     "--dry-run", "--csv", str(report)])
+        self.assertEqual(report.read_bytes(), b"previous report\n")
+
+    def test_master_size_repair_requires_opt_in_and_keeps_a_backup(self):
+        master = self.data / "Master.esm"
+        master_data = plugin(master)
+        path = self.data / "Mod.esp"
+        header = sub(b"HEDR", b"\0" * 300) + sub(b"MAST", b"Master.esm\0")
+        original = rec(b"TES3", header + sub(b"DATA", struct.pack("<Q", len(master_data) - 1)))
+        put(path, original)
+        args = [str(self.data), "--plugins", master.name, path.name, "--only", path.name,
+                "--fix", "--yes", "--no-vortex", "--no-archive-lookup", "--no-sounds"]
+        self.assertEqual(self.m.main(args), 0)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.m.main(args + ["--sync-master-sizes"]), 0)
+        self.assertEqual(path.read_bytes(), rec(b"TES3", header + sub(b"DATA", struct.pack("<Q", len(master_data)))))
+        self.assertTrue(any(Path(backup).read_bytes() == original for backup in self.m.backup_candidates(str(path))))
+        self.assertEqual(master.read_bytes(), master_data)
 
     def test_tidy_backup_keeps_an_updated_original(self):
         root = self.base / "staging" / "Mod"

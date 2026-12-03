@@ -200,7 +200,7 @@ class AssetCache:
 
     def __init__(self, game_dir):
         self.game_dir = game_dir
-        self.path = MP.cache_path(game_dir, CACHE_DB)  # never the game folder itself (a dry run writes it)
+        self.path = MP.cache_path(game_dir, CACHE_DB)
         self.d = {}                  # key -> [stamp, result as JSON text]
         self._dec = {}               # key -> result, decoded on first use
         self._dirty = {}             # key -> (stamp, text), or None for a deleted key, not yet written
@@ -208,6 +208,19 @@ class AssetCache:
         self._tidx = None            # rel -> [tidy keys], built when first needed
         self.db = None
         self._warned = False
+        if MP.READ_ONLY:
+            import sqlite3
+            from pathlib import Path
+            try:
+                uri = Path(self.path).resolve().as_uri() + "?mode=ro&immutable=1"
+                db = sqlite3.connect(uri, uri=True)
+                try:
+                    self.d.update((k, [s, r]) for k, s, r in db.execute("SELECT k, s, r FROM c"))
+                finally:
+                    db.close()
+            except sqlite3.Error:
+                pass
+            return
         try:
             self._open()
         except Exception as e:                     # a damaged file: keep it aside and start a new one
@@ -445,7 +458,7 @@ _CACHES = {}
 
 def shared_cache(game_dir):
     """One AssetCache per game folder for the whole run: read once, not once per mod."""
-    key = os.path.normcase(os.path.abspath(game_dir))
+    key = (os.path.normcase(os.path.abspath(game_dir)), MP.READ_ONLY)
     if key not in _CACHES:
         _CACHES[key] = AssetCache(game_dir)
         import atexit

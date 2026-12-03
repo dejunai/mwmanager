@@ -1,7 +1,7 @@
 """A released plugin whose header record count is wrong (No Fires in Bad Weather.esp: saved by OpenMW-CS with 1,
 has 2) is not rewritten just for that: the game uses the count only for the loading bar, and rewriting the file in
 place (through its hard link, into the Vortex staging copy too) made it differ from the mod's release after every
---fix. When --fix rewrites the plugin for a real repair, the count is still set to the true one."""
+--fix. The count only changes when records are added or removed."""
 import hashlib
 import os
 import struct
@@ -17,10 +17,10 @@ def _game(tmp_path):
     return g, df
 
 
-def _fix(g, df, names):
+def _fix(g, df, names, *extra):
     m.OWN_FIXES.clear()
     m.main([str(df), "--plugins", *names, "--no-vortex", "--no-archive-lookup", "--fix", "--yes",
-            "--fix-log", str(g / "mwdialog_fixes.log")])
+            "--fix-log", str(g / "mwdialog_fixes.log"), *extra])
 
 
 def _sha(path):
@@ -63,15 +63,19 @@ def test_the_mismatch_is_still_reported_as_cosmetic():
     assert not [f for f in report.fixes if "fix_count" in repr(f)]
 
 
-def test_a_real_repair_still_writes_the_true_count(tmp_path):
+def test_master_size_sync_is_opt_in_and_preserves_the_record_count(tmp_path):
     g, df = _game(tmp_path)
     plugin(df / "Base.esm", [], [misc("zz_base")])
     rel = df / "Release.esp"
     stale = (df / "Base.esm").stat().st_size + 40                 # the master changed size since it was saved
-    plugin(rel, [("Base.esm", stale)], [misc("zz_a"), misc("zz_b")], count=1)
+    original = plugin(rel, [("Base.esm", stale)], [misc("zz_a"), misc("zz_b")], count=1)
     _fix(g, df, ["Base.esm", "Release.esp"])
+    assert rel.read_bytes() == original
+    assert not _backups(tmp_path, "Release.esp")
+    _fix(g, df, ["Base.esm", "Release.esp"], "--sync-master-sizes")
     data = rel.read_bytes()
-    assert hedr_count(rel) == 2
+    assert _backups(tmp_path, "Release.esp")
+    assert hedr_count(rel) == 1
     i = data.index(b"DATA", data.index(b"MAST"))
     assert struct.unpack_from("<Q", data, i + 8)[0] == (df / "Base.esm").stat().st_size
     after = _sha(rel)

@@ -76,6 +76,18 @@ tes3 = {
   playSound = function(opts) sounds[#sounds + 1] = opts end,
   player = player,
 }
+local timers = {}
+timer = { real = "real", start = function(opts)
+  assert(opts.type == timer.real and opts.duration == 0.5, "wait half a real-time second")
+  timers[#timers + 1] = opts.callback
+end }
+tes3.makeSafeObjectHandle = function(ref)
+  return { valid = function() return true end, getObject = function() return ref end }
+end
+local function finishTimer()
+  assert(#timers == 1, "one pending timer")
+  table.remove(timers, 1)()
+end
 package.path = [[SUITE/?.lua;]] .. package.path
 lfs = { fileexists = function() return false end }
 
@@ -98,6 +110,8 @@ player.position = vec(10, 0, 0)
 fire("activate", { activator = player, target = door })
 clock = 10.2
 fire("cellChanged", { cell = outside, previousCell = shop })
+assert(#sounds == 0, "nothing plays inside cellChanged")
+finishTimer()
 assert(#sounds == 1, "exit through a door rings once")
 assert(sounds[1].sound == "R0_snd_doorchime_01", "one of the four chime sounds")
 assert(sounds[1].reference == marker, "played at the destination door")
@@ -160,6 +174,8 @@ player.position = vec(10, 0, 0)
 fire("activate", { activator = player, target = bare })
 clock = 17.1
 fire("cellChanged", { cell = outside, previousCell = shop })
+assert(#sounds == 1, "nothing plays inside cellChanged")
+finishTimer()
 assert(#sounds == 2, "exit still rings without a marker")
 assert(sounds[2].reference == player, "played beside the player")
 
@@ -170,29 +186,32 @@ clock = 21
 fire("cellChanged", { cell = outside, previousCell = shop })
 assert(#sounds == 2, "a stale door activate does not ring")
 
--- 10b. with a timer: the chime waits for the next frame (cellChanged is mid-load and the load cut it short),
---      still at the destination door, and beside the player if that door is gone by then
-local frames = {}
-timer = { real = "real", delayOneFrame = function(fn, kind) assert(kind == "real"); frames[#frames + 1] = fn end }
+-- A marker that unloads before the timer expires falls back to the player.
 local valid = true
 tes3.makeSafeObjectHandle = function(ref)
   return { valid = function() return valid end, getObject = function() return ref end }
 end
-clock = 30
-fire("activate", { activator = player, target = door })
-clock = 30.1
-fire("cellChanged", { cell = outside, previousCell = shop })
-assert(#sounds == 2 and #frames == 1, "nothing plays inside cellChanged")
-frames[1]()
-assert(#sounds == 3 and sounds[3].reference == marker, "plays on the next frame, at the destination door")
-clock = 31
-fire("activate", { activator = player, target = door })
-clock = 31.1
-fire("cellChanged", { cell = outside, previousCell = shop })
+local function scheduleExit(at)
+  clock = at
+  fire("activate", { activator = player, target = door })
+  clock = at + 0.1
+  fire("cellChanged", { cell = outside, previousCell = shop })
+  assert(#timers == 1, "exactly one exit chime scheduled")
+end
+scheduleExit(30)
 valid = false
-frames[2]()
-assert(#sounds == 4 and sounds[4].reference == player, "a door gone by the next frame: beside the player")
-timer, tes3.makeSafeObjectHandle = nil, nil
+finishTimer()
+assert(#sounds == 3 and sounds[3].reference == player, "an unloaded marker plays beside the player")
+
+-- A second transition or loading a save invalidates a queued bell.
+scheduleExit(31)
+fire("cellChanged", { cell = shop, previousCell = outside })
+finishTimer()
+assert(#sounds == 3, "an exit chime does not follow the player to a later cell")
+scheduleExit(32)
+fire("loaded", {})
+finishTimer()
+assert(#sounds == 3, "a queued exit chime stays quiet after a save load")
 
 -- 11. toggle off / missing plugin defaults off
 package.loaded["mwpluginpatches.config"] = nil

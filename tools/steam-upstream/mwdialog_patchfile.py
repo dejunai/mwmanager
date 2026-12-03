@@ -105,7 +105,8 @@ def apply_item_fixes(path, plugin, fixes, log, backup=True, collect=None, seen=N
     with open(path, "rb") as f:
         data = f.read()
     out, changes = [], 0
-    for off, tag, flags, body in iter_records(data):
+    records = list(iter_records(data))
+    for off, tag, flags, body in records:
         raw = data[off:off + 16 + len(body)]
         if tag == "CELL":
             fx = want.get(("CELL", cell_key(body)[0]))
@@ -126,6 +127,9 @@ def apply_item_fixes(path, plugin, fixes, log, backup=True, collect=None, seen=N
                 collect.append(tag.encode("ascii") + struct.pack("<I", len(nb)) + data[off + 8:off + 16] + nb)
             continue
         nb = fix_item_body(body, fx)
+        if nb == body:
+            out.append(raw)
+            continue
         if tag == "CELL" and collect is not None:      # a patch carries only the cell's header, never
             head, _p, _n0, _t = split_cell(nb)          # copies of its references
             nb = b"".join(pack_sub(n, d) for n, d in head)
@@ -140,7 +144,8 @@ def apply_item_fixes(path, plugin, fixes, log, backup=True, collect=None, seen=N
     if not changes or collect is not None:
         return changes
     _T.check_unchanged(seen, plugin.lower(), data)
-    out[0] = set_hedr_count(out[0], len(out) - 1)    # records may have been dropped: keep the count true
+    if len(out) != len(records):
+        out[0] = set_hedr_count(out[0], len(out) - 1)
     st = os.stat(path)
     if backup:
         bak = backup_path(path)
@@ -220,18 +225,66 @@ def placeholder_record(world, oid):
 PLACEHOLDER_CELL = "mwdialog_check placeholders"
 
 
-def placeholder_cell(ids, cell_name=PLACEHOLDER_CELL):
+def placeholder_cell(ids, cell_name=PLACEHOLDER_CELL, *, patch_path=None):
     """A hidden interior cell holding one placed (persistent) copy of each object ID."""
     subs = [pack_sub("NAME", cell_name.encode(_T.ENC, MW_ERRORS) + b"\0"),
             pack_sub("DATA", struct.pack("<Iii", 1, 0, 0)),               # interior
             pack_sub("AMBI", struct.pack("<IIIf", 0, 0, 0, 0.0))]
-    for i, oid in enumerate(ids, 1):
+    ids = list(ids)
+    numbers = _placeholder_numbers(patch_path, cell_name, ids) if patch_path else {
+        oid.lower(): i for i, oid in enumerate(ids, 1)}
+    for oid in ids:
+        i = numbers[oid.lower()]
         subs += [pack_sub("FRMR", struct.pack("<I", i)),                 # the patch's own reference #i
                  pack_sub("NAME", oid.encode(_T.ENC, MW_ERRORS) + b"\0"),
                  pack_sub("DATA", struct.pack("<6f", 0, 0, 0, 0, 0, 0))]
     subs.append(pack_sub("NAM0", struct.pack("<I", 0)))                  # no temporary references
     nb = b"".join(subs)
     return b"CELL" + struct.pack("<III", len(nb), 0, 0) + nb
+
+
+def _placeholder_numbers(patch_path, cell_name, ids):
+    """Reserve existing FRMRs, including retired ones, so saves never see a number reused."""
+    import json
+    import mwdialog_paths as MP
+
+    game_dir = os.path.dirname(os.path.dirname(os.path.abspath(patch_path)))
+    path = MP.state_path(game_dir, os.path.basename(patch_path) + ".references.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            saved = json.load(f)
+    except FileNotFoundError:
+        saved = {}
+    numbers = dict(saved)
+    if os.path.isfile(patch_path):
+        with open(patch_path, "rb") as f:
+            data = f.read()
+        for off, tag, _flags, body in iter_records(data):
+            if tag != "CELL" or cstr(first_sub(body, b"NAME") or b"").lower() != cell_name.lower():
+                continue
+            _head, persistent, _n0, temporary = split_cell(body, off)
+            for block in persistent + temporary:
+                fields = dict(block)
+                if "FRMR" in fields and "NAME" in fields:
+                    oid = cstr(fields["NAME"]).lower()
+                    number = struct.unpack("<I", fields["FRMR"])[0]
+                    if numbers.setdefault(oid, number) != number:
+                        raise ValueError(f"{patch_path}: reference ledger disagrees for {oid}")
+    if any(type(n) is not int or not 0 < n <= 0xffffff for n in numbers.values()) \
+            or len(set(numbers.values())) != len(numbers):
+        raise ValueError(f"{path}: invalid or duplicate reference numbers")
+    next_number = max(numbers.values(), default=0) + 1
+    for oid in ids:
+        if oid.lower() not in numbers:
+            if next_number > 0xffffff:
+                raise ValueError(f"{path}: no free reference numbers")
+            numbers[oid.lower()] = next_number
+            next_number += 1
+    if numbers != saved:
+        with _T.atomic_open(path, encoding="utf-8") as f:
+            json.dump(numbers, f, indent=2, sort_keys=True)
+            f.write("\n")
+    return numbers
 
 
 def write_patch(path, entries, masters, log, backup=True, extra=(),
@@ -261,12 +314,19 @@ def write_patch(path, entries, masters, log, backup=True, extra=(),
     hb = b"".join(subs)
     header = b"TES3" + struct.pack("<III", len(hb), 0, 0) + hb
 
+    payload = header + b"".join(body)
+    topics, responses = len(groups), sum(len(g[1]) for g in groups.values())
     st = None
     if os.path.exists(path):
+        with open(path, "rb") as f:
+            if f.read() == payload:
+                import mwdialog_hashes as MH
+                MH.note_written_plugin(path, payload)
+                return topics, responses
         st = os.stat(path)
         if backup:
             bak = backup_path(path)
             shutil.copy2(path, bak)
             log.append((os.path.basename(path), "", f"previous patch backed up as {os.path.basename(bak)}"))
-    write_plugin_bytes(path, header + b"".join(body), keep_times=st)   # keeps its load-order position
-    return len(groups), sum(len(g[1]) for g in groups.values())
+    write_plugin_bytes(path, payload, keep_times=st)   # keeps its load-order position
+    return topics, responses

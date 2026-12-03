@@ -426,3 +426,28 @@ def test_ownmods_configs_override_detection(tmp_path):
     assert P.own_config_overrides(str(src)) == {}
     own.unlink()
     assert P.own_config_overrides(str(src)) == {}
+
+
+def test_deploy_lua_command_records_updates_and_reports_conflicts(tmp_path, monkeypatch, capsys):
+    src, game, data = setup(tmp_path)
+    monkeypatch.setattr(P, "LUA_TOOLS_DIR", str(src))
+    monkeypatch.setattr(P, "acquire_game_lock", lambda _: True)
+    args = ["--deploy-lua", "--data-dir", str(data)]
+    rel = "MWSE/mods/mwsuite/alpha/main.lua"
+    assert P._main(args) == 0
+    old_hash = sha(data / rel)
+
+    w(src / rel, "-- payload update\n")
+    os.utime(src / rel, (1_700_000_000, 1_700_000_000))
+    w(data / "MWSE/config/beta.json", '{"player": true}')
+    assert P._main(args) == 0
+    assert (data / rel).read_bytes() == (src / rel).read_bytes()
+    assert (data / "MWSE/config/beta.json").read_text() == '{"player": true}'
+    entry = manifest(game)["mods"]["mwsuite/alpha"]["files"][rel]
+    assert entry["sha256"] == sha(src / rel)
+    assert entry["history"] == [old_hash]
+
+    w(data / rel, "-- untracked installed edit\n")
+    assert P._main(args) == 2
+    assert "--deploy-lua: WARNING: kept" in capsys.readouterr().err
+    assert (data / rel).read_text() == "-- untracked installed edit\n"

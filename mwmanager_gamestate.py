@@ -17,6 +17,7 @@ STATES = "game_states"
 GAME_STATE = (
     "mwmanager_sort_order.txt", "mwmanager_rules.txt", "mwmanager_disabled.txt",
     "mwmanager_conflict_answers.json", "mwmanager_cell_winners.txt", "mwmanager_conflict_blacklist.txt",
+    "mwmanager_fix_answers.json",
     "mwmanager_merged.txt", "mwmanager_merge_rebuild.txt", "mwmanager_added_masters.json",
     "mwmanager_loadorder_undo.txt", "mwmanager_dates_undo.txt",
     "outputs/mwmanager_pending_options.json", "outputs/fomod_answers",

@@ -523,7 +523,9 @@ def run_multipatch(args, plugins, world):
               "  each other, and the last one loaded wins completely.")
     recs, notes = [], []
     used = getattr(world, "script_cells", set())
+    deleted = {key for key, (_plugin, gone) in getattr(world, "cell_records", {}).items() if gone}
     renamed = [(c, t) for c, t in sorted(world.rencells.items()) if t["reverted"] and t["rec"]
+               and ("e", *c) not in deleted
                and t["orig"].strip().lower() not in used]       # a master's name that scripts use wins
     heads = getattr(world, "cell_heads", {})
 
@@ -553,7 +555,8 @@ def run_multipatch(args, plugins, world):
         nb = cell_header(("e", x, y), nm, d)
         recs.append(b"CELL" + struct.pack("<III", len(nb), 0, 0) + nb)
         notes.append(f"cell ({x}, {y}): keeps the name '{t['name']}' given by {t['plug']}")
-    for low in sorted(world.fogcells):
+    fog = sorted(low for low in world.fogcells if ("i", low) not in deleted)
+    for low in fog:
         plugin, nm, d, ambi = world.fogcells[low]
         d = d[:8] + struct.pack("<f", 0.01) + d[12:]
         ambi = ambi[:12] + struct.pack("<f", 0.01) + ambi[16:]
@@ -616,7 +619,7 @@ def run_multipatch(args, plugins, world):
                           f"(was {repr(b['before']) if b['before'] is not None else 'no model'})")
     recs += mrecs
     notes += mnotes
-    print(f"  {len(renamed)} cell name(s) protected, {len(world.fogcells)} fog-bugged cell(s), "
+    print(f"  {len(renamed)} cell name(s) protected, {len(fog)} fog-bugged cell(s), "
           f"{counts['LEVC']} creature and {counts['LEVI']} item list(s) merged, {len(mrecs)} object(s) several "
           f"mods change merged, {len(beasts)} beast-race NPC(s) given the beast skeleton")
     if pose_report:

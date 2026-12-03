@@ -626,7 +626,7 @@ def object_info(order):
     stale = [d for d, e in cached.items() if not isinstance(e, dict) or e.get("used", 0) < now - OBJECT_CACHE_DAYS * 86400]
     for d in stale:
         del cached[d]
-    if cache_path and (changed or stale):
+    if cache_path and (changed or stale) and not MP.READ_ONLY:
         try:
             tmp = cache_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:

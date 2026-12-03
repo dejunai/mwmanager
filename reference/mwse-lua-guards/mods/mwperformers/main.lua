@@ -192,7 +192,17 @@ end
 
 local function plainAnim(base)
     local race = base.race
-    if race and race.isBeast then return "base_animkna.nif" end
+    local beast = race and race.isBeast
+    -- These installed sets override only Idle9. Dialogue uses the regular Idle from the base layers.
+    local folder, name = "ley\\", "dombraplaying"
+    if beast then folder, name = "am\\ii\\", "slavesitting" end
+    local file = folder .. name .. ".nif"
+    local exists = tes3.getFileExists
+    if exists and exists("Meshes\\" .. file) and exists("Meshes\\" .. folder .. "x" .. name .. ".nif")
+        and exists("Meshes\\" .. folder .. "x" .. name .. ".kf") then
+        return file, true
+    end
+    if beast then return "base_animkna.nif" end
     return base.female and "base_anim_female.nif" or "base_anim.nif"
 end
 
@@ -206,10 +216,8 @@ local function stopPerforming(ref)
         if node and prevAnim[ref] == node then
             animStopped[ref] = node           -- still standing plainly from the last pass
         elseif node then
-            -- MWSE swaps the model first and only then looks for an override layer; a plain animation has none, so it
-            -- throws "Animation file failed to load" with the plain animation loaded all the same. Count it as loaded.
-            local file = plainAnim(base)
-            notePlainAnimation(ref, file)
+            local file, hasOverride = plainAnim(base)
+            if not hasOverride then notePlainAnimation(ref, file) end
             pcall(tes3.loadAnimation, { reference = ref, file = file })
             animStopped[ref] = ref.sceneNode
         end
@@ -439,14 +447,14 @@ local function stopAnimation(ref)
     if not plain and not performing then return nil end      -- a script performer between songs: nothing playing
     local state = { handle = tes3.makeSafeObjectHandle(ref), groups = groups }
     if plain then
-        -- The plain animation is a base animation, with no override layer, so MWSE's loadAnimation swaps the model and
-        -- then throws "Animation file failed to load" (its check for an override layer fails). The performer has the
-        -- plain animation on him all the same: count it as loaded, or restoreAnimation never gives his own back.
+        -- Even the base-only fallback swaps the model before MWSE reports the missing layer. It still needs restoring.
         touched[ref] = state.handle
-        local file = plainAnim(base)
-        notePlainAnimation(ref, file)
+        local file, hasOverride = plainAnim(base)
+        if not hasOverride then notePlainAnimation(ref, file) end
         local ok, err = pcall(tes3.loadAnimation, { reference = ref, file = file })
-        if not ok and not loggedPlainThrow then
+        if not ok and hasOverride then
+            log("%s: dialogue animation override %s failed: %s", describe(ref), file, tostring(err))
+        elseif not ok and not loggedPlainThrow then
             loggedPlainThrow = true
             log("%s: MWSE says '%s' for the plain animation; it is on him all the same", describe(ref), tostring(err))
         end

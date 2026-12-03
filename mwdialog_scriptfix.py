@@ -669,6 +669,9 @@ def run_scriptfix(args, plugins, bsas, standalone=True):
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     print("\n" + "=" * 70 + "\nSCRIPT FIXES (--scriptfix)\n" + "=" * 70)
+    if args.dry_run:
+        print("  Dry run: recompilation, report, and patch deferred.")
+        return 0
     exe = MP.find_mwrecompile(game_dir, getattr(args, "mwrecompile", None))
     if not exe:
         print("  MWRecompile.exe not found (tools\\MWRecompile\\, --mwrecompile, or MWRECOMPILE): skipped.")
@@ -695,10 +698,15 @@ def run_scriptfix(args, plugins, bsas, standalone=True):
         print(f"  {gone}: removed (renamed to {SCRIPTFIX_NAME if gone == OLD_NAME else DATA_JSON})")
     import mwdialog_backup as MB
     st = os.stat(path) if os.path.exists(path) else None
-    if st:
-        shutil.copy2(path, MB.backup_path(path))
     desc = f"MWScriptFix: {len(patched)} scripts rewritten (sound loops, own-object targets); generated, do not edit"
-    write_plugin_bytes(path, plugin_bytes(masters, records, desc), keep_times=st)
+    payload = plugin_bytes(masters, records, desc)
+    if st is None or read_plugin_bytes(path) != payload:
+        if st:
+            shutil.copy2(path, MB.backup_path(path))
+        write_plugin_bytes(path, payload, keep_times=st)
+    else:
+        import mwdialog_hashes as MH
+        MH.note_written_plugin(path, payload)
     if st is None:
         from mwdialog_patchfile import next_free_date
         when = next_free_date(data_dir, SCRIPTFIX_NAME)

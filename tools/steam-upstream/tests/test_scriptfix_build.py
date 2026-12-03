@@ -125,4 +125,4 @@ def test_patch_built_gated_slotted_and_undone(game):
 def test_dry_run_installs_nothing(game):
     assert SF.run_scriptfix(args_for(game, dry_run=True), plugins_of(game), []) == 0
     assert not (game / "Data Files" / SF.SCRIPTFIX_NAME).exists() and not (game / SF.REPORT_FILE).exists()
-    assert os.path.isfile(SF.MP.cache_path(str(game), SF.REPORT_FILE))     # a dry run's report: not in the game
+    assert not os.path.isfile(SF.MP.cache_path(str(game), SF.REPORT_FILE))

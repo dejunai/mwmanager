@@ -89,16 +89,21 @@ def write_inplace(path, out, backup=True, read_as=None):
     A master (.esm) is never edited: its fixes go into the ESM fixes patch, so this refuses one."""
     if str(path).lower().endswith(".esm"):
         raise OSError(f"{os.path.basename(path)} is a master; a master is never edited (its fixes go in the patch)")
-    out[0] = set_hedr_count(out[0], len(out) - 1)
+    with open(path, "rb") as f:
+        original = f.read()
     if read_as is not None:                     # read_as: content_id() of what `out` was made from
-        with open(path, "rb") as f:
-            _T.check_unchanged({path: read_as}, path, f.read())
+        _T.check_unchanged({path: read_as}, path, original)
+    if len(out) != sum(1 for _ in iter_records(original)):
+        out[0] = set_hedr_count(out[0], len(out) - 1)
+    payload = b"".join(out)
+    if payload == original:
+        return None
     st = os.stat(path)
     bak = None
     if backup:
         bak = backup_path(path)
         shutil.copy2(path, bak)
-    write_plugin_bytes(path, b"".join(out), keep_times=st)
+    write_plugin_bytes(path, payload, keep_times=st)
     return bak
 
 

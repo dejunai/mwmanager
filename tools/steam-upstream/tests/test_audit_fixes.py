@@ -242,6 +242,7 @@ def test_an_item_fix_backs_up_when_the_first_write_failed(df, monkeypatch):
         return real(path, *a, **kw)
 
     monkeypatch.setattr(m, "apply_plan", fails)
+    monkeypatch.setattr(m.FixReview, "approve", lambda *_args: True)
     fix(df, ["Base.esm", "Mod.esp"])
     assert (df / "Mod.esp").read_bytes() != original and kept(df.parent, original)
 

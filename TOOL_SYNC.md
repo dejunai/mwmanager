@@ -378,3 +378,11 @@ Behaviour changes:
 - MWManager's own `tests\test_audit_fixes.py` is now `tests\test_mwmanager_audit_fixes.py`, and the root
   `conftest.py` keeps one set of the shared module names per side, so
   `python -m pytest tests tools/steam-upstream/tests` runs both suites in one process.
+
+## Conflict Tools sync to cded6f0 (2026-12-03, Pacific)
+- Refreshed the verbatim Python and Lua copies, tests, and source manifests from the pinned commit.
+- New authored record repairs need explicit review. GUI builds replay saved choices and defer unseen proposals;
+  run `python mwmanager.py "<Data Files>" --fix` in a console to review them. `--discard-fix-answers` clears only
+  that install's repair decisions, not its cell-conflict choices.
+- Compatible third-party master-size rewrites are opt-in (`--fix --sync-master-sizes`). `--only` skips global
+  cell repairs, and `--dry-run` leaves an existing CSV report alone.

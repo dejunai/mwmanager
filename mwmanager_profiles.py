@@ -18,6 +18,7 @@ STATE_FILES = (
     "mwmanager_rules.txt",
     "mwmanager_disabled.txt",
     "mwmanager_conflict_answers.json",
+    "mwmanager_fix_answers.json",
     "mwmanager_cell_winners.txt",
     "mwmanager_core_addons.json",
     "mwmanager_plugin_overrides.json",

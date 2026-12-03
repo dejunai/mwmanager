@@ -86,7 +86,7 @@ def test_different_mod_whose_header_was_synced_before_is_kept_in_step(game, caps
         "Fooland Patch.esp: master 'Fooland.esp' has changed size since this plugin was saved; the game warns at "
         "startup -> synced the size recorded for 'Fooland.esp' (111111 -> 123456); its references all line up "
         "with the current master\n", encoding="utf-8")
-    run(df, "--fix", "--yes")
+    run(df, "--fix", "--yes", "--sync-master-sizes")
     out = " ".join(capsys.readouterr().out.split())
     v = verdicts(g)["fooland patch.esp|fooland.esp"]
     assert v["kind"] == "different mod" and v["original_size"] == 111111 and v["size_source"] == "fix log"
@@ -109,7 +109,7 @@ def test_other_version_is_reported_and_synced_as_before(game, capsys):
     mor = os.path.getsize(df / "Morrowind.esm")
     plugin(df / "Fooland Patch.esp", [("Morrowind.esm", mor), ("Fooland.esp", 123456)],
            [cont("pt_box", ["zz_a", "zz_b", "zz_c", "zz_gone"])])
-    run(df, "--fix", "--yes", "--min-severity", "INFO")
+    run(df, "--fix", "--yes", "--sync-master-sizes", "--min-severity", "INFO")
     out = " ".join(capsys.readouterr().out.split())
     v = verdicts(g)["fooland patch.esp|fooland.esp"]
     assert v["kind"] == "other version" and v["confidence"] < 0.75 and v["misses"] == ["zz_gone"]

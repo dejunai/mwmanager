@@ -28,9 +28,8 @@ yesNo(theft, "sneakToSteal", "Must sneak to steal",
     "Things that belong to someone (items, containers) can only be taken or opened while sneaking, so a stray click is never a theft. Replaces Accidental Theft Protection.")
 theft:createKeyBinder({
     label = "Steal standing: hold this key",
-    description = "With 'Must sneak to steal' on, holding this key while you take something owned counts as sneaking, "
-        .. "for the places where a sneaking crouch can't see the item (a high shelf, the back of a counter). Default: "
-        .. "Left Ctrl. If your sneak key is Left Ctrl too, pick another one here.",
+    description = "With 'Must sneak to steal' on, hold this key while standing and taking something owned. "
+        .. "Default: K. When this key is shared with the detection inspector, the inspector opens while you sneak.",
     variable = mwse.mcm.createTableVariable({ id = "standingStealKey", table = config }),
 })
 yesNo(theft, "factionOwnership", "Faction goods are owned for outsiders",
@@ -55,7 +54,8 @@ yesNo(sneak, "debugMode", "Log detection suppressions",
     "For troubleshooting: writes a line to MWSE\\logs\\mwcriminal.log each time a follower or blacklisted actor is stopped from noticing you.")
 sneak:createKeyBinder({
     label = "Detection inspector hotkey",
-    description = "Opens the detection inspector, which shows who can see you right now. Default: K. Works only while mwcriminal is on.",
+    description = "Shows who can see you right now. Default: K. If the same key is used for standing theft, "
+        .. "tap it while sneaking to open the inspector.",
     allowCombinations = true,
     variable = mwse.mcm.createTableVariable({ id = "inspectorKey", table = config }),
 })

@@ -292,6 +292,7 @@ local function getDynamicDefaults()
 
         -- Quest tidy: quest topics hidden after their quest, quests closed when no one can finish them
         questTidyEnabled = true,
+        fakeGoldCoinEnabled = true,
         textFixesEnabled = true,
 
         -- Trainer Log: Auto-Unlock Training Topics

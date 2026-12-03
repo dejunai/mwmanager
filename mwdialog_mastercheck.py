@@ -747,12 +747,15 @@ def staging_folder_of(path, vortex_root, mw):
 def check(world, mw, args=None, only_plugins=None):
     """Judge every .esp's masters (listed or named); report; returns {(plugin lower, master lower): verdict}.
     Called from World.check before the header checks."""
+    global _FACTS
     r = world.r
     data_dir = getattr(world, "args_data_dir", None)
     if not data_dir:
         return {}
     game_dir = os.path.dirname(os.path.abspath(data_dir))
-    note_original_sizes(game_dir, world.size_mismatch)
+    dry = MP.READ_ONLY or getattr(args, "dry_run", False)
+    if not dry:
+        note_original_sizes(game_dir, world.size_mismatch)
     vortex_root = getattr(getattr(world, "vortex", None), "root", None) or getattr(args, "vortex_dir", None)
     dl = None if getattr(args, "no_archive_lookup", False) else downloads_dir(args, required=False)
     bases = MP.path_bases(game_dir, staging=vortex_root, downloads=dl or getattr(args, "vortex_downloads", None))
@@ -863,6 +866,9 @@ def check(world, mw, args=None, only_plugins=None):
                 evidence[f"{plugin_l}|{ml}"] = sorted(set(seen) | set(info["misses"]))[:500]
             _report(r, v)
     cache["verdicts"] = {f"{p}|{m}": v for (p, m), v in verdicts.items() if v["kind"] != "matches"}
+    if dry:
+        _FACTS = None
+        return verdicts
     outside = save_cache(cache_path, cache, bases)
     _save_facts(game_dir)
     if outside:

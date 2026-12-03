@@ -88,6 +88,7 @@ def state_names(manager_dir):
         "AUTO_MERGE_BLACKLIST": own("mwmanager_auto-merge.blacklist.txt"),
         "CONFLICT_BLACKLIST_FILE": own("mwmanager_conflict_blacklist.txt"),
         "CONFLICT_ANSWERS_FILE": own("mwmanager_conflict_answers.json"),
+        "FIX_ANSWERS_FILE": own("mwmanager_fix_answers.json"),
         "CELL_WINNERS_FILE": own("mwmanager_cell_winners.txt"),
         "ADDED_MASTERS_RECORD": own("mwmanager_added_masters.json"),
         # what runs write: reports and the lists undo reads

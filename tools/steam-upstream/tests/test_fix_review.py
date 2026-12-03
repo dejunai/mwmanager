@@ -1,0 +1,174 @@
+"""Review and byte-preservation regressions on synthetic plugins."""
+import json
+from pathlib import Path
+import struct
+
+import pytest
+
+from conftest import m, misc, plugin, rec, sub, z
+from test_audit_fixes import df, fix, refs
+
+import mwdialog_patchfile as patch
+
+
+def inventory(item):
+    return rec("NPC_", sub("NAME", z("owner"))
+               + sub("NPCO", struct.pack("<i", 1) + item.encode().ljust(32, b"\0")))
+
+
+@pytest.mark.parametrize(("answer", "removed"), [("a", True), ("k", False)])
+def test_unattended_fix_replays_only_explicit_answers(df, monkeypatch, answer, removed):
+    p = df / "Mod.esp"
+    original = plugin(p, [], [inventory("missing_item")])
+    answers = df.parent / m.FIX_ANSWERS_FILE
+    fix(df, [p.name], "--only", p.name)
+    assert p.read_bytes() == original
+    assert not answers.exists()
+
+    monkeypatch.setattr(m, "cell_conflicts_interactive", lambda args: not args.dry_run)
+    monkeypatch.setattr("builtins.input", lambda _prompt: answer)
+    fix(df, [p.name], "--only", p.name)
+    assert (b"missing_item" not in p.read_bytes()) == removed
+    assert list(json.loads(answers.read_text()).values()) == ["apply" if removed else "keep"]
+
+    p.write_bytes(original)
+    m.forget_cached(str(p))
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked again"))
+    fix(df, [p.name], "--only", p.name)
+    assert (b"missing_item" not in p.read_bytes()) == removed
+
+    assert m.main([str(df), "--no-vortex", "--discard-fix-answers"]) == 0
+    assert not answers.exists()
+
+
+@pytest.mark.parametrize("mode", ["--fix", "--full"])
+def test_dry_run_does_not_prompt_or_change_any_files(df, tmp_path, monkeypatch, capsys, mode):
+    p = df / "Mod.esp"
+    plugin(df / "Base.esm", [], [misc("base")])
+    plugin(p, [("Base.esm", 10)], [inventory("missing_item"), refs("missing_object")])
+    (df.parent / "Morrowind.ini").write_text("[Game Files]\nGameFile0=Base.esm\nGameFile1=Mod.esp\n")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    (staging / m.MP.STAGING_MARKER).write_text("{}")
+    Path(m.MP.GENERATED_DIR).mkdir()
+    (tmp_path / "game-caches").mkdir(exist_ok=True)
+    monkeypatch.setenv(m.MP.CACHE_DIR_ENV, str(tmp_path / "game-caches"))
+    answers = df.parent / m.FIX_ANSWERS_FILE
+    answers.write_text('{"some_old_key": "keep"}\n')
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("dry run asked a question"))
+
+    def snapshot():
+        return {f.relative_to(tmp_path): (f.read_bytes(), f.stat().st_mtime_ns)
+                for f in tmp_path.rglob("*") if f.is_file()}
+
+    before = snapshot()
+    rc = m.main([str(df), mode, "--dry-run", "--yes", "--staging", str(staging), "--no-archive-lookup",
+                 "--no-sounds", "--no-mlox-rules", "--no-content-order", "--discard-fix-answers",
+                 "--csv", str(df.parent / "report.csv")])
+    assert rc in (0, 1)
+    assert snapshot() == before
+    assert "decision pending" in capsys.readouterr().out
+
+
+def test_result_script_scans_commands_and_preserves_quoted_semicolons():
+    findings = []
+    m.World(m.Report())._check_result(
+        'MessageBox "Journal missing 10"\n; Journal ignored 10\nPlayer->Journal "Quest;Name" 10 ; note',
+        {}, lambda *args, **kw: findings.append(args))
+    assert len(findings) == 1 and "Quest;Name" in findings[0][1]
+
+
+def test_missing_or_colliding_short_mesh_keeps_original_model(df):
+    name = "a_very_long_mesh_name_for_the_alias_probe.nif"
+    p = df / "Body.esp"
+    original = plugin(p, [], [rec("BODY", sub("NAME", z("body")) + sub("MODL", z(name)))], count=99)
+    args = m.argparse.Namespace(data_dir=str(df), dry_run=False, fix_log=str(df.parent / "fix.log"))
+    plugins = [(p.name, str(p))]
+    assert m.fix_long_names(args, plugins, []) == 0
+    assert p.read_bytes() == original
+    short = df / "Meshes" / m._short_mesh(name)
+    short.parent.mkdir()
+    short.write_bytes(b"different mesh")
+    source = df / "Meshes" / name
+    source.write_bytes(b"original mesh")
+    assert m.fix_long_names(args, plugins, []) == 0
+    assert p.read_bytes() == original and short.read_bytes() != source.read_bytes()
+    short.unlink()
+    assert m.fix_long_names(args, plugins, []) == 1
+    header = original[:original.index(b"BODY")]
+    assert p.read_bytes() == header + rec("BODY", sub("NAME", z("body")) + sub("MODL", z(short.name)))
+    assert short.read_bytes() == source.read_bytes()
+
+
+def test_hidden_cell_keeps_reference_numbers_across_rebuilds(df):
+    path = df / m.PLACE_PATCH_NAME
+
+    def write(ids, migrate=True):
+        cell = patch.placeholder_cell(ids, patch_path=str(path) if migrate else None)
+        plugin(path, [], [cell])
+        _head, block, _n0, _tmp = m.split_cell(cell[16:])
+        return {m.cstr(dict(b)["NAME"]): struct.unpack("<I", dict(b)["FRMR"])[0] for b in block}
+
+    assert write(["b", "c"], migrate=False) == {"b": 1, "c": 2}
+    assert write(["a", "b"]) == {"a": 3, "b": 1}
+    assert write(["d", "c"]) == {"d": 4, "c": 2}
+
+
+def test_filtered_fix_keeps_shared_patches(df):
+    p = df / "Mod.esp"
+    plugin(p, [], [refs("missing_object")])
+    target = df / m.PLACE_PATCH_NAME
+    original = plugin(target, [], [misc("existing")])
+    fix(df, [p.name], "--only", p.name)
+    assert target.read_bytes() == original
+    assert b"missing_object" not in p.read_bytes()
+
+
+def test_full_reviews_a_content_decision_once_across_fix_passes(df, monkeypatch):
+    p = df / "Mod.esp"
+    original = plugin(p, [], [inventory("missing_item")])
+    (df.parent / "Morrowind.ini").write_text("[Game Files]\nGameFile0=Mod.esp\n")
+    real_interactive = m.cell_conflicts_interactive
+    monkeypatch.setattr(m, "cell_conflicts_interactive",
+                        lambda args: args.full or real_interactive(args))
+    # Exercise both real repair passes even though the retained inventory error remains.
+    monkeypatch.setattr(m, "full_check", lambda *_args, **_kwargs: 0)
+    questions = []
+
+    def answer(prompt):
+        assert "[k]eep original" in prompt
+        questions.append(prompt)
+        return "k"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert m.main([str(df), "--full", "--yes", "--no-vortex", "--no-sounds", "--no-doubled",
+                   "--no-redundant", "--no-mlox-rules", "--no-content-order"]) == 0
+    assert len(questions) == 1
+    assert p.read_bytes() == original
+
+
+def test_pending_master_dialogue_review_keeps_existing_override(df, capsys):
+    base = df / "Base.esm"
+    target = df / m.PATCH_NAME
+    topic = rec("DIAL", sub("NAME", z("example")) + sub("DATA", b"\0"))
+    fields = sub("INAM", z("response")) + sub("PNAM", b"\0") + sub("NNAM", b"\0")
+    line = "Journal missing_quest 10"
+    original_master = plugin(base, [], [topic, rec("INFO", fields + sub("BNAM", z(line)))])
+    existing_patch = plugin(target, [(base.name, len(original_master))],
+                            [topic, rec("INFO", fields + sub("BNAM", z(m.FIX_TAG + line)))])
+    fix(df, [base.name, target.name])
+    assert "existing build retained" in capsys.readouterr().out
+    assert target.read_bytes() == existing_patch
+    assert base.read_bytes() == original_master
+
+
+def test_identical_patch_refreshes_play_inputs_without_rewriting(df, monkeypatch):
+    monkeypatch.setattr(m.MH, "WROTE", [])
+    path = df / m.PLACE_PATCH_NAME
+    patch.write_patch(str(path), [], [], [], extra=[misc("existing")])
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    m.MH.WROTE.clear()
+    patch.write_patch(str(path), [], [], [], extra=[misc("existing")])
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    assert not list(m.backup_candidates(str(path)))
+    assert m.MH.WROTE == [str(df)]

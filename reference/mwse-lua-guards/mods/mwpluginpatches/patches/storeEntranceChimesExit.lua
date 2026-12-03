@@ -16,6 +16,7 @@ local config = require("mwpluginpatches.config")
 local this = {}
 local active = false
 local pending = nil
+local scheduledRing = nil
 local skipCellChange = false
 
 this.DISTANCE = 256
@@ -145,10 +146,12 @@ end
 
 function this.onLoaded()
     pending = nil
+    scheduledRing = nil
     skipCellChange = true
 end
 
 function this.onCellChanged(e)
+    scheduledRing = nil
     if skipCellChange then
         skipCellChange = false
         pending = nil
@@ -160,17 +163,17 @@ function this.onCellChanged(e)
     if flag == nil or e == nil or get(e, "previousCell") == nil then return end
     local age = now() - (flag.time or 0)
     if age < 0 or age > this.PENDING_SECONDS then return end
-    -- cellChanged comes in the middle of the cell load; a chime started there was cut short as the load went
-    -- on, so it starts on the next frame, once the new cell is in (a real timer: the fade may hold game time)
-    local handle = flag.marker and tes3.makeSafeObjectHandle and tes3.makeSafeObjectHandle(flag.marker)
+    -- The cell transition can cut audio even on the next frame. The fade may hold game time.
+    local handle = flag.marker and tes3.makeSafeObjectHandle(flag.marker)
     local function ring()
-        local marker = flag.marker
-        if handle then marker = handle:valid() and handle:getObject() or nil end
+        if scheduledRing ~= ring then return end
+        scheduledRing = nil
+        if not this.activeNow() then return end
+        local marker = handle and handle:valid() and handle:getObject() or nil
         playAt(marker)
     end
-    if not (timer and type(timer.delayOneFrame) == "function" and pcall(timer.delayOneFrame, ring, timer.real)) then
-        ring()
-    end
+    scheduledRing = ring
+    timer.start({ type = timer.real, duration = 0.5, callback = ring })
 end
 
 function this.init()

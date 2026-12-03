@@ -434,6 +434,8 @@ local function onInspectorKeyDown(e)
     if tes3ui.findMenu(inspectorId) or tes3ui.findMenu(blacklistId) then
         inspectorUI.close()
     elseif not tes3ui.menuMode() then
+        local standingKey = config.standingStealKey
+        if standingKey and standingKey.keyCode == e.keyCode and not core.isSneaking() then return end
         inspectorUI.open()
     end
 end

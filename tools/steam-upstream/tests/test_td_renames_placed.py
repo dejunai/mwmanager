@@ -105,6 +105,7 @@ def test_cell_fixes_deletion_gets_a_hidden_script_target(tmp_path, monkeypatch, 
                [cell("Town", ref(edit(1), "quest_plank", deleted=True))])
 
     monkeypatch.setattr(m, "fix_cell_winners", build_cell_fixes)
+    monkeypatch.setattr(m.FixReview, "approve", lambda *_args, **_kwargs: True)
     names = ["Morrowind.esm", "Mod.esp"]
     for _ in range(2):
         fix(df, names)

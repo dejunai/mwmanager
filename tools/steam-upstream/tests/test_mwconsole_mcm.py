@@ -43,8 +43,31 @@ local opened = {}
 package.preload["mwconsole.selection.panel"] = function()
     return stubModule({ openDetails = function(ref) opened[#opened + 1] = ref end })
 end
-package.preload["mwconsole.user.commands"] = function() return stubModule({ WARNING = "dev only" }) end
-package.preload["mwconsole.user.store"] = function() return stubModule({ BASE = "b", SCRIPTS = "s" }) end
+local messages, dialog = {}, nil
+tes3.messageBox = function(opts)
+    if opts.callback then dialog = opts else messages[#messages + 1] = opts.message end
+end
+local savedCommands, failWrite = {}, false
+local store = {
+    BASE = "b", SCRIPTS = "s", data = { commands = savedCommands },
+    load = function() return true end,
+    save = function() return not failWrite, "disk full" end,
+    get = function(name) return savedCommands[name] end,
+    put = function(name, entry) savedCommands[name] = entry end,
+    remove = function(name) savedCommands[name] = nil end,
+}
+local registry = require("mwconsole.registry")
+registry.RESERVED = {}
+registry.isTaken = function(name) return registry.commands[name] ~= nil end
+registry.register = function(entry) registry.commands[entry.name] = entry; return true, entry end
+registry.unregister = function(name) registry.commands[name] = nil end
+package.preload["mwconsole.user.commands"] = function() return assert(loadfile(MOD .. "/user/commands.lua"))() end
+package.preload["mwconsole.user.store"] = function() return store end
+package.preload["mwconsole.user.runner"] = function()
+    return stubModule({ compile = function(code) return loadstring(code) end })
+end
+package.preload["mwconsole.complete.mwscript_sigs"] = function() return { isVanilla = function() return false end } end
+package.preload["mwconsole.log"] = function() return stubModule() end
 package.preload["mwconsole.console_ui"] = function() return stubModule() end
 
 local components, registered = {}, nil
@@ -147,3 +170,55 @@ local k = config.panel.hotkey
 assert(k.keyCode == 23 and k.isAltDown and not k.isControlDown and not k.isShiftDown, "saved Alt+I stays")
 assert(config.panel.hotkeyMoved == nil, "no hotkeyMoved flag")
 ''', saved="altI")
+
+
+def test_developer_toggle_tracks_the_setting_and_mcm_saves_live_input():
+    run_lua(r'''
+local function componentNamed(label)
+    for i = #components, 1, -1 do
+        if components[i].data.label == label then return components[i] end
+    end
+    error("missing component " .. label)
+end
+config.enabled = true
+local function toggle()
+    local button = componentNamed("User script commands")
+    button.setText = function(self, value) self.shown = value end
+    return button
+end
+local button = toggle()
+assert(button:getText() == "Off (turn on...)")
+button.data.callback(button)
+dialog.callback({ button = 1 })
+assert(not config.userScripts.on and button.shown == "Off (turn on...)")
+button.data.callback(button)
+dialog.callback({ button = 0 })
+assert(config.userScripts.on and button.shown == "On (turn off)")
+
+mcm.build(nil)
+button = toggle()
+assert(button:getText() == "On (turn off)", "redraw uses the live setting")
+local nameField = componentNamed("Command name")
+local codeField = componentNamed("Lua snippet")
+nameField.elements = { inputField = { text = " QuickCheck " } }
+codeField.elements = { inputField = { text = "x = )" } }
+local save = componentNamed("Add snippet")
+save.data.callback()
+assert(next(savedCommands) == nil and codeField.elements.inputField.text == "x = )")
+codeField.elements.inputField.text = "return '100%'"
+failWrite = true
+save.data.callback()
+assert(next(savedCommands) == nil and messages[#messages]:find("disk full", 1, true))
+failWrite = false
+save.data.callback()
+assert(savedCommands.quickcheck.code == "return '100%'", "reads the unsubmitted text")
+assert(registry.commands.quickcheck, "the saved command is immediately registered")
+assert(nameField.elements.inputField.text == "" and codeField.elements.inputField.text == "")
+button.data.callback(button)
+assert(not config.userScripts.on and button.shown == "Off (turn on...)")
+assert(registry.commands.quickcheck == nil and savedCommands.quickcheck, "disabling unloads without deleting")
+nameField.elements.inputField.text = "another"
+codeField.elements.inputField.text = "return true"
+save.data.callback()
+assert(savedCommands.another == nil and messages[#messages]:find("commands are off", 1, true))
+''')

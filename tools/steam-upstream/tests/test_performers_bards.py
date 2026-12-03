@@ -510,6 +510,34 @@ fire("menuExit")
 check(held() == 1 and live() == 1, "still held while he stands plain: a song now would overlap the restore")
 fireTimers()
 check(calls[#calls - 1] == "load:own" and held() == 0, "released only once his animation is back")
+
+-- An installed Idle9 override passes the loader's custom-layer check, while dialogue requests group 0.
+local assets = {
+  ["Meshes\\ley\\dombraplaying.nif"] = true,
+  ["Meshes\\ley\\xdombraplaying.nif"] = true,
+  ["Meshes\\ley\\xdombraplaying.kf"] = true,
+  ["Meshes\\am\\ii\\slavesitting.nif"] = true,
+  ["Meshes\\am\\ii\\xslavesitting.nif"] = true,
+  ["Meshes\\am\\ii\\xslavesitting.kf"] = true,
+}
+tes3.getFileExists = function(path) return assets[path] end
+dialogueEnded()
+check(calls[1] == "load:ley\\dombraplaying.nif" and calls[2] == "play group=0", "the installed override is used with normal Idle")
+fireTimers()
+check(calls[4] == "load:own", "the original performance returns after the override")
+assets["Meshes\\ley\\xdombraplaying.kf"] = nil
+dialogueEnded()
+check(calls[1] == "load:base_anim.nif", "a partial animation set uses the base fallback")
+fireTimers()
+
+reset()
+speaker = performer("am\\anim_lute.nif", nil, { 0, 0, 255 }, true)
+speaker.reference.object.baseObject.race = { isBeast = true }
+fire("uiActivated")
+check(calls[1] == "load:am\\ii\\slavesitting.nif" and calls[2] == "play group=0", "beast performers use the tail-compatible set")
+fire("menuExit")
+fireTimers()
+check(calls[4] == "load:own", "the beast performance returns too")
 print("ok")
 """
 

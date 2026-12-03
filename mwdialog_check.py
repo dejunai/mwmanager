@@ -61,6 +61,7 @@ import bisect
 from contextlib import redirect_stderr
 import json
 import math
+from array import array
 import copy
 import csv
 import os
@@ -166,7 +167,7 @@ import mwdialog_crosscell as XC  # noqa: E402
 from mwdialog_anthology_override import (  # noqa: E402
     absolute_script_positions, find_moves, incompatible_land_plugins)
 from mwdialog_pathgrid import (PATHGRID_CACHE_FILE, PATHGRID_FIXES_FILE, load_pathgrid_cache,  # noqa: E402
-                               repair_pathgrids, save_pathgrid_cache)
+                               parse_pgrd, repair_pathgrids, save_pathgrid_cache)
 
 ENC = "cp1252"
 OFFICIAL_MASTERS = ("morrowind.esm", "tribunal.esm", "bloodmoon.esm")
@@ -250,6 +251,79 @@ def write_ghost_statics(game_dir, data_dir, plugins):
 def cell_conflicts_interactive(args):
     return sys.stdin.isatty() and sys.stdout.isatty() and not getattr(args, "dry_run", False) \
         and not getattr(args, "no_interactive", False)
+
+
+FIX_ANSWERS_FILE = "mwdialog_fix_answers.json"
+
+
+class FixReview:
+    """Remember explicit choices about a proposed content change across both --full passes."""
+
+    def __init__(self, args):
+        self.args = args
+        self.path = MP.state_path(os.path.dirname(os.path.abspath(args.data_dir)), FIX_ANSWERS_FILE)
+        self.answers = {}
+        self.shown = set()
+        if args.dry_run and getattr(args, "discard_fix_answers", False):
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                saved = json.load(f)
+            if not isinstance(saved, dict) or any(v not in ("apply", "keep") for v in saved.values()):
+                raise ValueError("invalid fix answers")
+            self.answers = saved
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            print(f"  Fix review: {self.path} could not be read ({e}). Use --discard-fix-answers to reset it.")
+            self.path = None
+
+    def approve(self, plugin, identity, issue, action, *, carried=False):
+        """True to apply, False to keep the original, None when a decision is pending."""
+        key = hashlib.sha256(repr((plugin.lower(), identity, issue, action)).encode("utf-8", "surrogatepass")).hexdigest()
+        answer = self.answers.get(key)
+        if key in self.shown:
+            return (True if carried else None) if answer is None else answer == "apply"
+        self.shown.add(key)
+        if self.args.dry_run or answer is None:
+            print(f"  Fix review - {plugin}: {issue}\n    Proposed: {action}")
+        if self.args.dry_run:
+            print(f"    Dry run ({answer or 'decision pending'}). Deferred.")
+        elif answer is None and self.path and cell_conflicts_interactive(self.args):
+            while True:
+                try:
+                    choice = input("    [a]pply, [k]eep original, or Enter to defer: ").strip().lower()
+                except EOFError:
+                    choice = ""
+                if choice in ("a", "apply", "k", "keep", ""):
+                    break
+            if choice:
+                answer = "apply" if choice in ("a", "apply") else "keep"
+                # Write immediately so Ctrl+C or a later failed repair does not lose the choice.
+                saved = {**self.answers, key: answer}
+                with atomic_open(self.path, encoding="utf-8") as f:
+                    json.dump(saved, f, indent=2, sort_keys=True)
+                    f.write("\n")
+                self.answers = saved
+        elif answer is None:
+            print("    Existing override retained pending review." if carried
+                  else "    Deferred for an interactive --fix or --full.")
+        return (True if carried else None) if answer is None else answer == "apply"
+
+
+def fix_review(args):
+    owner = TOP_ARGS if IN_FULL and TOP_ARGS is not None else args
+    if not hasattr(owner, "_fix_review"):
+        owner._fix_review = FixReview(owner)
+    return owner._fix_review
+
+
+def review_record_change(review, plugin, op, action, issue, original=None):
+    if (op[0] in {"comment", "drop_cond", "set_name", "set_text"}
+            or op[0] == "delete" and op != ("delete", "local")
+            or op[0] == "drop_ref" and len(op) > 2):
+        return review.approve(plugin, (op, original), issue, action)
+    return True
 
 
 def save_pending_cell_conflicts(_args, _ranked):
@@ -467,6 +541,9 @@ def header_size_rewritten(verdict, header_size):
             and (verdict or {}).get("size_source") not in (None, "header"))
 
 class World:
+    NPC_LINKS = {"CNAM": ("CLAS", "class"), "RNAM": ("RACE", "race"),
+                 "ANAM": ("FACT", "faction"), "NPCS": ("SPEL", "spell")}
+
     def __init__(self, report):
         self.r = report
         self.ids = defaultdict(set)        # tag -> lowercase ids
@@ -540,6 +617,10 @@ class World:
         self.region_at = {}                # lowercase region name (FNAM) -> load index it first appears at
         self.cell_loads = []               # (load index, plugin, cell key, name, references in the record)
         self.door_dest = defaultdict(set)  # lowercase interior name a door leads to -> plugins with that door
+        self.teleport_doors = {}           # reference identity -> winning placed door and destination
+        self.cell_records = {}             # cell key -> (winning plugin, deleted?)
+        self.npc_links = {}                # NPC id -> links in its winning record
+        self.land_edges = {}               # exterior grid -> (load index, plugin, west/east/south/north heights)
         self.models = defaultdict(list)    # (tag, id lower) -> [(load index, plugin, {(sub, kind): file}, deleted, id)]
         self.ini_path = None               # Morrowind.ini, for its font and sky texture settings
         self.subtypes = {}                 # (tag, id lower) -> subtype (clothing/armour/weapon/body part kind)
@@ -587,7 +668,10 @@ class World:
                                     seen_by_topic[current.key] if current is not None else {})
                 elif tag == "CELL":
                     current = None
-                    self._load_cell(body, name, off)
+                    self._load_cell(body, name, off, flags)
+                elif tag == "PGRD":
+                    current = None
+                    self._check_pathgrid(body, flags, name, off)
                 else:
                     current = None
                     self._load_other(tag, body, flags, name)
@@ -621,6 +705,17 @@ class World:
 
     def _load_other(self, tag, body, flags, name=""):
         deleted = has_sub(body, b"DELE") or bool(flags & 0x20)
+        if tag == "LAND":
+            coords = first_sub(body, b"INTV")
+            if coords is not None and len(coords) == 8:
+                grid = struct.unpack("<ii", coords)
+                heights = None if deleted else land_heights(first_sub(body, b"VHGT"))
+                if heights and math.isfinite(heights[0]):
+                    edges = array("d", heights[::65] + heights[64::65] + heights[:65] + heights[-65:])
+                    self.land_edges[grid] = (len(self.loaded), name, edges)
+                else:
+                    self.land_edges.pop(grid, None)
+            return
         if tag in ("LEVC", "LEVI") and multipatch_source(name):
             nm = first_sub(body, b"NAME")
             if nm is not None:
@@ -649,6 +744,12 @@ class World:
         if nm is None:
             return
         rid = cstr(nm).lower()
+        if tag == "NPC_":
+            if deleted:
+                self.npc_links.pop(rid, None)
+            else:
+                links = [(sub, cstr(value)) for sub, value in iter_subs(body) if sub in self.NPC_LINKS]
+                self.npc_links[rid] = (len(self.loaded), name, cstr(nm), links)
         if tag in SUBTYPE_AT and not deleted:
             sub, fmt, at = SUBTYPE_AT[tag]
             sd = first_sub(body, sub)
@@ -720,10 +821,8 @@ class World:
             self.script_src[rid] = (name, cstr(nm), tx.decode(ENC, MW_ERRORS) if tx else "")
             self.script_at[rid] = len(self.loaded)
 
-    def _load_cell(self, body, name, off):
+    def _load_cell(self, body, name, off, flags=0):
         key, label = cell_key(body)
-        if multipatch_source(name, cells=True):
-            self._track_multipatch_cell(body, name, key)
         nm = first_sub(body, b"NAME")
         if nm is not None and cstr(nm):
             self.cell_names.add(cstr(nm).lower())
@@ -734,12 +833,18 @@ class World:
         # one pass: count the references, note door destinations (interior cell names), and split the cell
         # into reference blocks: FRMR value, object id, deleted?
         nrefs = 0
+        cell_deleted = bool(flags & 0x20)
+        in_header = True
         blocks, cur, temporary = [], None, False
         for sname, sdata in iter_subs(body):
+            if sname in ("FRMR", "MVRF", "NAM0"):
+                in_header = False
+            elif sname == "DELE" and in_header:
+                cell_deleted = True
             if sname == "FRMR":
                 nrefs += 1
                 if len(sdata) >= 4:
-                    cur = [struct.unpack_from("<I", sdata)[0], "", False, temporary, None, "", "", "", []]
+                    cur = [struct.unpack_from("<I", sdata)[0], "", False, temporary, None, "", "", "", [], False]
                     blocks.append(cur)
                     continue
             elif sname == "DNAM" and nrefs:
@@ -765,13 +870,24 @@ class World:
                     cur[8].append((sname, cstr(sdata)))
                 elif sname == "DNAM":
                     cur[7] = cstr(sdata).strip()      # a door's destination (an interior)
+                elif sname == "DODT":
+                    cur[9] = len(sdata) == 24
+        self.cell_records[key] = (name, cell_deleted)
+        if multipatch_source(name, cells=True):
+            self._track_multipatch_cell(body, name, key, deleted=cell_deleted)
         self.cell_loads.append((len(self.loaded), name, key, cstr(nm or b"").strip(), nrefs))
         masters = self.masters.get(name.lower(), [])
-        for v, obj, deleted, temp, pos, owner, faction, dest, fields in blocks:
+        for v, obj, deleted, temp, pos, owner, faction, dest, fields, teleport in blocks:
             k = v >> 24
             o = obj.lower()
             ref = (name.lower() if k == 0 else (masters[k - 1].lower() if k <= len(masters) else None), v & 0xFFFFFF)
             if ref[0] is not None:            # the last plugin to place, edit or delete a reference decides
+                if not deleted and not cell_deleted and dest and teleport:
+                    previous = self.teleport_doors.get(ref)
+                    changed_by = previous[5] if previous and previous[4].lower() == dest.lower() else name
+                    self.teleport_doors[ref] = (name, key, label, obj, dest, changed_by)
+                else:
+                    self.teleport_doors.pop(ref, None)
                 if deleted:
                     self.owned.pop((key, ref), None)
                     self.npc_at.pop((key, ref), None)
@@ -869,6 +985,7 @@ class World:
             self.r.add(sev, winner, "", "", msg)
             self.item_fixes.append({"plugin": winner, "tag": "CELL", "id": f"({x}, {y})", "key": key,
                                     "set": {"NAME": cname}, "npco": set(), "head_only": True,
+                                    "review": why is None or bool(raw.strip()),
                                     "msgs": [(msg, f"name it '{cname}' again, as {giver} does")]})
 
     def _check_script_cells(self):
@@ -1210,14 +1327,7 @@ class World:
                     r.add("INFO", plugin, "", oid, msg + f"; kept, because {who} places or lists it before "
                                                          f"that version loads")
                     continue
-                r.add("WARN", plugin, "", oid, msg)
-                if any(f.get("drop_record") and f["plugin"] == plugin and f["tag"] == tag
-                       and f["id"].lower() == rid for f in self.item_fixes):
-                    continue
-                self.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": {}, "npco": set(),
-                                        "drop_record": True,
-                                        "msgs": [(msg, "remove this broken version (the later one is what the game "
-                                                       "uses)")]})
+                r.add("INFO", plugin, "", oid, msg + "; the overridden record is kept")
         self._check_script_assets()
         self._check_ini_assets()
         self._check_lua_orphans()
@@ -1228,7 +1338,7 @@ class World:
         except Exception as e:                      # never let it stop the scan
             print(f"(texture check of every model failed: {e})", file=sys.stderr)
         ign = sorted(getattr(self.assets, "ignored_normals", ()))
-        if ign:
+        if ign and not MP.READ_ONLY:
             try:
                 gd = os.path.dirname(os.path.abspath(getattr(self, "args_data_dir", ".")))
                 with open(MP.state_path(gd, IGNORED_NORMALS_RECORD), "w", encoding="utf-8") as f:
@@ -1578,7 +1688,7 @@ class World:
         self.r.add("ERROR", win[1], "", win[4], msg)
         if new:
             self.item_fixes.append({"plugin": win[1], "tag": tag, "id": win[4], "set": new, "npco": set(),
-                                    "msgs": [(msg, "; ".join(notes))]})
+                                    "review": True, "msgs": [(msg, "; ".join(notes))]})
 
     SCRIPT_FILE_RE = re.compile(r'\b(StreamMusic|PlayBink|Say)\b\s*,?\s*"([^"\n]+)"', re.I)
 
@@ -2145,7 +2255,8 @@ class World:
             if esp:
                 desc = ("removed the edit, so the master's own object is used again" if v >> 24
                         else "removed the reference (the game skips it anyway)")
-                r.add("ERROR", plugin, f"cell {label}", obj, msg, fix=(off, ("drop_ref", v), desc))
+                op = ("drop_ref", v, "restore-master") if v >> 24 else ("drop_ref", v)
+                r.add("ERROR", plugin, f"cell {label}", obj, msg, fix=(off, op, desc))
             else:
                 r.add("ERROR", plugin, f"cell {label}", obj, msg + " (in a master; not changed)")
         for (d_by, d_tag, o), (obj, placers) in self.undelete.items():
@@ -2201,13 +2312,13 @@ class World:
                                                                              "rename_ref_field"))]
 
     def _check_headers(self):
-        """tes3cmd header --synchronize: master sizes are synced; a wrong record count is only reported.
+        """Report stale master sizes and record counts; size synchronization can be enabled explicitly.
 
         The game reads every record by its own size and uses the header's count for nothing but the loading
         bar, so a wrong count is cosmetic. Rewriting a released plugin in place just for it (through its hard
         link, into the Vortex staging copy too) made the file differ from the mod's release every --fix run
-        (No Fires in Bad Weather.esp: saved with 1, has 2). The count is still set to the true one whenever
-        --fix rewrites the plugin for a real repair (fix_plugin), and our own patches always write it."""
+        (No Fires in Bad Weather.esp: saved with 1, has 2). The count is set when the number of records changes,
+        and our generated patches always write it."""
         r = self.r
         for plugin, claimed in self.hedr_count.items():
             real = self.real_count.get(plugin)
@@ -2225,7 +2336,8 @@ class World:
             if not plugin.lower().endswith(FIXABLE_EXT):
                 r.add("INFO", plugin, "", "", msg + " (a master; not changed)", master=master)
             elif getattr(self, "master_verdicts", {}).get((plugin.lower(), master.lower()), {}).get("kind") == "different mod" \
-                    and header_size_rewritten(self.master_verdicts[(plugin.lower(), master.lower())], expected):
+                    and header_size_rewritten(self.master_verdicts[(plugin.lower(), master.lower())], expected) \
+                    and getattr(self, "sync_master_sizes", True):
                 # the header holds a size an earlier sync wrote, not the one the plugin was saved with (that one is
                 # kept in the fix log / size record): it is no evidence any more, so keep it in step with the master
                 v = self.master_verdicts[(plugin.lower(), master.lower())]
@@ -2243,15 +2355,24 @@ class World:
                 # the mismatch may be the only hint that this plugin no longer lines up with its master
                 r.add("WARN", plugin, "", "", msg + "; not synced, because some of its references don't line up "
                                                    "with that master (fix those first)", master=master)
+            elif not getattr(self, "sync_master_sizes", True):
+                r.add("WARN", plugin, "", "", msg + " (header kept, see --sync-master-sizes)", master=master)
             else:
                 r.add("ERROR", plugin, "", "", msg,
                       fix=(0, ("sync_master", master, actual),
                            f"synced the size recorded for '{master}' ({expected} -> {actual}); its references all "
                            f"line up with the current master"), master=master)
 
-    def _track_multipatch_cell(self, body, name, key):
+    def _track_multipatch_cell(self, body, name, key, *, deleted=False):
         """tes3cmd multipatch: fog-bugged interiors and reverted exterior cell names."""
         if key is None:
+            return
+        if deleted:
+            self.cell_heads.pop(key, None)
+            if key[0] == "i":
+                self.fogcells.pop(key[1], None)
+            else:
+                self.rencells.pop(key[1:], None)
             return
         d = first_sub(body, b"DATA")
         nm = first_sub(body, b"NAME")
@@ -2583,9 +2704,88 @@ class World:
 
     # ---- checks on the merged result --------------------------------------
 
+    def _check_pathgrid(self, body, flags, plugin, off):
+        label = f"pathgrid at offset {off:#x}"
+        try:
+            if flags & 0x20:
+                return
+            name = cstr(first_sub(body, b"NAME") or b"")
+            header = first_sub(body, b"DATA") or b""
+            if len(header) >= 8:
+                x, y = struct.unpack_from("<ii", header)
+                label = f"pathgrid '{name}' ({x}, {y})" if name else f"pathgrid ({x}, {y})"
+            elif name:
+                label = f"pathgrid '{name}'"
+            if not has_sub(body, b"DELE"):
+                parse_pgrd(body)
+        except FormatError as e:
+            self.r.add("WARN", plugin, label, "", f"malformed pathgrid: {e}")
+
+    def _check_door_destinations(self):
+        for (source, ref), (plugin, cell, label, obj, dest, changed_by) in self.teleport_doors.items():
+            if obj.lower() not in self.ids["DOOR"] or self.cell_records[cell][1]:
+                continue
+            target = self.cell_records.get(("i", dest.lower()))
+            if target is None or target[1]:
+                reason = f"was deleted by '{target[0]}'" if target else "does not exist"
+                attribution = f" (destination last set by '{changed_by}')" if changed_by != plugin else ""
+                related = ([target[0]] if target else []) + ([changed_by] if attribution else [])
+                self.r.add("WARN", plugin, f"cell {label}", f"{obj} ({source} #{ref:#x})",
+                           f"door destination interior '{dest}' {reason}{attribution}",
+                           related_plugins=related)
+
+    def _check_npc_links(self):
+        for at, plugin, npc, links in self.npc_links.values():
+            present = {sub for sub, target in links if target}
+            for sub in ("CNAM", "RNAM"):
+                if sub not in present:
+                    self.r.add("WARN", plugin, f"NPC '{npc}'", "", f"has no {self.NPC_LINKS[sub][1]} ({sub})")
+            for sub, target in dict.fromkeys(links):
+                if not target:
+                    continue
+                tag, label = self.NPC_LINKS[sub]
+                events = self.obj_events.get(target.lower(), ())
+                typed = [(i, source, deleted) for i, source, kind, deleted in events if kind == tag]
+                related = ()
+                if not typed:
+                    wrong = sorted({kind for _i, _p, kind, _d in events if target.lower() in self.ids[kind]})
+                    reason = "has no definition in the loaded plugins"
+                    if wrong:
+                        reason += f" (same ID exists as {', '.join(wrong)}, expected {tag})"
+                elif typed[-1][2]:
+                    related = (typed[-1][1],)
+                    reason = f"was deleted by '{related[0]}'"
+                else:
+                    before = next((row for row in reversed(typed) if row[0] <= at), None)
+                    if before is not None and not before[2]:
+                        continue
+                    related = (next(source for i, source, deleted in typed if i > at and not deleted),)
+                    reason = f"loads too late (first available after '{plugin}' in '{related[0]}')"
+                self.r.add("WARN", plugin, f"NPC '{npc}'", "", f"{label} '{target}' {reason}",
+                           related_plugins=related)
+
+    def _check_land_seams(self):
+        for (x, y), (at, plugin, edges) in self.land_edges.items():
+            for neighbor, start, other_start in (((x + 1, y), 65, 0), ((x, y + 1), 195, 130)):
+                other = self.land_edges.get(neighbor)
+                if other is None:
+                    continue
+                other_at, other_plugin, other_edges = other
+                delta = max(abs(a - b) for a, b in zip(edges[start:start + 65],
+                                                       other_edges[other_start:other_start + 65]))
+                if delta:
+                    primary, partner = (plugin, other_plugin) if at >= other_at else (other_plugin, plugin)
+                    self.r.add("WARN", primary, f"LAND ({x}, {y}) / {neighbor}", "",
+                               f"shared edge differs by up to {delta:g} game units "
+                               f"('{plugin}' at ({x}, {y}), '{other_plugin}' at {neighbor})",
+                               related_plugins=(partner,))
+
     def check(self, sound_files):
         r = self.r
         self._check_item_refs()
+        self._check_npc_links()
+        self._check_door_destinations()
+        self._check_land_seams()
         self._check_script_cells()
         self._check_load_time_cells()
         self._restore_blanked_cells()
@@ -2876,12 +3076,14 @@ class World:
                 else:
                     add("INFO", f"{label} condition on '{cname}', which is not declared in speaker's script '{script}'")
 
-    RE_ADDTOPIC = re.compile(r'\bAddTopic\b[\s,]*(?:"([^"]+)"|([^\s,;"]+))', re.I)
-    RE_JOURNAL = re.compile(r'\b(?:Journal|SetJournalIndex)\b[\s,]*(?:"([^"]+)"|([^\s,;"]+))[\s,]+(-?\d+)', re.I)
+    RESULT_TARGET = r'^\s*(?:(?:"[^"]+"|[^\s;"<>]+?)\s*->\s*)?'
+    RE_ADDTOPIC = re.compile(RESULT_TARGET + r'AddTopic[\s,]+(?:"([^"]+)"|([^\s,;"]+))', re.I)
+    RE_JOURNAL = re.compile(RESULT_TARGET + r'(?:Journal|SetJournalIndex)[\s,]+'
+                            r'(?:"([^"]+)"|([^\s,;"]+))[\s,]+(-?\d+)(?=\s|;|$)', re.I)
 
     def _check_result(self, script, quest_stages, add):
         for full in script.splitlines():
-            line = full.split(";", 1)[0]
+            line = full
             comment = ("comment", full)
             cdesc = f"commented out result-script line: {full.strip()}"
             for m in self.RE_ADDTOPIC.finditer(line):
@@ -3536,6 +3738,7 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
         return "", "the top of the topic"
 
     changes = 0
+    log_start = len(log)
     stubs = 0
     out = []
     cur_dial_raw = None
@@ -3656,6 +3859,7 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
 
         for op, desc, msg in plan.get(off, []):
             kind = op[0]
+            before = [tuple(sub) for sub in subs]
             if kind == "drop_cond":
                 new, i, hit = [], 0, False
                 while i < len(subs):
@@ -3702,9 +3906,10 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
                 set_link(subs, "PNAM", pack_str(choice))
                 m["prev"] = choice
                 desc = f"{desc}: now follows '{choice}' ({where})" if choice else f"{desc}: moved to {where}"
-            log.append((plugin, msg, desc))
-            touched = True
-            changes += 1
+            if before != [tuple(sub) for sub in subs]:
+                log.append((plugin, msg, desc))
+                touched = True
+                changes += 1
 
         # splice links that pointed at responses deleted from this file
         for s in subs:
@@ -3726,7 +3931,7 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
         if touched:
             nb = b"".join(pack_sub(n, d) for n, d in subs)
             out.append(tag.encode("ascii") + struct.pack("<I", len(nb)) + header_rest + nb)
-            if collect is not None and rename_to is None:
+            if collect is not None and rename_to is None and nb != body:
                 collect.append((cur_dial_raw, out[-1]))
         else:
             out.append(data[off:off + 16 + len(body)])
@@ -3739,10 +3944,13 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
 
     if not changes or collect is not None:
         return changes
+    if b"".join(out) == data:
+        del log[log_start:]
+        return 0
     check_unchanged(world.file_sha, plugin.lower(), data)
 
-    # update the record count in the TES3 header
-    out[0] = set_hedr_count(out[0], len(out) - 1)     # the true count
+    if len(out) != len(records):
+        out[0] = set_hedr_count(out[0], len(out) - 1)
 
     st = os.stat(path)
     if backup:
@@ -3770,6 +3978,7 @@ def fix_scan_plugins(args, plugins):
 
 def scan(args, plugins, bsas, data_dirs, report):
     world = World(report)
+    world.sync_master_sizes = getattr(args, "sync_master_sizes", False)
     world.trace = {t.lower() for t in (getattr(args, "trace", None) or [])}
     if getattr(args, "data_dir", None):
         dd = os.path.abspath(args.data_dir)
@@ -3897,33 +4106,88 @@ def print_plan(title, plans, hidden=frozenset()):
 def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozenset()):
     game_dir = os.path.dirname(os.path.abspath(args.data_dir))
     esp_plans, esm_plans, skipped, manual = plan_fixes(report, world, plugins, only, True)
+    review = fix_review(args)
+    paths = dict(plugins)
+    patch_path = os.path.join(args.data_dir, PATCH_NAME)
+    place_path = os.path.join(args.data_dir, PLACE_PATCH_NAME)
+    defer_patches = defer_generated_fixes(args) or only is not None
+    refresh_patches = not defer_patches and any(os.path.isfile(p) for p in (patch_path, place_path))
+    hold_esm_patch = False
+
+    def approved(plugin, off, op, action, issue):
+        nonlocal hold_esm_patch
+        original = None
+        if op[0] in ("set_text", "set_name") or op == ("delete",):
+            data = read_plugin_bytes(paths[plugin])
+            size = struct.unpack_from("<I", data, off + 4)[0]
+            # PNAM/NNAM can move when an earlier repair splices the chain. Keep the answer
+            # if the authored response and the proposed change still match.
+            original = content_id(b"".join(pack_sub(tag, value)
+                                           for tag, value in iter_subs(data[off + 16:off + 16 + size], off)
+                                           if tag not in ("PNAM", "NNAM")))
+        decision = review_record_change(review, plugin, op, action, issue, original)
+        if decision is None and (plugin, issue) in hidden and os.path.isfile(patch_path):
+            hold_esm_patch = True
+        return decision
+
+    def review_plans(plans):
+        for plugin, plan in list(plans.items()):
+            for off, actions in list(plan.items()):
+                plan[off] = [item for item in actions if approved(plugin, off, *item)]
+                if not plan[off]:
+                    del plan[off]
+            if not plan:
+                del plans[plugin]
+
     print("\n" + "=" * 70)
     print("FIX PLAN (ERRORs only)")
     print("=" * 70)
     set_title("mwdialog_check - fix plan")
     for plugin, why in skipped.items():
         print(f"  SKIP {plugin}: {why}")
+    review_plans(esp_plans)
+    if not defer_patches:
+        review_plans(esm_plans)
 
     # stand-in gold coins for objects that scripts name but no loaded mod defines, and a hidden
     # cell with a placed copy of every object a script acts on ("X->") that nothing places
     placeholders, placements = {}, {}
     if not args.no_placeholders:
+        prior = patch_contents(place_path) if not defer_patches else set()
         for o, v in sorted(world.missing_objects.items()):
             if o in world.early_needed:            # a renamed object: the ESM patch defines it under the old name
                 continue
             if only is not None and not any(pl.lower() in only for pl, _s in v["used_by"]):
                 continue
             if world.gold_template is not None and len(v["id"]) <= 31:
+                if (not defer_patches and not renamed_copy(world, v["id"])
+                        and not review.approve(PLACE_PATCH_NAME, ("coin", o), f"Scripts name missing object '{v['id']}'",
+                                               "define the missing object as a gold coin",
+                                               carried=("script-object", o) in prior)):
+                    continue
                 placeholders[o] = v
                 if v["arrow"]:
                     placements[o] = dict(v, tag="MISC", why="placeholder coin")
         for o, v in sorted(world.unplaced.items()):
             if only is None or any(pl.lower() in only for pl, _s in v["used_by"]):
+                if (not defer_patches
+                        and not review.approve(PLACE_PATCH_NAME, ("place", o),
+                                               f"Scripts name unplaced object '{v['id']}'",
+                                               "place a persistent copy in the hidden cell",
+                                               carried=("placed-object", o) in prior)):
+                    continue
                 placements[o] = v
     early = {o: v for o, v in world.early_needed.items()
              if only is None or any(p.lower() in only for p in v[2])}
     early_placed = {o: v for o, v in world.early_placed.items()
                     if only is None or any(p.lower() in only for p in v["users"])}
+    if early_placed and not defer_patches:
+        prior_early = patch_contents(patch_path)
+        early_placed = {o: v for o, v in early_placed.items()
+                        if review.approve(PATCH_NAME, ("early-place", o),
+                                          f"Scripts need '{v['id']}' before {v['by']} places it",
+                                          "place an early persistent copy in the hidden cell",
+                                          carried=("early-placed", o) in prior_early)}
     # scripts / enchantments / inventory items that point at nothing (stale overrides)
     item_esp, item_esm = {}, {}
     for fx in world.item_fixes:
@@ -3935,7 +4199,24 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                 print(f"  SKIP {pl}: {world.unfixable[pl.lower()]}")
                 skipped[pl] = world.unfixable[pl.lower()]
             continue
-        (item_esp if pl.lower().endswith(FIXABLE_EXT) else item_esm).setdefault(pl, []).append(fx)
+        in_place = pl.lower().endswith(FIXABLE_EXT)
+        if (in_place or not defer_patches) and (fx.get("review") or fx.get("drop_record")
+                                                or fx.get("lev_drop") or fx.get("npco")):
+            issue = f"{fx['tag']} {fx['id']}: " + "; ".join(m for m, _a in fx["msgs"])
+            action = "; ".join(a for _m, a in fx["msgs"])
+            decision = review.approve(pl, (fx["tag"], fx["id"].lower()), issue, action)
+            if decision is None and not in_place and os.path.isfile(patch_path):
+                try:
+                    if fx["tag"] == "CELL":
+                        hold_esm_patch |= any(tag == "CELL" and cell_key(body)[0] == fx["key"]
+                                              for _o, tag, _f, body in iter_records(read_plugin_bytes(patch_path)))
+                    else:
+                        hold_esm_patch |= extract_record(patch_path, fx["tag"], fx["id"].lower()) is not None
+                except (OSError, FormatError):
+                    pass
+            if not decision:
+                continue
+        (item_esp if in_place else item_esm).setdefault(pl, []).append(fx)
     generated = list({g[0].lower(): g for g in world.generated}.values()) if (only is None) else []
     shrink = list(getattr(world, "texture_reductions", [])) if only is None else []
     keyfix = list(getattr(world, "text_key_fixes", [])) if only is None else []
@@ -3943,9 +4224,13 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
     if not esp_plans and not esm_plans and not placeholders and not placements and not early and not early_placed \
             and not item_esp and not item_esm and not generated and not shrink and not keyfix and not health \
             and not (only is None and getattr(world, "longpath_plan", None)) \
-            and not getattr(args, "_cell_deletes", None):
-        print("  Nothing that can be fixed automatically.")
+            and not getattr(args, "_cell_deletes", None) and not refresh_patches:
+        print("  Nothing approved to repair.")
         return True
+    if refresh_patches:
+        print("  Existing generated repair patches will be reconciled with the current plan.")
+    if hold_esm_patch:
+        print(f"  {PATCH_NAME}: existing build retained while an override awaits review.")
     total = print_plan("", esp_plans)
     total += print_plan(f"   (fixed through {PATCH_NAME})", esm_plans, hidden)
     if item_esp or item_esm:
@@ -4079,8 +4364,8 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
         print("\nDry run: no files were changed.")
         return
     if not args.yes:
-        if not sys.stdin.isatty():
-            print("\nNot running interactively; add --yes to apply these fixes.")
+        if not cell_conflicts_interactive(args):
+            print("\nAdd --yes to apply the planned fixes in an unattended run.")
             return
         parts = []
         if esp_plans:
@@ -4089,14 +4374,15 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
             parts.append(f"{len(item_esp)} plugin(s), each backed up first")
         elif item_esp:
             parts[0] = f"{len(set(esp_plans) | set(item_esp))} plugin(s), each backed up first"
-        if esm_plans or placeholders or placements or early or early_placed or item_esm:
-            parts.append("the patch plugin")
-        ans = input(f"\nApply {total} fix(es) to {' and '.join(parts)}? [y/N] ").strip().lower()
+        if not defer_patches and (esm_plans or placeholders or placements or early or early_placed or item_esm
+                                  or refresh_patches):
+            parts.append("generated patches")
+        target = " to " + " and ".join(parts) if parts else ""
+        ans = input(f"\nApply the repair plan ({total} fix(es)){target}? [y/N] ").strip().lower()
         if ans not in ("y", "yes"):
             print("No changes made.")
             return
 
-    paths = {n: p for n, p in plugins}
     log = []
     backed_up = set()                  # written, with a backup of what was there
     for plugin, plan in esp_plans.items():
@@ -4163,8 +4449,6 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
         print("  Asset repairs in Data Files: " + asset_health_module().apply(health, dd, os.path.dirname(dd), sys.modules[__name__],
                                                              log, dry=args.dry_run))
 
-    patch_path = os.path.join(args.data_dir, PATCH_NAME)
-    place_path = os.path.join(args.data_dir, PLACE_PATCH_NAME)
     patch_log = []                     # ESM patch: rebuilt (and re-logged) after follow-on fixes
     place_log = []
     patch_built = [False]
@@ -4231,8 +4515,10 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
             if raw:
                 extra.append(raw)
                 patch_log.append((PATCH_NAME, why, "copied its definition into the patch"))
-        if early_placed:
-            extra.append(placeholder_cell([v["id"] for v in early_placed.values()], EARLY_CELL))
+        if early_placed or os.path.isfile(patch_path):
+            cell = placeholder_cell([v["id"] for v in early_placed.values()], EARLY_CELL, patch_path=patch_path)
+            if early_placed:
+                extra.append(cell)
             for v in early_placed.values():
                 patch_log.append((PATCH_NAME, f"scripts in {', '.join(sorted(set(v['users'])))} act on '{v['id']}' "
                                               f"before {v['by']} places it",
@@ -4258,8 +4544,10 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
         """(Re)build the placeholder patch: coins and the hidden cell. It loads last."""
         extra = [r for r in (renamed_copy(world, v["id"]) or placeholder_record(world, v["id"])
                              for v in placeholders.values()) if r]
-        if placements:
-            extra.append(placeholder_cell([v["id"] for v in placements.values()]))
+        if placements or os.path.isfile(place_path):
+            cell = placeholder_cell([v["id"] for v in placements.values()], patch_path=place_path)
+            if placements:
+                extra.append(cell)
         write_dated(place_path, [], [], place_log, backup=not place_built[0], extra=extra,
                     description="Placeholder objects and hidden cell for missing script objects, "
                                 + PLACE_PATCH_DESCRIPTION)
@@ -4273,16 +4561,15 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
             place_log.append((PLACE_PATCH_NAME, f"scripts act on '{v['id']}' but no copy is placed ({v['why']})",
                               f"placed one in the hidden cell '{PLACEHOLDER_CELL}'"))
 
-    defer_patches = defer_generated_fixes(args)
     conflict_records_for_patch, _conflict_winners = major_master_patch_records(
         {name.lower(): path for name, path in plugins})
     if defer_patches:
         if esm_plans or early or early_placed or item_esm or placeholders or placements \
                 or getattr(args, "_cell_deletes", None) or conflict_records_for_patch:
-            print("  ESM / placeholder patches: deferred to --full's last --fix (after --clean and the last sort).")
+            print("  ESM / placeholder patches: deferred to an unfiltered final --fix.")
     else:
-        if esm_plans or early or early_placed or item_esm or os.path.exists(patch_path) or conflict_records_for_patch \
-                or getattr(args, "_cell_deletes", None):
+        if not hold_esm_patch and (esm_plans or early or early_placed or item_esm or os.path.exists(patch_path)
+                                   or conflict_records_for_patch or getattr(args, "_cell_deletes", None)):
             build_patch()                      # also clears out what older versions put in it
         if placeholders or placements or os.path.exists(place_path):
             build_place()
@@ -4290,7 +4577,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
     def rescan_list():
         """The load order as the game will see it: ESM patch where it loads, placeholder patch last."""
         order = list(plugins)
-        if patch_built[0]:
+        if patch_built[0] or hold_esm_patch:
             pos = min(getattr(args, "esm_patch_pos", len(order)), len(order))
             order.insert(pos, (PATCH_NAME, patch_path))
         if place_built[0]:
@@ -4311,6 +4598,9 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
         follow, follow_esm, _skip, _man = plan_fixes(report2, world2, rescan_list(), only, True)
         follow.pop(PATCH_NAME, None)
         follow.pop(PLACE_PATCH_NAME, None)
+        review_plans(follow)
+        if not defer_patches:
+            review_plans(follow_esm)
         for plugin in list(follow_esm):        # already in the patch (e.g. a master's nameless topic)
             for off in list(follow_esm[plugin]):
                 have = esm_plans.get(plugin, {}).get(off, [])
@@ -4327,6 +4617,8 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
             if owner is None or owner.off is None or owner.source not in dict(plugins) \
                     or owner.source.lower().endswith(FIXABLE_EXT):
                 continue
+            if defer_patches or not approved(owner.source, owner.off, op, desc, msg):
+                continue
             items = follow_esm.setdefault(owner.source, defaultdict(list))[owner.off]
             if (op, desc, msg) not in items:
                 items.append((op, desc, msg))
@@ -4336,7 +4628,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
         print("\nFollow-on fixes made possible by the changes above:")
         n = print_plan("", follow) + print_plan(f"   (fixed through {PATCH_NAME})", follow_esm)
         if not args.yes:
-            if not sys.stdin.isatty() or input(f"Apply these {n} follow-on fix(es)? [y/N] ").strip().lower() not in ("y", "yes"):
+            if not cell_conflicts_interactive(args) or input(f"Apply these {n} follow-on fix(es)? [y/N] ").strip().lower() not in ("y", "yes"):
                 break
         for plugin, plan in follow.items():
             try:
@@ -4347,7 +4639,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                 print(f"  {plugin}: {k} change(s) written")
             except (OSError, FormatError) as e:
                 print(f"  {plugin}: NOT changed ({e})")
-        if follow_esm and not defer_patches:
+        if follow_esm and not defer_patches and not hold_esm_patch:
             for plugin, plan in follow_esm.items():
                 dest = esm_plans.setdefault(plugin, defaultdict(list))
                 for off, items in plan.items():
@@ -4355,14 +4647,14 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                         if item not in dest[off]:
                             dest[off].append(item)
             build_patch()
-        elif follow_esm and defer_patches:
-            print("  ESM follow-on fixes: deferred to --full's last --fix (after --clean and the last sort).")
+        elif follow_esm:
+            print("  ESM follow-on fixes: deferred to an unfiltered final --fix with review decisions.")
             if not follow:
                 fresh = report2
                 break
     log.extend(patch_log)
     log.extend(place_log)
-    patch_path = patch_path if patch_built[0] else None
+    patch_path = patch_path if patch_built[0] or hold_esm_patch else None
 
     with MT.open_log(args.fix_log, "a", encoding="utf-8") as f:
         import datetime
@@ -6912,7 +7204,7 @@ def fix_cell_winners(args, plugins, report=None):
     xheads = defaultdict(list)                   # chosen interior -> [(plugin, head)] in load order
     xver = defaultdict(list)                     # (interior, ref key) -> [(plugin, group, block)]
     xpgrd = defaultdict(list)                    # interior -> [(plugin, raw PGRD record)]
-    all_pgrd = []                                # (name, grid, plugin index, offset) of every PGRD, in load order
+    all_pgrd = []                                # (name, grid, source or None for DELE), in load order
     own_last, own_vanilla, door_ids = {}, {}, set()  # owned refs: ref key -> last version / official owner
     door_hist = defaultdict(list)                # ref key -> [(plugin, group, block, cell key)] of doors into them
     base_owners = defaultdict(Counter)           # official interior -> owners of the official master's takeable things
@@ -6981,12 +7273,22 @@ def fix_cell_winners(args, plugins, report=None):
             elif tag == "INFO" and low in losers:
                 loser_text[low].append((first_sub(body, b"BNAM") or b"").lower())
             elif tag == "PGRD":
-                nm = cstr(first_sub(body, b"NAME") or b"").lower()
+                # Keep the identity even if a later subrecord is truncated, so a broken
+                # winning grid cannot make the routing pass fall back to an older grid.
+                fields = {}
+                try:
+                    for sub, value in iter_subs(body, off):
+                        fields.setdefault(sub, value)
+                except FormatError:
+                    pass
+                nm = cstr(fields.get("NAME", b"")).lower()
+                deleted = bool(fl & 0x20) or "DELE" in fields
                 if nm in cells:
-                    xpgrd[nm].append((low, b"PGRD" + struct.pack("<III", len(body), 0, fl) + body))
-                gd = first_sub(body, b"DATA")
+                    raw = None if deleted else b"PGRD" + struct.pack("<III", len(body), 0, fl) + body
+                    xpgrd[nm].append((low, raw))
+                gd = fields.get("DATA")
                 if gd and len(gd) >= 8:
-                    all_pgrd.append((nm, struct.unpack_from("<ii", gd), pi, off))
+                    all_pgrd.append((nm, struct.unpack_from("<ii", gd), None if deleted else (pi, off)))
             elif tag == "CELL":
                 key, _label = cell_key(body)
                 if key is None:
@@ -7099,8 +7401,13 @@ def fix_cell_winners(args, plugins, report=None):
         pg = xpgrd.get(cl, [])
         if pg and pg[-1][0] == l:
             other_pg = [r for pl, r in pg if pl != l]
-            if other_pg:
-                pgrds.append(other_pg[-1])
+            if other_pg and other_pg[-1] is not None:
+                try:
+                    parse_pgrd(other_pg[-1][16:])
+                except FormatError as e:
+                    print(f"  '{cell}': cannot restore its malformed pathgrid ({e})")
+                else:
+                    pgrds.append(other_pg[-1])
         print(f"  '{cell}': {name_of[w]}'s version wins over {name_of[l]}'s: {len(removed)} of its object(s) "
               f"removed, {restored} changed object(s) put back")
         if kept:
@@ -7768,7 +8075,8 @@ def fix_cell_winners(args, plugins, report=None):
 
     # pathgrids walking people into what a mod their plugin doesn't know built. Runs after all that moves objects.
     # --full runs this only on the last --fix (FULL_FINAL_PASS), after --clean and the last --sort.
-    ext_pathgrids = {g: (pi, off) for nm, g, pi, off in all_pgrd if nm not in interiors}
+    ext_pathgrids = {g: source for nm, g, source in all_pgrd if nm not in interiors}
+    ext_pathgrids = {g: source for g, source in ext_pathgrids.items() if source is not None}
     new_pgrds, paths_fixed, paths_left, pg_reused = {}, [], [], 0
     if not (IN_FULL and not FULL_FINAL_PASS and getattr(args, "fix", False)):
         pg_t0 = time.time()
@@ -7914,6 +8222,10 @@ def fix_cell_winners(args, plugins, report=None):
     for ck, owner, members in unowned_added_verdicts(base_owners, added, list(npc_refs.values()), npc_class,
                                                      npc_dead):
         by_pl = Counter(name_of.get(added_last[b][0], added_last[b][0]) for b in members)
+        if not fix_review(args).approve(", ".join(sorted(by_pl)), ("assign-owner", ck, tuple(sorted(members))),
+                                        f"{len(members)} unowned references in {ck[1]}",
+                                        f"give them to {owner} in {CELL_WINNER_PATCH}"):
+            continue
         for bk in members:
             pl, grp, blk, _ck = added_last[bk]
             base = out[ck][bk][1] if bk in out.get(ck, {}) else [list(x) for x in blk]
@@ -8011,9 +8323,12 @@ def fix_cell_winners(args, plugins, report=None):
     new_data = b"TES3" + struct.pack("<III", len(hb), 0, 0) + hb + recs
     if not keeps_deletions(out_path, new_data, args, plugins):
         return
-    if os.path.exists(out_path):
-        shutil.copy2(out_path, backup_path(out_path))
-    write_plugin_bytes(out_path, new_data)
+    if not os.path.isfile(out_path) or read_plugin_bytes(out_path) != new_data:
+        if os.path.isfile(out_path):
+            shutil.copy2(out_path, backup_path(out_path))
+        write_plugin_bytes(out_path, new_data)
+    else:
+        MH.note_written_plugin(out_path, new_data)
     note_patch_inputs(out_path, plugins)
     try:
         write_float_settled(game_dir, out_path, float_settled)
@@ -8037,7 +8352,7 @@ def fix_cell_winners(args, plugins, report=None):
     return 0
 
 
-def fix_omwaddon_masters(args):
+def fix_omwaddon_masters(args, plugins=None):
     """--fix: plugins whose header names a master as "<name>.omwaddon" when Data Files has "<name>.esp" (or .esm)
     and no such .omwaddon in the load order (an OpenMW plugin renamed for Morrowind, as vortex_tidy does): the
     master's name and size in the header are changed to the .esp's. .bak first, file date kept; an .esm is
@@ -8045,9 +8360,13 @@ def fix_omwaddon_masters(args):
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     lookup = index_dir(data_dir)
-    active = {n.lower() for n in (read_load_order(args) or [])}
+    active = ({n.lower() for n, _path in plugins} if plugins is not None
+              else {n.lower() for n in (read_load_order(args) or [])})
+    only = {n.lower() for n in (getattr(args, "only", None) or ())}
     todo = []
     for low, path in sorted(lookup.items()):
+        if low not in active or (only and low not in only) or is_our_patch(low):
+            continue
         if not low.endswith((".esp", ".esm", ".omwaddon")):
             continue
         try:
@@ -8062,13 +8381,21 @@ def fix_omwaddon_masters(args):
         changes = []
         for mname in masters:
             ml = mname.lower()
-            if not ml.endswith(".omwaddon") or (ml in lookup and ml in active):
+            if not ml.endswith(".omwaddon") or ml in lookup:
                 continue
-            stem = mname[:-len(".omwaddon")]
-            for ext in (".esp", ".esm"):
-                if (stem + ext).lower() in lookup:
-                    changes.append((mname, os.path.basename(lookup[(stem + ext).lower()])))
-                    break
+            stem = ml[:-len(".omwaddon")]
+            targets = [stem + ext for ext in (".esp", ".esm") if stem + ext in lookup and stem + ext in active]
+            if len(targets) > 1:
+                print(f"  {os.path.basename(path)}: multiple active replacements for '{mname}'; header kept")
+            elif targets and targets[0] not in {m.lower() for m in masters}:
+                target = lookup[targets[0]]
+                old_size = dict(mastercheck_module().header_masters(data)).get(mname)
+                new_name, size = os.path.basename(target), os.path.getsize(target)
+                if (low.endswith(".esm") or old_size == size
+                        or fix_review(args).approve(os.path.basename(path), ("master", mname, old_size),
+                                                    f"Missing master '{mname}'",
+                                                    f"use active '{new_name}' ({size} bytes)")):
+                    changes.append((mname, new_name))
         if changes:
             todo.append((os.path.basename(path), path, changes))
     if not todo:
@@ -8154,6 +8481,7 @@ def fix_long_names(args, plugins, bsas):
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     report_only = bool(getattr(args, "openmw_cfg", None))
+    only = {n.lower() for n in (getattr(args, "only", None) or ())}
     models, ids, users = [], {}, set()
     all_ids = set()
     datas = {}
@@ -8203,6 +8531,8 @@ def fix_long_names(args, plugins, bsas):
             print(f"  note: couldn't read {os.path.basename(b)} ({e})")
     renames = {}                                     # long model (lower) -> short
     for name, tag, rid, mpath in models:
+        if not name.lower().endswith(FIXABLE_EXT) or (only and name.lower() not in only):
+            continue
         key = mpath.lower().replace("/", "\\")
         if key in renames:
             continue
@@ -8217,9 +8547,17 @@ def fix_long_names(args, plugins, bsas):
             print(f"  {tag} '{orig}' ({by}): {len(orig)} characters, but its first 31 ('{orig[:31]}') would be "
                   f"the same as another object's id; not renamed (rename one of them in the CS)")
             continue
-        new_ids[idl] = orig[:31]
+        if (report_only or only or preserve_saves(args) or not by.lower().endswith(FIXABLE_EXT)
+                or any(not name.lower().endswith(FIXABLE_EXT) and encoded[idl] in data.lower()
+                       for name, (_path, data, _recs) in datas.items())):
+            print(f"  {tag} '{orig}' ({by}): needs a rename across plugins; original ID kept")
+        elif fix_review(args).approve(by, ("short-id", idl), f"{tag} ID '{orig}' exceeds 31 characters",
+                                      f"rename it to '{orig[:31]}' across the active ESPs"):
+            new_ids[idl] = orig[:31]
     for name, tag, rid, mpath in models:
-        print(f"  {name}: {tag} {rid}: model '{mpath}' -> '{renames[mpath.lower().replace('/', chr(92))]}'")
+        key = mpath.lower().replace("/", "\\")
+        if key in renames and (not only or name.lower() in only) and name.lower().endswith(FIXABLE_EXT):
+            print(f"  {name}: {tag} {rid}: model '{mpath}' -> '{renames[key]}' (if the source can be verified)")
     for idl, new in new_ids.items():
         print(f"  {ids[idl][2]} '{ids[idl][0]}' ({ids[idl][1]}) -> '{new}' in every plugin that uses it")
     if report_only and (renames or new_ids):
@@ -8227,33 +8565,37 @@ def fix_long_names(args, plugins, bsas):
     if args.dry_run or report_only:
         return 0
     # the short meshes
-    made = []
+    made, verified = [], {}
     for longp, short in renames.items():
         dst = os.path.join(data_dir, "Meshes", short)
-        if os.path.exists(dst):
-            continue
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
         src = os.path.join(data_dir, "Meshes", longp)
-        src = src if os.path.isfile(src) else None
         try:
-            if src:
-                try:
-                    os.link(src, dst)
-                except OSError:
-                    shutil.copy2(src, dst)
+            if os.path.isfile(src):
+                blob = read_plugin_bytes(src)
             elif longp in in_bsa:
                 b, (off, size) = in_bsa[longp]
                 with open(b, "rb") as f:
                     f.seek(off)
                     blob = f.read(size)
-                with open(dst, "wb") as f:
-                    f.write(blob)
+                if len(blob) != size:
+                    raise OSError("incomplete BSA entry")
             else:
-                print(f"  (mesh '{longp}' not found in Data Files or a BSA: the record is changed anyway)")
-                continue
-            made.append((longp, short))
+                raise OSError("source not found in Data Files or a BSA")
+            if os.path.exists(dst):
+                if read_plugin_bytes(dst) != blob:
+                    raise OSError("short path already contains a different file")
+            else:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                try:
+                    os.link(src, dst)
+                except OSError:
+                    with open(dst, "xb") as f:
+                        f.write(blob)
+                made.append((longp, short))
+            verified[longp] = short
         except OSError as e:
-            print(f"  could not make Meshes\\{short}: {e}")
+            print(f"  Meshes/{short}: {e}; original record kept")
+    renames = verified
     if made:
         with open(MP.state_path(game_dir, SHORT_MESH_RECORD), "a", encoding="utf-8") as f:
             for longp, short in made:
@@ -8274,6 +8616,8 @@ def fix_long_names(args, plugins, bsas):
             return next((v for k, v in new_ids.items() if k.startswith(item)), None)
         return None
     for name, (path, data, recs) in datas.items():
+        if only and name.lower() not in only:
+            continue
         if not name.lower().endswith(FIXABLE_EXT):
             if name in {m[0] for m in models} or any(v[1] == name for v in ids.values()):
                 print(f"  {name}: an .esm, not changed (--fix never changes .esm files)")
@@ -8344,10 +8688,11 @@ def fix_ref_groups(args, plugins):
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     paths = {n.lower(): p for n, p in plugins}
+    only = {n.lower() for n in (getattr(args, "only", None) or ())}
     wanted = defaultdict(set)              # owner -> cells to read
     found = []                             # (plugin, path, data, recs)
     for name, path in plugins:
-        if is_our_patch(name) or not name.lower().endswith(FIXABLE_EXT):
+        if is_our_patch(name) or not name.lower().endswith(FIXABLE_EXT) or (only and name.lower() not in only):
             continue
         try:
             with open(path, "rb") as f:
@@ -8541,10 +8886,11 @@ def fix_cell_layouts(args, plugins):
     game_dir = os.path.dirname(data_dir)
     ah = asset_health_module()
     cache = ah.shared_cache(game_dir)
+    only = {n.lower() for n in (getattr(args, "only", None) or ())}
     args._cell_deletes = {}
     lines = []
     for name, path in plugins:
-        if is_our_patch(name):
+        if is_our_patch(name) or (only and name.lower() not in only):
             continue
         try:
             stamp = ah.stamp_of(os.stat(path))
@@ -8576,6 +8922,15 @@ def fix_cell_layouts(args, plugins):
                          f"data; left for review")
             note_own(name, f"{got['l']} reference(s) placed in more than one exterior cell with different data "
                            f"(MGE XE's distant land rejects them); not changed", repaired=False)
+        if name.lower().endswith(FIXABLE_EXT):
+            removable = []
+            for duplicate in found:
+                user = _cell_ref_used_by(name, duplicate, plugins)
+                if user:
+                    lines.append(f"  {name}: misplaced '{duplicate['name']}' kept because {user} edits that copy")
+                else:
+                    removable.append(duplicate)
+            found = removable
         if name.lower().endswith(FIXABLE_EXT) and (got["s"] or found):
             what = ", ".join(x for x in (scale_text if got["s"] else "",
                                          f"{len(found)} misplaced duplicate placement(s)" if found else "") if x)
@@ -8584,12 +8939,25 @@ def fix_cell_layouts(args, plugins):
                 continue
             with open(path, "rb") as f:
                 data = f.read()
-            data = late_scales(data)[0]
+            original = data
+            data, scale_count = late_scales(data)
             if found:
-                data = drop_cell_refs(data, found)
-            bak = write_inplace(path, [data[o:o + 16 + len(b)] for o, _t, _f, b in iter_records(data)])
+                current, _ambiguous = misplaced_duplicates(original)
+                allowed = {(f["cell"], f["frmr"], f["name"]) for f in found}
+                found = [f for f in current if (f["cell"], f["frmr"], f["name"]) in allowed]
+                if found:
+                    data = drop_cell_refs(data, found)
+            if data == original:
+                continue
+            bak = write_inplace(path, [data[o:o + 16 + len(b)] for o, _t, _f, b in iter_records(data)],
+                                read_as=content_id(original))
+            remaining, left = misplaced_duplicates(data)
+            cache.put(key, ah.stamp_of(os.stat(path)), {
+                "s": 0, "l": left,
+                "f": [dict(f, cell=list(f["cell"]), head=[[n, d.hex()] for n, d in f["head"]]) for f in remaining],
+            })
             lines.append(f"  {name}: {what} repaired (backup {os.path.basename(bak)})")
-            if got["s"]:
+            if scale_count:
                 note_own(name, scale_text + " (MGE XE's distant land rejects them): moved before it")
             if found:
                 note_own(name, dup_text + ": that copy removed")
@@ -10285,21 +10653,27 @@ def sync_master_sizes_now(args, plugins, world=None):
     verdicts = getattr(world, "master_verdicts", None) or {}
     ref_err = getattr(world, "ref_error_masters", None) or set()
     n = 0
+    only = {n.lower() for n in (getattr(args, "only", None) or ())}
     for name, path in plugins:
         low = name.lower()
         if not (low.endswith(FIXABLE_EXT) or is_our_patch(name) or low == AUTO_MERGE_NAME.lower()):
             continue
-        if _sync_one_plugin_master_sizes(path, name, sizes, verdicts, ref_err):
+        owned = is_our_patch(name) or low == AUTO_MERGE_NAME.lower()
+        if only and (owned or low not in only):
+            continue
+        if not owned and not getattr(args, "sync_master_sizes", True):
+            continue
+        if _sync_one_plugin_master_sizes(path, name, sizes, verdicts, ref_err, backup=not owned):
             n += 1
             print(f"  {name}: master size(s) synced")
     if n:
         print(f"  Master sizes: {n} plugin(s) updated to the files as they are now (dates kept).")
     else:
-        print("  Master sizes: already in sync.")
+        print("  Master sizes: no eligible headers changed.")
     return n
 
 
-def _sync_one_plugin_master_sizes(path, plugin, sizes, verdicts, ref_err):
+def _sync_one_plugin_master_sizes(path, plugin, sizes, verdicts, ref_err, backup=False):
     """Rewrite the TES3 header's MAST DATA sizes when they are stale. Returns True if the file changed."""
     try:
         data = read_plugin_bytes(path)
@@ -10342,6 +10716,8 @@ def _sync_one_plugin_master_sizes(path, plugin, sizes, verdicts, ref_err):
     new_tes3 = tag.encode("ascii") + struct.pack("<I", len(nb)) + header_rest + nb
     rest = data[off + 16 + len(body):]
     st = os.stat(path)
+    if backup:
+        shutil.copy2(path, backup_path(path))
     write_plugin_bytes(path, new_tes3 + rest, keep_times=st)
     return True
 
@@ -10570,7 +10946,8 @@ def run_full(args):
         print(f"--full: replaying your {len(read_conflict_answers(game_dir))} remembered conflict answer(s) from "
               f"{CONFLICT_ANSWERS_FILE} (--fresh-answers to start without them)")
     common = ["--fix-log", args.fix_log, "--encoding", args.encoding, "--no-interactive"] + (["--yes"] if args.yes else [])
-    for flag in ("dry_run", "no_sounds", "no_mlox_rules", "no_content_order", "no_vortex", "no_doubled",
+    for flag in ("dry_run", "sync_master_sizes", "no_sounds", "no_mlox_rules", "no_content_order", "no_vortex",
+                 "no_archive_lookup", "no_doubled",
                  "no_placeholders", "no_merge_objects", "no_beast_skeleton"):
         if getattr(args, flag, False):
             common.append("--" + flag.replace("_", "-"))
@@ -10843,9 +11220,11 @@ def check_parser():
     fx = ap.add_argument_group("fixing (ERRORs only; .esp files are backed up to .esp.bak first, .esm files are never changed)")
     fx.add_argument("--fix", action="store_true",
                     help="after the report, show a fix plan and apply it after you confirm; .esp files are fixed "
-                         "in place, masters (.esm) through the patch plugin '" + PATCH_NAME + "'")
+                         "in place, masters (.esm) through the patch plugin '" + PATCH_NAME + "'. "
+                         "Content changes are reviewed once and remembered, including with --yes")
     fx.add_argument("--dry-run", action="store_true", help="with --fix: show the plan but change nothing")
-    fx.add_argument("--yes", action="store_true", help="with --fix: apply without asking")
+    fx.add_argument("--yes", action="store_true",
+                    help="confirm the repair plan; new content decisions are still reviewed in a console")
     fx.add_argument("--cross-cell", choices=("clamp", "move"), default=None,
                     help="with --fix: outdoor references a later plugin put outside their cell without moving them "
                          "there (always listed): clamp pulls them back inside, keeping height and rotation; move "
@@ -10902,7 +11281,10 @@ def check_parser():
                          "stop and open mwdialog_report.txt; else --auto-merge, --sort, --all, sort again, then "
                          "--fix --multipatch (pathgrids run once, after --clean and that sort); if any "
                          "ERROR is left, stop and open the report; else offer the interactive --cell-conflicts. "
-                         "--yes: no questions; --add-all-esp: add every plugin first; --play: start the game at the end. A bare --full (not --dry-run, no --preserve-saves) that finds .ess saves in Saves asks [y/N] first; --yes skips it; with no console and no --yes it refuses and changes nothing")
+                         "--yes confirms the repair plan; --add-all-esp adds every plugin first; "
+                         "--play starts the game at the end. A bare --full that finds .ess saves in Saves "
+                         "asks for confirmation unless --dry-run, --preserve-saves or --yes is given. "
+                         "Without a console or one of those switches it stops before making changes.")
     tc.add_argument("--header", nargs="+", metavar="FILE",
                     help="show a plugin's Author and Description, or set them with --set-author/--set-description")
     tc.add_argument("--set-author", metavar="TEXT", help="with --header: new Author ('+text' appends)")
@@ -11001,6 +11383,10 @@ def check_parser():
                          " (by default --full replays them, so your rebuilt-interior winners and [Order] choices "
                          "stand, and asks only about new conflicts); incompatible plugins are still asked about "
                          "before patches are built")
+    tc.add_argument("--discard-fix-answers", action="store_true",
+                    help=f"discard {FIX_ANSWERS_FILE}; combine with --fix or --full to review again")
+    tc.add_argument("--sync-master-sizes", action="store_true",
+                    help="with --fix or --full: update compatible third-party ESP master sizes")
     tc.add_argument("--use-answers", action="store_true",
                     help="with --cell-conflicts: take every answer remembered in " + CONFLICT_ANSWERS_FILE
                          + " (a pair with none is asked in a console; skipped with --no-interactive or when "
@@ -11019,8 +11405,8 @@ def check_parser():
                          f"the earlier one's to be hidden (default {COLLIDE_SWAP_RADIUS:g}; 0: only the same object, "
                          f"within {COLLIDE_RADIUS:g})")
     tc.add_argument("--no-interactive", action="store_true",
-                    help="with --cell-conflicts: only report, don't ask what to do about each conflict "
-                         "(also the case when the output goes to a file)")
+                    help="skip new cell-conflict and repair review questions; fix reviews replay saved "
+                         "answers and defer undecided changes (also when output goes to a file)")
     tc.add_argument("--vortex-dir", "--staging", dest="vortex_dir", metavar="PATH",
                     help="Vortex's mod staging folder, searched for files that exist there but were never deployed "
                          "(default: Vortex's own setting)")
@@ -11046,8 +11432,10 @@ def check_parser():
                          "(this engine answers 0, so they restart it every frame) to keep their own state, and "
                          "recompile them with MWRecompile into 'mwdialog_check - MWScriptFix.esp'. --fix does this too. "
                          "Only scripts whose source recompiles to their shipped bytecode are changed; the report "
-                         "(mwdialog_scriptfix_report.txt) lists the rest. --dry-run: report only")
-    tc.add_argument("--scriptfix-report", "--soundfix-report", action="store_true", help="--scriptfix --dry-run: write the report only")
+                         "(mwdialog_scriptfix_report.txt) lists the rest. "
+                         "With --dry-run, compilation and the report are deferred")
+    tc.add_argument("--scriptfix-report", "--soundfix-report", action="store_true",
+                    help="write the report without installing the script patch")
     tc.add_argument("--scriptfix-undo", "--soundfix-undo", action="store_true",
                     help="take 'mwdialog_check - MWScriptFix.esp' out (backed up first), with its helper data")
     tc.add_argument("--scriptfix-loop-mode", "--soundfix-loop-mode", choices=("flag", "restart"), default="flag",
@@ -11108,7 +11496,7 @@ def check_parser():
 
 
 def _main(argv=None):
-    global ENC
+    global ENC, TOP_ARGS
     ap = check_parser()
     args = parse_check_argv(argv, ap)
     if getattr(args, "cross_cell_unmove", False) and (getattr(args, "cross_cell_moves", False) or args.all or args.full):
@@ -11123,9 +11511,20 @@ def _main(argv=None):
         if args.data_dir is None:
             ap.error('no "Data Files" given and no Morrowind.ini found in the working folder, its parent, or the '
                      "parent of this script's folder")
-    if os.path.isdir(args.data_dir) and not MP.acquire_game_lock(os.path.dirname(os.path.abspath(args.data_dir))):
+    if not args.dry_run and os.path.isdir(args.data_dir) and not MP.acquire_game_lock(os.path.dirname(os.path.abspath(args.data_dir))):
         print(MP.RUN_LOCKED_MESSAGE, file=sys.stderr)
         return 1
+    if MAIN_DEPTH == 1:
+        TOP_ARGS = args
+        if args.discard_fix_answers:
+            path = MP.state_path(os.path.dirname(os.path.abspath(args.data_dir)), FIX_ANSWERS_FILE)
+            if args.dry_run:
+                print(f"Dry run: discarding fix answers deferred ({path}).")
+            elif os.path.isfile(path):
+                os.unlink(path)
+                print(f"Discarded saved fix answers in {path}.")
+            if not (args.fix or args.patch_esm or args.full or args.all):
+                return 0
     ENC = args.encoding
     mwdialog_tes3.ENC = ENC                   # dec/enc/cstr live there
     try:
@@ -11134,8 +11533,6 @@ def _main(argv=None):
         print(str(e), file=sys.stderr)
         return 2
     if MAIN_DEPTH == 1:
-        global TOP_ARGS
-        TOP_ARGS = args
         if getattr(args, "data_dir", None) and os.path.isdir(args.data_dir) and not getattr(args, "dry_run", False):
             try:
                 drop_vanished_added_masters(args)
@@ -11373,7 +11770,7 @@ def _main(argv=None):
             print("--scriptfix: not built (--preserve-saves: it adds script variables a saved game holds values for)")
             return 1
         return mwdialog_scriptfix.run_scriptfix(args, plugins, bsas)
-    if args.fix and fix_omwaddon_masters(args) and not args.dry_run:
+    if args.fix and not args.openmw_cfg and fix_omwaddon_masters(args, plugins) and not args.dry_run:
         if not args.sort and not IN_FULL:                    # their masters may load after them: sort
             print("\n" + "=" * 70 + "\nSORT: plugin headers now name different masters\n" + "=" * 70)
             run_sort(args, resolve(args, Report())[0])
@@ -11405,12 +11802,12 @@ def _main(argv=None):
         fix_cell_layouts(args, plugins)
     if args.fix and fix_long_names(args, plugins, bsas) and not args.dry_run:
         plugins, bsas, data_dirs = resolve(args, report)
-    if args.fix and not args.no_doubled:
+    if args.fix and not args.only and not args.no_doubled:
         gone = {n.lower() for n in fix_doubled(args, plugins)}
         if gone:
             plugins = [(n, p) for n, p in plugins if n.lower() not in gone]
             args._cell_ctx = None                  # winners change without them: fix_cell_winners scans again
-    if args.fix and not args.dry_run and not preserve_saves(args):
+    if args.fix and not args.only and not args.dry_run and not preserve_saves(args):
         retire_performers_patch(args)     # an earlier version's patch: the mwperformers MWSE mod decides in the game
     if args.fix and args.sort and getattr(args, "sort_changed", False) and not args.dry_run:
         args._cell_ctx = None
@@ -11419,7 +11816,7 @@ def _main(argv=None):
         if rc:
             return rc
         plugins, bsas, data_dirs = resolve(args, report)
-    if args.fix and preserve_saves(args) != "strict":
+    if args.fix and not args.only and preserve_saves(args) != "strict":
         fix_cell_winners(args, plugins, report)
     loaded_patches = {n.lower() for n, _p in plugins} & {x.lower() for x in OUR_PATCHES}
     if args.fix or args.patch_esm or args.multipatch:   # rebuilt patches excluded; Cell Fixes' deletions still count
@@ -11492,12 +11889,14 @@ def _main(argv=None):
         print(f"({len(hidden)} issue(s) in masters are already fixed by '{PATCH_NAME}' and not listed; "
               f"they are carried over when the patch is rebuilt.)")
 
-    if args.csv:
+    if args.csv and not args.dry_run:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["severity", "plugin", "topic", "response_id", "message"])
             w.writerows(issues)
         print(f"CSV written to {args.csv}")
+    if args.csv and args.dry_run:
+        print(f"Dry run: CSV not written to {args.csv}.")
 
     if (args.fix or args.asset_check or getattr(args, "bug_reports", False)) and not args.dry_run \
             and not getattr(args, "no_bug_reports", False) and only is None:
@@ -11516,7 +11915,7 @@ def _main(argv=None):
         if args.fix and only is None and not args.openmw_cfg and not args.no_scriptfix and preserve_saves(args):
             print("\n  Script-fix patch: not rebuilt (--preserve-saves: it adds script variables a saved game holds "
                   "values for)")
-        elif args.fix and only is None and not args.openmw_cfg and not args.no_scriptfix:
+        elif args.fix and only is None and not args.openmw_cfg and not args.no_scriptfix and not args.dry_run:
             set_title("mwdialog_check - script-fix patch")
             import mwdialog_scriptfix                     # after the fixes and the auto-merge, before the Multipatch
             sf_plugins, sf_bsas, _dirs = resolve(args, Report())
@@ -11665,9 +12064,13 @@ def main(argv=None):
     raw = sys.argv[1:] if argv is None else list(argv)
     if '--version' in raw:
         parse_check_argv(raw)  # argparse --version prints and exits; no lock needed
-    if not MP.acquire_run_lock():
+    dry_flag = "--dry-run"
+    dry_run = any(len(arg) > 2 and dry_flag.startswith(arg) for arg in raw)
+    if not dry_run and not MP.acquire_run_lock():
         print(MP.RUN_LOCKED_MESSAGE, file=sys.stderr)
         return 1
+    previous_read_only = MP.READ_ONLY
+    MP.READ_ONLY = previous_read_only or dry_run
     global MAIN_DEPTH
     MAIN_DEPTH += 1
     finished = False
@@ -11704,6 +12107,7 @@ def main(argv=None):
                     cap_fix_log(TOP_ARGS)
             except OSError as e:
                 print(f"\nCould not trim the fix log: {e}", file=sys.stderr)
+        MP.READ_ONLY = previous_read_only
 
 
 def finish_requested_play(rc):

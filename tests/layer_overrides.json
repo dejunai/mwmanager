@@ -16,6 +16,7 @@
  ],
  "mwmanager_init.py": [],
  "mwmanager_overrides.py": [
+  "FixReview",
   "World",
   "_ensure_vortex_paths",
   "_main",
@@ -76,6 +77,7 @@
   "DUMMY_NIF",
   "DUMMY_SOURCE_PREFIX",
   "EARLY_CELL",
+  "FIX_ANSWERS_FILE",
   "FIX_TAG",
   "FULLSIZE_DIR",
   "GENERATED_RECORD",

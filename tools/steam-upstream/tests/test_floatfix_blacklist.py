@@ -45,7 +45,12 @@ tes3 = { objectType = setmetatable({ npc = 14, creature = 15 }, { __index = func
          scanCode = { delete = 211 }, event = setmetatable({}, { __index = function(_, k) return k end }),
          player = { data = {} }, getActiveCells = function() return { cell } end, getObject = function() end,
          messageBox = function(p) if type(p) == "table" then prompt = p else shown = p end end }
-tes3ui = { findMenu = function() return { visible = true } end }
+local consoleVisible = true
+tes3ui = { findMenu = function() return { visible = consoleVisible } end }
+tes3.getCameraPosition = function() return {} end
+tes3.getCameraVector = function() return {} end
+tes3.game = {}
+tes3.rayTest = function() return nil end
 tes3vector3 = { new = function(x, y, z) return { x = x, y = y, z = z } end }
 mwse = { log = function() end, saveConfig = function(name, value) if name == "mwfloatfix_blacklist" then saved = value end end,
          loadConfig = function(name, defaults)
@@ -68,6 +73,13 @@ check(saved.entries[2].key == KEY and saved.entries[2].mod == "Squat.esp"
 ref.disabled = false
 fire("loaded", {})
 check(ref.disabled, "hidden when a save has it switched on")
+ref.object.objectType = tes3.objectType.static
+fire("keyDown", { keyCode = 211, isShiftDown = true })
+check(prompt.message:find("may be part of a building", 1, true), "warns about static architecture")
+prompt = nil
+consoleVisible = false
+fire("keyDown", { keyCode = 211, isShiftDown = true })
+check(prompt == nil and shown:find("Nothing to blacklist", 1, true), "ignores stale console selection when closed")
 print("ok")
 """
 

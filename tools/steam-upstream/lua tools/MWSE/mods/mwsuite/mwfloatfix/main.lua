@@ -511,7 +511,6 @@ local function pickTarget()
         if h and h.reference and (not hit or h.distance < hit.distance) then hit = h end
     end
     if hit and hit.reference and hit.reference ~= tes3.player then return hit.reference end
-    if consoleRef and consoleRef.cell then return consoleRef end
     return nil
 end
 
@@ -556,8 +555,11 @@ local function onBlacklistKey(e)
         tes3.messageBox("%s is a character; the blacklist is for things like lanterns and ropes.", describe(ref))
         return
     end
+    local warning = ref.object.objectType == tes3.objectType.static
+        and "\nThis is a static object and may be part of a building or room. Check the selected object before hiding it."
+        or ""
     tes3.messageBox({
-        message = string.format("Hide %s here in every game from now on?\n(%s)", describe(ref), cellKey(ref.cell)),
+        message = string.format("Hide %s here in every game from now on?\n(%s)%s", describe(ref), cellKey(ref.cell), warning),
         buttons = { "Hide it", "Cancel" },
         callback = function(b) if b.button == 0 then addToBlacklist(ref) end end,
     })

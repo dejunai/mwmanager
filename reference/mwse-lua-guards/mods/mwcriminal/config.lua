@@ -27,7 +27,7 @@ local defaults = {
     },
     pluginFightCap = 70,
     standingStealKey = {       -- held: owned things can be taken standing (where sneaking hides them from view)
-        keyCode = tes3.scanCode.lCtrl,
+        keyCode = tes3.scanCode.k,
         isShiftDown = false,
         isAltDown = false,
         isControlDown = false,

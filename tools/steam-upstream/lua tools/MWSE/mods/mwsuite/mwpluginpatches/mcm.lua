@@ -428,6 +428,14 @@ itHoursCategory:createYesNoButton({
 })
 
 -- Immersive Travel: no fights reach the player during a trip
+local fakeCoinCategory = behavior:createCategory("Quests for Clans and Vampire Legends")
+fakeCoinCategory:createYesNoButton({
+    label = "Prevent the Fake Gold Coin warning",
+    description = "Gives the uncollected Fake Gold Coin a non-currency ID while preserving its appearance, "
+        .. "value and ownership. Copies already picked up keep their original ID.",
+    variable = mwse.mcm.createTableVariable({ id = "fakeGoldCoinEnabled", table = config }),
+})
+
 local erCategory = behavior:createCategory("Enchanting Realism: No Paralysis From Enchanters")
 
 erCategory:createYesNoButton({

@@ -361,6 +361,16 @@ def cell_conflicts_interactive(args):
             and not args.dry_run and not getattr(args, "no_interactive", False))
 
 
+_upstream_fix_review_class = FixReview
+
+
+class FixReview(_upstream_fix_review_class):
+    def __init__(self, args):
+        # The GUI bridge only handles cell-conflict choices, not console repair prompts.
+        if os.environ.get("MWMANAGER_CONFLICT_GUI") == "1":
+            args = copy.copy(args)
+            args.no_interactive = True
+        super().__init__(args)
 
 
 def clear_pending_cell_conflicts(args):
@@ -1018,7 +1028,7 @@ def run_full(args):
     if getattr(args, "init_scope", False):
         # Keep every internal full-pass subprocess scoped to the --init plugin list and base-game archive.
         common += ["--init-scope", "--plugins", *args.plugins]
-    for flag in ("dry_run", "no_sounds", "no_mlox_rules", "no_content_order", "no_vortex", "no_doubled",
+    for flag in ("dry_run", "sync_master_sizes", "no_sounds", "no_mlox_rules", "no_content_order", "no_vortex", "no_doubled",
                  "no_placeholders", "no_merge_objects"):
         if getattr(args, flag, False):
             common.append("--" + flag.replace("_", "-"))
@@ -1167,7 +1177,7 @@ def run_full(args):
 
 
 def _main(argv=None):
-    global ENC
+    global ENC, TOP_ARGS
     ap = MT.parser(description="Scan a Morrowind Data Files folder for dialogue errors.")
     ap.add_argument("data_dir", help='path to the "Data Files" folder')
     ap.add_argument("--downloads-dir", default=os.environ.get("MWMANAGER_DOWNLOADS_DIR"), help="Vortex downloads folder scanned during --init for core community masters (default: Vortex's own download folder)")
@@ -1192,7 +1202,12 @@ def _main(argv=None):
                     help="after the report, show a fix plan and apply it after you confirm; .esp files are fixed "
                          "in place, masters (.esm) through the patch plugin '" + PATCH_NAME + "'")
     fx.add_argument("--dry-run", action="store_true", help="show planned actions without changing files (including --init and --full)")
-    fx.add_argument("--yes", action="store_true", help="with --fix: apply without asking")
+    fx.add_argument("--yes", action="store_true",
+                    help="with --fix: skip plan confirmation (authored record changes still need review)")
+    fx.add_argument("--discard-fix-answers", action="store_true",
+                    help="forget saved authored record repair decisions for this install before running fixes, or exit")
+    fx.add_argument("--sync-master-sizes", action="store_true",
+                    help="with --fix: update compatible third-party plugin headers to the installed master sizes")
     fx.add_argument("--generate-missing-assets", action="store_true", help=argparse.SUPPRESS)
     fx.add_argument("--patch-esm", action="store_true",
                     help="same as --fix (kept for older batch notes)")
@@ -1231,7 +1246,7 @@ def _main(argv=None):
                          "stand-ins), --unmerge, --cell-conflicts (report), --sort, --all --asset-check; if any "
                          "ERROR is left, stop and open outputs\\mwmanager_report.txt; else --auto-merge, --sort, --all; if "
                          "any ERROR is left, stop and open the report; else offer the interactive "
-                         "--cell-conflicts. --yes: no questions; --add-all-esp: add every plugin first; --play: "
+                         "--cell-conflicts. --yes: skip general fix confirmation; --add-all-esp: add every plugin first; --play: "
                          "start the game at the end")
     tc.add_argument("--header", nargs="+", metavar="FILE",
                     help="show a plugin's Author and Description, or set them with --set-author/--set-description")
@@ -1344,8 +1359,7 @@ def _main(argv=None):
                          f"the earlier one's to be hidden (default {COLLIDE_SWAP_RADIUS:g}; 0: only the same object, "
                          f"within {COLLIDE_RADIUS:g})")
     tc.add_argument("--no-interactive", action="store_true",
-                    help="with --cell-conflicts: only report, don't ask what to do about each conflict "
-                         "(also the case when the output goes to a file)")
+                    help="don't ask about cell conflicts or authored record repairs; replay saved repair decisions")
     tc.add_argument("--vortex-dir", metavar="PATH",
                     help="Vortex's mod staging folder, searched for files that exist there but were never deployed "
                          "(default: Vortex's own setting)")
@@ -1393,11 +1407,33 @@ def _main(argv=None):
     jg = ap.add_argument_group("install journal (the game folder is the parent of data_dir; nothing is changed)")
     mwmanager_journal.add_arguments(jg)
     args = ap.parse_args(argv)
+    discard_only = args.discard_fix_answers and not (args.fix or args.patch_esm or args.full or args.all or args.init)
+    if args.discard_fix_answers:
+        if not os.path.isdir(args.data_dir):
+            ap.error("--discard-fix-answers needs an existing Data Files folder")
+        if args.dry_run and discard_only:
+            print(f"Dry run: saved fix answers not discarded ({FIX_ANSWERS_FILE}).")
+            return 0
     if getattr(args, "data_dir", None):        # another game's answers and rules are set aside first
         import mwmanager_gamestate
         switched = mwmanager_gamestate.use_game(MANAGER_DIR, os.path.dirname(os.path.abspath(args.data_dir)))
         if switched:
             print(switched)
+    if MAIN_DEPTH == 1 and args.discard_fix_answers:
+        if args.dry_run:
+            print(f"Dry run: saved fix answers not discarded ({FIX_ANSWERS_FILE}).")
+        else:
+            try:
+                os.unlink(FIX_ANSWERS_FILE)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                print(f"Could not discard saved fix answers in {FIX_ANSWERS_FILE}: {exc}", file=sys.stderr)
+                return 2
+            else:
+                print(f"Discarded saved fix answers in {FIX_ANSWERS_FILE}.")
+        if discard_only:
+            return 0
     if args.capture_baseline or args.verify or args.rollback or args.mod_rollback:
         from pathlib import Path as _Path
         game_dir = _Path(os.path.abspath(args.data_dir)).parent
@@ -1430,6 +1466,8 @@ def _main(argv=None):
     except (MP.VortexPathError, MP.ToolNotFoundError) as e:
         print(str(e), file=sys.stderr)
         return 2
+    if MAIN_DEPTH == 1:
+        TOP_ARGS = args
     if args.init:
         if not args.dry_run and _install_ledger() is None:
             print("--init: record this install's rollback baseline with --capture-baseline before running --init.",
@@ -1543,8 +1581,6 @@ def _main(argv=None):
         print("--init: core, shipped add-on, and XE Sky Variations passes completed; catalog refreshed.")
         return 0
     if MAIN_DEPTH == 1:
-        global TOP_ARGS
-        TOP_ARGS = args
         if getattr(args, "data_dir", None) and os.path.isdir(args.data_dir) and not getattr(args, "dry_run", False):
             try:
                 drop_vanished_added_masters(args)
@@ -1741,6 +1777,8 @@ def _main(argv=None):
             print("\n" + "=" * 70 + "\nFOLLOW-UP: --fix --multipatch with the merged load order\n" + "=" * 70)
             argv2 = [args.data_dir, "--fix", "--multipatch", "--fix-log", args.fix_log, "--encoding", args.encoding]
             argv2.append("--yes")
+            if args.sync_master_sizes:
+                argv2.append("--sync-master-sizes")
             if args.no_sounds:
                 argv2.append("--no-sounds")
             if args.ini:
@@ -1754,7 +1792,7 @@ def _main(argv=None):
     if args.cell_conflicts:
         clear_pending_cell_conflicts(args)
         return run_cell_conflicts(args, plugins)
-    if args.fix and fix_omwaddon_masters(args) and not args.dry_run:
+    if args.fix and fix_omwaddon_masters(args, plugins) and not args.dry_run:
         if not args.sort and not IN_FULL:                    # their masters may load after them: sort
             print("\n" + "=" * 70 + "\nSORT: plugin headers now name different masters\n" + "=" * 70)
             run_sort(args, resolve(args, Report())[0])
@@ -1785,12 +1823,12 @@ def _main(argv=None):
         fix_cell_layouts(args, plugins)
     if args.fix and fix_long_names(args, plugins, bsas) and not args.dry_run:
         plugins, bsas, data_dirs = resolve(args, report)
-    if args.fix and not args.no_doubled:
+    if args.fix and not args.only and not args.no_doubled:
         gone = {n.lower() for n in fix_doubled(args, plugins)}
         if gone:
             plugins = [(n, p) for n, p in plugins if n.lower() not in gone]
             args._cell_ctx = None
-    if args.fix and not args.dry_run:
+    if args.fix and not args.only and not args.dry_run:
         retire_performers_patch(args)     # an earlier version's patch: the mwperformers MWSE mod decides in the game
     if args.fix and args.sort and getattr(args, "sort_changed", False) and not args.dry_run:
         args._cell_ctx = None
@@ -1799,7 +1837,7 @@ def _main(argv=None):
         if rc:
             return rc
         plugins, bsas, data_dirs = resolve(args, report)
-    if args.fix:
+    if args.fix and not args.only:
         fix_cell_winners(args, plugins, report)
     loaded_patches = {n.lower() for n, _p in plugins} & {x.lower() for x in OUR_PATCHES}
     if args.fix or args.patch_esm or args.multipatch:   # rebuilt from scratch: leave them out of the scan
@@ -1872,7 +1910,9 @@ def _main(argv=None):
         print(f"({len(hidden)} issue(s) in masters are already fixed by '{PATCH_NAME}' and not listed; "
               f"they are carried over when the patch is rebuilt.)")
 
-    if args.csv:
+    if args.csv and args.dry_run:
+        print(f"Dry run: CSV not written to {args.csv}.")
+    elif args.csv:
         with open(args.csv, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow(["severity", "plugin", "topic", "response_id", "message"])

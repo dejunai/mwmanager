@@ -190,22 +190,49 @@ function mcm.build(main)
     -- Developer page
     local dev = template:createSideBarPage({ label = "Developer" })
     dev.sidebar:createInfo({ label = "User scripts run Lua code", text = user.WARNING .. "\n\nScripts are kept in " .. store.BASE
-        .. "\\user_commands.json and " .. store.SCRIPTS .. "\\. Add them in the lua console with alias add <name> <lua>; "
+        .. "\\user_commands.json and " .. store.SCRIPTS .. "\\. Add one below or use alias add <name> <lua>; "
         .. "alias list, alias show, alias rm and alias reload manage them." })
     local devCat = dev:createCategory("User script commands")
-    devCat:createButton({
+    local scriptsToggle = devCat:createButton({
         label = "User script commands",
-        buttonText = config.userScripts.on and "On (turn off)" or "Off (turn on...)",
         description = "Lets you save short Lua snippets as console commands. Turning on asks you to confirm the warning first.",
         callback = function(self)
+            local function refresh()
+                pcall(function() self:setText(self:getText()) end)
+            end
             if config.userScripts.on then
                 guard.run("turn off user script commands", user.setOn, false)
-                pcall(function() self:setText("Off (turn on...)") end)
+                refresh()
             else
-                user.confirmTurnOn(function(on)
-                    if on then pcall(function() self:setText("On (turn off)") end) end
-                end)
+                user.confirmTurnOn(refresh)
             end
+        end })
+    scriptsToggle.getText = function()
+        return config.userScripts.on and "On (turn off)" or "Off (turn on...)"
+    end
+
+    local draft = { name = "", code = "" }
+    local editor = dev:createCategory("Add a Lua snippet")
+    local function field(id, label, description)
+        return editor:createTextField({ label = label, description = description, variable = var(draft, id),
+            callback = function() end,
+            postCreate = function(self) self.elements.submitButton.visible = false end })
+    end
+    local nameField = field("name", "Command name", "Use 2 to 32 letters, digits or underscores.")
+    local codeField = field("code", "Lua snippet", "Enter one line of Lua to run when you invoke the command.")
+    editor:createButton({ label = "Add snippet", buttonText = "Save snippet",
+        description = "Saves and registers the snippet after you enable user script commands. Existing commands are kept.",
+        callback = function()
+            guard.run("save user snippet", function()
+                local name, code = nameField.elements.inputField, codeField.elements.inputField
+                draft.name, draft.code = name.text, code.text
+                local saved = user.addInline(function(message) tes3.messageBox({ message = message }) end,
+                    draft.name, draft.code)
+                if saved then
+                    draft.name, draft.code = "", ""
+                    name.text, code.text = "", ""
+                end
+            end)
         end })
     devCat:createOnOffButton({ label = "Safe mode for scripts",
         description = "Blocks the riskiest functions (quit, run programs, delete or rename files, writing files outside MWSE\\config\\mwconsole) when a script calls them by their usual names. It guards against mistakes, not against a script written to get round it: a script can still reach the unblocked functions through _G. Run only scripts you trust. Turning this off shows a second warning.",
