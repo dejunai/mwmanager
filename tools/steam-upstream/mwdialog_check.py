@@ -279,36 +279,15 @@ class FixReview:
             self.path = None
 
     def approve(self, plugin, identity, issue, action, *, carried=False):
-        """True to apply, False to keep the original, None when a decision is pending."""
+        """True to apply, False to keep the original (only for a change answered "keep" before). Never asks: every
+        change is applied, with one line saying what changes and why (user, 2026-12-03: no prompts; with nobody to
+        answer, an undecided change used to be skipped, so MWManager and the GUI lost these repairs)."""
         key = hashlib.sha256(repr((plugin.lower(), identity, issue, action)).encode("utf-8", "surrogatepass")).hexdigest()
-        answer = self.answers.get(key)
-        if key in self.shown:
-            return (True if carried else None) if answer is None else answer == "apply"
-        self.shown.add(key)
-        if self.args.dry_run or answer is None:
-            print(f"  Fix review - {plugin}: {issue}\n    Proposed: {action}")
-        if self.args.dry_run:
-            print(f"    Dry run ({answer or 'decision pending'}). Deferred.")
-        elif answer is None and self.path and cell_conflicts_interactive(self.args):
-            while True:
-                try:
-                    choice = input("    [a]pply, [k]eep original, or Enter to defer: ").strip().lower()
-                except EOFError:
-                    choice = ""
-                if choice in ("a", "apply", "k", "keep", ""):
-                    break
-            if choice:
-                answer = "apply" if choice in ("a", "apply") else "keep"
-                # Write immediately so Ctrl+C or a later failed repair does not lose the choice.
-                saved = {**self.answers, key: answer}
-                with atomic_open(self.path, encoding="utf-8") as f:
-                    json.dump(saved, f, indent=2, sort_keys=True)
-                    f.write("\n")
-                self.answers = saved
-        elif answer is None:
-            print("    Existing override retained pending review." if carried
-                  else "    Deferred for an interactive --fix or --full.")
-        return (True if carried else None) if answer is None else answer == "apply"
+        keep = self.answers.get(key) == "keep"
+        if key not in self.shown:
+            self.shown.add(key)
+            print(f"  Fix - {plugin}: {issue}\n    {'Kept as it is (answered keep before)' if keep else action}")
+        return not keep
 
 
 def fix_review(args):
@@ -619,6 +598,7 @@ class World:
         self.door_dest = defaultdict(set)  # lowercase interior name a door leads to -> plugins with that door
         self.teleport_doors = {}           # reference identity -> winning placed door and destination
         self.cell_records = {}             # cell key -> (winning plugin, deleted?)
+        self.authored_cells = {}           # same history, excluding our generated overrides
         self.npc_links = {}                # NPC id -> links in its winning record
         self.land_edges = {}               # exterior grid -> (load index, plugin, west/east/south/north heights)
         self.models = defaultdict(list)    # (tag, id lower) -> [(load index, plugin, {(sub, kind): file}, deleted, id)]
@@ -873,6 +853,10 @@ class World:
                 elif sname == "DODT":
                     cur[9] = len(sdata) == 24
         self.cell_records[key] = (name, cell_deleted)
+        if key[0] == "i" and not is_our_patch(name):
+            previous = self.authored_cells.get(key)
+            if not cell_deleted or previous is None or not previous[1]:
+                self.authored_cells[key] = (name, cell_deleted)
         if multipatch_source(name, cells=True):
             self._track_multipatch_cell(body, name, key, deleted=cell_deleted)
         self.cell_loads.append((len(self.loaded), name, key, cstr(nm or b"").strip(), nrefs))
@@ -2721,18 +2705,35 @@ class World:
         except FormatError as e:
             self.r.add("WARN", plugin, label, "", f"malformed pathgrid: {e}")
 
-    def _check_door_destinations(self):
+    def missing_door_destinations(self):
         for (source, ref), (plugin, cell, label, obj, dest, changed_by) in self.teleport_doors.items():
             if obj.lower() not in self.ids["DOOR"] or self.cell_records[cell][1]:
                 continue
-            target = self.cell_records.get(("i", dest.lower()))
-            if target is None or target[1]:
-                reason = f"was deleted by '{target[0]}'" if target else "does not exist"
-                attribution = f" (destination last set by '{changed_by}')" if changed_by != plugin else ""
-                related = ([target[0]] if target else []) + ([changed_by] if attribution else [])
-                self.r.add("WARN", plugin, f"cell {label}", f"{obj} ({source} #{ref:#x})",
-                           f"door destination interior '{dest}' {reason}{attribution}",
-                           related_plugins=related)
+            target_key = ("i", dest.lower())
+            target = self.cell_records.get(target_key)
+            if target is not None and not target[1]:
+                continue
+            authored = self.authored_cells.get(target_key)
+            deleting_mod = authored[0] if authored and authored[1] else None
+            if deleting_mod is None and target is not None and not is_our_patch(target[0]):
+                deleting_mod = target[0]
+            origin = os.path.basename(self.paths.get(source, source))
+            door_mod = changed_by if not is_our_patch(changed_by) else origin
+            yield {"source": origin, "form": ref, "cell": cell[1] if cell[0] == "i" else f"#{cell[1]},{cell[2]}",
+                   "label": label, "id": obj, "destination": dest, "doorMod": door_mod,
+                   "destinationMod": deleting_mod, "plugin": plugin}
+
+    def _check_door_destinations(self):
+        for door in self.missing_door_destinations():
+            plugin, deleting_mod = door["plugin"], door["destinationMod"]
+            reason = f"was deleted by '{deleting_mod}'" if deleting_mod else "does not exist"
+            changed_by = door["doorMod"]
+            attribution = f" (destination last set by '{changed_by}')" if changed_by != plugin else ""
+            related = ([deleting_mod] if deleting_mod else []) + ([changed_by] if attribution else [])
+            self.r.add("WARN", plugin, f"cell {door['label']}",
+                       f"{door['id']} ({door['source'].lower()} #{door['form']:#x})",
+                       f"door destination interior '{door['destination']}' {reason}{attribution}",
+                       related_plugins=related)
 
     def _check_npc_links(self):
         for at, plugin, npc, links in self.npc_links.values():
@@ -3965,18 +3966,33 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
     return changes
 
 
+def cell_fixes_ready(args):
+    """A normal --full must finish the Cell Fixes step before using its records."""
+    if not IN_FULL or preserve_saves(args) == "strict":
+        return True
+    return (FULL_FINAL_PASS and not getattr(args, "dry_run", False)
+            and (not getattr(args, "fix", False) or getattr(args, "_cell_fixes_ready", False)))
+
+
+def filter_cell_fixes(args, plugins):
+    cell_fixes = CELL_WINNER_PATCH.lower()
+    ready = cell_fixes_ready(args)
+    return [(n, p) for n, p in plugins if n.lower() != cell_fixes or (ready and os.path.isfile(p))]
+
+
 def fix_scan_plugins(args, plugins):
-    """Exclude patches rebuilt by run_fix, but include Cell Fixes' final reference deletions."""
+    """Exclude patches rebuilt by run_fix and include the final Cell Fixes build when available."""
     rebuild = {n.lower() for n in OUR_PATCHES} - {CELL_WINNER_PATCH.lower()}
-    order = [(n, p) for n, p in plugins if n.lower() not in rebuild]
+    order = filter_cell_fixes(args, [(n, p) for n, p in plugins if n.lower() not in rebuild])
     path = os.path.join(args.data_dir, CELL_WINNER_PATCH)
-    if getattr(args, "fix", False) and os.path.isfile(path) \
-            and not any(n.lower() == CELL_WINNER_PATCH.lower() for n, _p in order):
+    if (not IN_FULL and getattr(args, "fix", False)
+            and os.path.isfile(path) and not any(n.lower() == CELL_WINNER_PATCH.lower() for n, _p in order)):
         order.append((CELL_WINNER_PATCH, path))
     return order
 
 
 def scan(args, plugins, bsas, data_dirs, report):
+    plugins = filter_cell_fixes(args, plugins)
     world = World(report)
     world.sync_master_sizes = getattr(args, "sync_master_sizes", False)
     world.trace = {t.lower() for t in (getattr(args, "trace", None) or [])}
@@ -4112,10 +4128,8 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
     place_path = os.path.join(args.data_dir, PLACE_PATCH_NAME)
     defer_patches = defer_generated_fixes(args) or only is not None
     refresh_patches = not defer_patches and any(os.path.isfile(p) for p in (patch_path, place_path))
-    hold_esm_patch = False
 
     def approved(plugin, off, op, action, issue):
-        nonlocal hold_esm_patch
         original = None
         if op[0] in ("set_text", "set_name") or op == ("delete",):
             data = read_plugin_bytes(paths[plugin])
@@ -4125,10 +4139,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
             original = content_id(b"".join(pack_sub(tag, value)
                                            for tag, value in iter_subs(data[off + 16:off + 16 + size], off)
                                            if tag not in ("PNAM", "NNAM")))
-        decision = review_record_change(review, plugin, op, action, issue, original)
-        if decision is None and (plugin, issue) in hidden and os.path.isfile(patch_path):
-            hold_esm_patch = True
-        return decision
+        return review_record_change(review, plugin, op, action, issue, original)
 
     def review_plans(plans):
         for plugin, plan in list(plans.items()):
@@ -4204,17 +4215,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                                                 or fx.get("lev_drop") or fx.get("npco")):
             issue = f"{fx['tag']} {fx['id']}: " + "; ".join(m for m, _a in fx["msgs"])
             action = "; ".join(a for _m, a in fx["msgs"])
-            decision = review.approve(pl, (fx["tag"], fx["id"].lower()), issue, action)
-            if decision is None and not in_place and os.path.isfile(patch_path):
-                try:
-                    if fx["tag"] == "CELL":
-                        hold_esm_patch |= any(tag == "CELL" and cell_key(body)[0] == fx["key"]
-                                              for _o, tag, _f, body in iter_records(read_plugin_bytes(patch_path)))
-                    else:
-                        hold_esm_patch |= extract_record(patch_path, fx["tag"], fx["id"].lower()) is not None
-                except (OSError, FormatError):
-                    pass
-            if not decision:
+            if not review.approve(pl, (fx["tag"], fx["id"].lower()), issue, action):
                 continue
         (item_esp if in_place else item_esm).setdefault(pl, []).append(fx)
     generated = list({g[0].lower(): g for g in world.generated}.values()) if (only is None) else []
@@ -4229,8 +4230,6 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
         return True
     if refresh_patches:
         print("  Existing generated repair patches will be reconciled with the current plan.")
-    if hold_esm_patch:
-        print(f"  {PATCH_NAME}: existing build retained while an override awaits review.")
     total = print_plan("", esp_plans)
     total += print_plan(f"   (fixed through {PATCH_NAME})", esm_plans, hidden)
     if item_esp or item_esm:
@@ -4568,7 +4567,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                 or getattr(args, "_cell_deletes", None) or conflict_records_for_patch:
             print("  ESM / placeholder patches: deferred to an unfiltered final --fix.")
     else:
-        if not hold_esm_patch and (esm_plans or early or early_placed or item_esm or os.path.exists(patch_path)
+        if (esm_plans or early or early_placed or item_esm or os.path.exists(patch_path)
                                    or conflict_records_for_patch or getattr(args, "_cell_deletes", None)):
             build_patch()                      # also clears out what older versions put in it
         if placeholders or placements or os.path.exists(place_path):
@@ -4577,7 +4576,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
     def rescan_list():
         """The load order as the game will see it: ESM patch where it loads, placeholder patch last."""
         order = list(plugins)
-        if patch_built[0] or hold_esm_patch:
+        if patch_built[0]:
             pos = min(getattr(args, "esm_patch_pos", len(order)), len(order))
             order.insert(pos, (PATCH_NAME, patch_path))
         if place_built[0]:
@@ -4639,7 +4638,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                 print(f"  {plugin}: {k} change(s) written")
             except (OSError, FormatError) as e:
                 print(f"  {plugin}: NOT changed ({e})")
-        if follow_esm and not defer_patches and not hold_esm_patch:
+        if follow_esm and not defer_patches:
             for plugin, plan in follow_esm.items():
                 dest = esm_plans.setdefault(plugin, defaultdict(list))
                 for off, items in plan.items():
@@ -4654,7 +4653,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                 break
     log.extend(patch_log)
     log.extend(place_log)
-    patch_path = patch_path if patch_built[0] or hold_esm_patch else None
+    patch_path = patch_path if patch_built[0] else None
 
     with MT.open_log(args.fix_log, "a", encoding="utf-8") as f:
         import datetime
@@ -6033,6 +6032,8 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
         if not n.lower().endswith(".esm"):
             read(n, p)
     esp_cells = set(new_objs) | set(settings)
+    # Keep patch masters for safe disable decisions above, and use only current patch records below.
+    ours_hist = filter_cell_fixes(args, ours_hist)
     for n, p in ours_hist:                 # an auto-merged plugin's cells are only in the auto-merge now
         if n.lower() == AUTO_MERGE_NAME.lower():
             esp_cells |= _cell_keys_of(p)
@@ -7024,6 +7025,19 @@ def settled_head(heads, winner=None):
         if src:
             head = [x for x in head if x[0] not in group] + [src]
     return head
+
+
+def write_missing_door_data(data_dir, world):
+    """Snapshot of broken named teleport destinations for MWSE after --fix."""
+    doors = list(world.missing_door_destinations())
+    path = os.path.join(data_dir, "MWSE", "config", "mwteleportguard_doors.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with atomic_open(path, encoding="utf-8") as f:
+        json.dump({"version": 1, "doors": doors,
+                   "plugins": [name for name in world.loaded if not is_our_patch(name)],
+                   "generated": [name.lower() for name in OUR_PATCHES]}, f, indent=2)
+        f.write("\n")
+    print(f"  Missing door destinations: {len(doors)} reference(s) ({os.path.basename(path)})")
 
 
 def write_rebuilt_data(data_dir, cells):
@@ -11332,6 +11346,13 @@ def check_parser():
                     help="recommend merges --auto-merge doesn't make (plugins with cells, land or "
                          "pathgrids), grouped by kind; read-only: writes mwdialog_merge_plan.txt and .json. "
                          "Merges that place objects in cells need a new game")
+    mg.add_argument("--update-saves", nargs="?", const="15", metavar="N|all",
+                    help="bring the most recent saved games up to date after a run changed the load order: "
+                         "renamed patches, plugin sizes, references Cell Fixes now deletes, locals --scriptfix "
+                         "added; reports plugins gone or merged. N saves (default 15) or =all. Each save is backed "
+                         "up first; --dry-run only reports")
+    mg.add_argument("--update-saves-undo", action="store_true",
+                    help="put back the saves the last --update-saves changed (not those saved over since)")
     mg.add_argument("--plan-size", type=int, default=8, metavar="N",
                     help="with --merge-plan: at most N plugins per merge (small patches aren't capped)")
     mg.add_argument("--no-follow-up", "--no-follow-fix", dest="no_follow_fix", action="store_true",
@@ -11384,7 +11405,7 @@ def check_parser():
                          "stand, and asks only about new conflicts); incompatible plugins are still asked about "
                          "before patches are built")
     tc.add_argument("--discard-fix-answers", action="store_true",
-                    help=f"discard {FIX_ANSWERS_FILE}; combine with --fix or --full to review again")
+                    help=f"discard {FIX_ANSWERS_FILE}: changes answered keep in an earlier version are applied too")
     tc.add_argument("--sync-master-sizes", action="store_true",
                     help="with --fix or --full: update compatible third-party ESP master sizes")
     tc.add_argument("--use-answers", action="store_true",
@@ -11405,8 +11426,7 @@ def check_parser():
                          f"the earlier one's to be hidden (default {COLLIDE_SWAP_RADIUS:g}; 0: only the same object, "
                          f"within {COLLIDE_RADIUS:g})")
     tc.add_argument("--no-interactive", action="store_true",
-                    help="skip new cell-conflict and repair review questions; fix reviews replay saved "
-                         "answers and defer undecided changes (also when output goes to a file)")
+                    help="skip new cell-conflict questions (also when output goes to a file); repairs never ask")
     tc.add_argument("--vortex-dir", "--staging", dest="vortex_dir", metavar="PATH",
                     help="Vortex's mod staging folder, searched for files that exist there but were never deployed "
                          "(default: Vortex's own setting)")
@@ -11658,7 +11678,7 @@ def _main(argv=None):
     if args.play:
         actions = (args.sort, args.add_all_esp, args.clean, args.fix, args.multipatch, args.patch_esm,
                    args.header, args.trace, args.restore, args.restore_all, args.undo_all, args.restore_dates, args.csv,
-                   args.clean_up, args.clean_up_undo, args.merge, args.auto_merge, args.merge_plan, args.unmerge is not None, args.cell_conflicts, args.reenable is not None, args.remove_generated,
+                   args.clean_up, args.clean_up_undo, args.merge, args.auto_merge, args.merge_plan, args.update_saves, args.update_saves_undo, args.unmerge is not None, args.cell_conflicts, args.reenable is not None, args.remove_generated,
                    args.redundant, args.redundant_auto, args.redundant_undo is not None, args.restore_textures,
                    args.update_rules)
         if not any(actions):                 # --play on its own: just start the game
@@ -11707,8 +11727,21 @@ def _main(argv=None):
     if args.restore:
         return restore_backups(args.restore, args.data_dir)
 
+    if args.update_saves_undo:
+        import mwdialog_saves as MS
+        return MS.undo(os.path.dirname(os.path.abspath(args.data_dir)))
+
     report = Report()
     plugins, bsas, data_dirs = resolve(args, report)
+    if args.update_saves:
+        import mwdialog_saves as MS
+        try:
+            count = MS.parse_count(args.update_saves)
+        except ValueError:
+            print(f"--update-saves: expected a number of saves or 'all', not {args.update_saves!r}")
+            return 2
+        data_dir = os.path.abspath(args.data_dir)
+        return MS.update_saves(plugins, data_dir, os.path.dirname(data_dir), count, dry_run=args.dry_run)
     if args.merge_plan:
         import mwdialog_mergeplan as MPL
         data_dir = os.path.abspath(args.data_dir)
@@ -11817,7 +11850,14 @@ def _main(argv=None):
             return rc
         plugins, bsas, data_dirs = resolve(args, report)
     if args.fix and not args.only and preserve_saves(args) != "strict":
-        fix_cell_winners(args, plugins, report)
+        rc = fix_cell_winners(args, plugins, report)
+        if rc:
+            return rc
+        args._cell_fixes_ready = not args.dry_run and not defer_generated_fixes(args)
+        if IN_FULL and args._cell_fixes_ready:
+            # The build can add Cell Fixes to the load order or retire it. The final
+            # scan needs the resulting active list, including a retained active patch.
+            plugins, bsas, data_dirs = resolve(args, Report())
     loaded_patches = {n.lower() for n, _p in plugins} & {x.lower() for x in OUR_PATCHES}
     if args.fix or args.patch_esm or args.multipatch:   # rebuilt patches excluded; Cell Fixes' deletions still count
         names = [n.lower() for n, _p in plugins]
@@ -11827,6 +11867,8 @@ def _main(argv=None):
         else:                                      # new: right after the masters
             args.esm_patch_pos = sum(1 for n in names if n.endswith(".esm"))
         plugins = fix_scan_plugins(args, plugins)
+    else:
+        plugins = filter_cell_fixes(args, plugins)
     if not plugins:
         print("No plugins found.", file=sys.stderr)
         return 2
@@ -11934,6 +11976,7 @@ def _main(argv=None):
             try:
                 final_plugins, _b, _d = resolve(args, Report())
                 run_cell_conflicts(args, final_plugins, aux_only=True)
+                write_missing_door_data(args.data_dir, world)
             except (OSError, FormatError, ValueError) as e:
                 print(f"  (the suite's data was not refreshed: {e})", file=sys.stderr)
 
@@ -11955,7 +11998,7 @@ def _main(argv=None):
             final_plugins, _bsas, _dirs = resolve(args, Report())
         except (OSError, FormatError, ValueError):
             final_plugins = plugins
-        sync_master_sizes_now(args, final_plugins, world)
+        sync_master_sizes_now(args, filter_cell_fixes(args, final_plugins), world)
 
     return 1 if counts["ERROR"] else 0
 

@@ -16,29 +16,28 @@ def inventory(item):
                + sub("NPCO", struct.pack("<i", 1) + item.encode().ljust(32, b"\0")))
 
 
-@pytest.mark.parametrize(("answer", "removed"), [("a", True), ("k", False)])
-def test_unattended_fix_replays_only_explicit_answers(df, monkeypatch, answer, removed):
+def test_fix_applies_without_asking_and_keeps_only_an_old_keep_answer(df, monkeypatch, capsys):
+    """No prompts (user, 2026-12-03): each change is applied with one line saying what and why. A change answered
+    "keep" in an earlier version is still left alone; --discard-fix-answers forgets those."""
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked a question"))
     p = df / "Mod.esp"
     original = plugin(p, [], [inventory("missing_item")])
     answers = df.parent / m.FIX_ANSWERS_FILE
     fix(df, [p.name], "--only", p.name)
-    assert p.read_bytes() == original
-    assert not answers.exists()
+    assert b"missing_item" not in p.read_bytes() and not answers.exists()
+    assert "Fix - Mod.esp" in capsys.readouterr().out
 
-    monkeypatch.setattr(m, "cell_conflicts_interactive", lambda args: not args.dry_run)
-    monkeypatch.setattr("builtins.input", lambda _prompt: answer)
-    fix(df, [p.name], "--only", p.name)
-    assert (b"missing_item" not in p.read_bytes()) == removed
-    assert list(json.loads(answers.read_text()).values()) == ["apply" if removed else "keep"]
-
-    p.write_bytes(original)
-    m.forget_cached(str(p))
-    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked again"))
-    fix(df, [p.name], "--only", p.name)
-    assert (b"missing_item" not in p.read_bytes()) == removed
-
+    review = m.FixReview(m.argparse.Namespace(data_dir=str(df), dry_run=False))
+    issue, action = "NPC_ owner: inventory names missing_item", "drop it"
+    key = m.hashlib.sha256(repr(("mod.esp", ("NPC_", "owner"), issue, action)).encode("utf-8", "surrogatepass"))
+    answers.write_text(json.dumps({key.hexdigest(): "keep"}))
+    review = m.FixReview(m.argparse.Namespace(data_dir=str(df), dry_run=False))
+    assert review.approve("Mod.esp", ("NPC_", "owner"), issue, action) is False
+    assert review.approve("Mod.esp", ("NPC_", "other"), issue, action) is True
+    assert "answered keep before" in capsys.readouterr().out
     assert m.main([str(df), "--no-vortex", "--discard-fix-answers"]) == 0
     assert not answers.exists()
+    assert p.read_bytes() != original
 
 
 @pytest.mark.parametrize("mode", ["--fix", "--full"])
@@ -67,7 +66,7 @@ def test_dry_run_does_not_prompt_or_change_any_files(df, tmp_path, monkeypatch, 
                  "--csv", str(df.parent / "report.csv")])
     assert rc in (0, 1)
     assert snapshot() == before
-    assert "decision pending" in capsys.readouterr().out
+    assert "Fix - Mod.esp" in capsys.readouterr().out
 
 
 def test_result_script_scans_commands_and_preserves_quoted_semicolons():
@@ -124,42 +123,31 @@ def test_filtered_fix_keeps_shared_patches(df):
     assert b"missing_object" not in p.read_bytes()
 
 
-def test_full_reviews_a_content_decision_once_across_fix_passes(df, monkeypatch):
+def test_full_applies_a_content_fix_without_asking(df, monkeypatch, capsys):
     p = df / "Mod.esp"
-    original = plugin(p, [], [inventory("missing_item")])
+    plugin(p, [], [inventory("missing_item")])
     (df.parent / "Morrowind.ini").write_text("[Game Files]\nGameFile0=Mod.esp\n")
-    real_interactive = m.cell_conflicts_interactive
-    monkeypatch.setattr(m, "cell_conflicts_interactive",
-                        lambda args: args.full or real_interactive(args))
-    # Exercise both real repair passes even though the retained inventory error remains.
     monkeypatch.setattr(m, "full_check", lambda *_args, **_kwargs: 0)
-    questions = []
-
-    def answer(prompt):
-        assert "[k]eep original" in prompt
-        questions.append(prompt)
-        return "k"
-
-    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked a question"))
     assert m.main([str(df), "--full", "--yes", "--no-vortex", "--no-sounds", "--no-doubled",
                    "--no-redundant", "--no-mlox-rules", "--no-content-order"]) == 0
-    assert len(questions) == 1
-    assert p.read_bytes() == original
+    assert b"missing_item" not in p.read_bytes()
+    assert capsys.readouterr().out.count("Fix - Mod.esp") == 1           # said once across both passes
 
 
-def test_pending_master_dialogue_review_keeps_existing_override(df, capsys):
+def test_master_dialogue_fix_goes_through_the_patch_without_asking(df, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked a question"))
     base = df / "Base.esm"
     target = df / m.PATCH_NAME
     topic = rec("DIAL", sub("NAME", z("example")) + sub("DATA", b"\0"))
     fields = sub("INAM", z("response")) + sub("PNAM", b"\0") + sub("NNAM", b"\0")
     line = "Journal missing_quest 10"
     original_master = plugin(base, [], [topic, rec("INFO", fields + sub("BNAM", z(line)))])
-    existing_patch = plugin(target, [(base.name, len(original_master))],
-                            [topic, rec("INFO", fields + sub("BNAM", z(m.FIX_TAG + line)))])
-    fix(df, [base.name, target.name])
-    assert "existing build retained" in capsys.readouterr().out
-    assert target.read_bytes() == existing_patch
-    assert base.read_bytes() == original_master
+    fix(df, [base.name])
+    out = capsys.readouterr().out
+    assert "existing build retained" not in out and "Fix - Base.esm" in out
+    assert base.read_bytes() == original_master                          # a master is fixed in the patch only
+    assert m.FIX_TAG.encode() in target.read_bytes()
 
 
 def test_identical_patch_refreshes_play_inputs_without_rewriting(df, monkeypatch):

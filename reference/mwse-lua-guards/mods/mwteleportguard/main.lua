@@ -172,6 +172,7 @@ local function onMenuExit(e)
 end
 
 local function onInitialized()
+    require("mwteleportguard.missingDoors")
     event.register(tes3.event.infoResponse, onInfoResponse)
     event.register(tes3.event.uiActivated, onMenuDialogActivated, { filter = "MenuDialog" })
     event.register(tes3.event.menuExit, onMenuExit)

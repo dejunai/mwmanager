@@ -361,18 +361,6 @@ def cell_conflicts_interactive(args):
             and not args.dry_run and not getattr(args, "no_interactive", False))
 
 
-_upstream_fix_review_class = FixReview
-
-
-class FixReview(_upstream_fix_review_class):
-    def __init__(self, args):
-        # The GUI bridge only handles cell-conflict choices, not console repair prompts.
-        if os.environ.get("MWMANAGER_CONFLICT_GUI") == "1":
-            args = copy.copy(args)
-            args.no_interactive = True
-        super().__init__(args)
-
-
 def clear_pending_cell_conflicts(args):
     """A --no-interactive --cell-conflicts scan of every active pair starts from an empty list of unanswered
     pairs. The list used to be rewritten only when the scan got as far as listing pairs, so a scan that found
@@ -457,8 +445,9 @@ def _journal_mwse_data(args, filename, write):
     """Run an upstream writer of Data Files\\MWSE\\config\\<filename> and journal the file, so rollback can
     explain and remove it."""
     import mwmanager_journal
-    game_dir = Path(args.data_dir).resolve().parent
-    target = Path(args.data_dir).resolve() / "MWSE" / "config" / filename
+    data_dir = getattr(args, "data_dir", args)
+    game_dir = Path(data_dir).resolve().parent
+    target = Path(data_dir).resolve() / "MWSE" / "config" / filename
     ledger = mwmanager_journal.Journal(Path(MANAGER_DIR) / "journal")
     if not ledger.has_baseline():
         return write()
@@ -480,6 +469,7 @@ def _journal_mwse_data(args, filename, write):
 _upstream_write_collide_data = write_collide_data
 _upstream_write_quest_data = write_quest_data
 _upstream_write_stranded_data = write_stranded_data
+_upstream_write_missing_door_data = write_missing_door_data
 
 
 def write_collide_data(args, *rest):
@@ -492,6 +482,42 @@ def write_quest_data(args, order):
 
 def write_stranded_data(args, *rest):
     return _journal_mwse_data(args, STRANDED_DATA, lambda: _upstream_write_stranded_data(args, *rest))
+
+
+def write_missing_door_data(data_dir, world):
+    return _journal_mwse_data(
+        data_dir, "mwteleportguard_doors.json",
+        lambda: _upstream_write_missing_door_data(data_dir, world))
+
+
+def run_save_update(args, plugins=None):
+    """Run explicit save maintenance under MWManager's shared per-game lock and backup namespace."""
+    import mwdialog_saves as saves
+    import workflow_safety
+
+    game_dir = os.path.dirname(os.path.abspath(args.data_dir))
+    data_dir = os.path.abspath(args.data_dir)
+    original_backup_name = saves.SAVES_BACKUP
+    try:
+        with workflow_safety.mutation_lock(MANAGER_DIR, game_dir):
+            saves.SAVES_BACKUP = os.path.join("saves", MP.game_key(game_dir))
+            if args.update_saves_undo:
+                if args.dry_run:
+                    print("--update-saves-undo does not support --dry-run; nothing was changed.", file=sys.stderr)
+                    return 2
+                return saves.undo(game_dir)
+            try:
+                count = saves.parse_count(args.update_saves)
+            except ValueError:
+                print(f"--update-saves: expected a number of saves or 'all', not {args.update_saves!r}",
+                      file=sys.stderr)
+                return 2
+            return saves.update_saves(plugins, data_dir, game_dir, count, dry_run=args.dry_run)
+    except RuntimeError as exc:
+        print(f"--update-saves: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        saves.SAVES_BACKUP = original_backup_name
 
 
 _upstream_write_plugin_bytes = write_plugin_bytes
@@ -1203,9 +1229,9 @@ def _main(argv=None):
                          "in place, masters (.esm) through the patch plugin '" + PATCH_NAME + "'")
     fx.add_argument("--dry-run", action="store_true", help="show planned actions without changing files (including --init and --full)")
     fx.add_argument("--yes", action="store_true",
-                    help="with --fix: skip plan confirmation (authored record changes still need review)")
+                    help="with --fix: skip plan confirmation; apply authored record repairs unless previously kept")
     fx.add_argument("--discard-fix-answers", action="store_true",
-                    help="forget saved authored record repair decisions for this install before running fixes, or exit")
+                    help="forget saved authored record repair keep decisions for this install before running fixes, or exit")
     fx.add_argument("--sync-master-sizes", action="store_true",
                     help="with --fix: update compatible third-party plugin headers to the installed master sizes")
     fx.add_argument("--generate-missing-assets", action="store_true", help=argparse.SUPPRESS)
@@ -1301,6 +1327,15 @@ def _main(argv=None):
                          ".json. Merges that place objects in cells need a new game")
     mg.add_argument("--plan-size", type=int, default=8, metavar="N",
                     help="with --merge-plan: at most N plugins per merge (small patches aren't capped)")
+    saves = ap.add_argument_group("saved games")
+    save_action = saves.add_mutually_exclusive_group()
+    save_action.add_argument("--update-saves", nargs="?", const="15", metavar="N|all",
+                             help="after load-order changes, report or repair recent saves for renamed patches, "
+                                  "changed plugin sizes, Cell Fixes deletions and new ScriptFix locals; originals "
+                                  "are backed up under MWManager\\backups, and --update-saves-undo restores them. "
+                                  "N saves (default 15) or all; --dry-run only reports")
+    save_action.add_argument("--update-saves-undo", action="store_true",
+                             help="restore saves from the last --update-saves run, unless they were saved over since")
     mg.add_argument("--no-follow-up", "--no-follow-fix", dest="no_follow_fix", action="store_true",
                     help="don't run the usual follow-ups: --fix --multipatch after --auto-merge or a --sort "
                          "that changed the order, --add-all-esp --sort after --unmerge, and --fix's own re-scans "
@@ -1359,7 +1394,7 @@ def _main(argv=None):
                          f"the earlier one's to be hidden (default {COLLIDE_SWAP_RADIUS:g}; 0: only the same object, "
                          f"within {COLLIDE_RADIUS:g})")
     tc.add_argument("--no-interactive", action="store_true",
-                    help="don't ask about cell conflicts or authored record repairs; replay saved repair decisions")
+                    help="don't ask about cell conflicts; authored record repairs apply unless previously kept")
     tc.add_argument("--vortex-dir", metavar="PATH",
                     help="Vortex's mod staging folder, searched for files that exist there but were never deployed "
                          "(default: Vortex's own setting)")
@@ -1691,7 +1726,9 @@ def _main(argv=None):
     if args.play:
         actions = (args.sort, args.add_all_esp, args.clean, args.fix, args.multipatch, args.patch_esm,
                    args.header, args.trace, args.restore, args.restore_all, args.restore_dates, args.csv,
-                   args.clean_up, args.merge, args.auto_merge, args.merge_plan, args.unmerge is not None, args.cell_conflicts, args.reenable is not None, args.remove_generated,
+                   args.clean_up, args.merge, args.auto_merge, args.merge_plan, args.update_saves,
+                   args.update_saves_undo, args.unmerge is not None, args.cell_conflicts,
+                   args.reenable is not None, args.remove_generated,
                    args.redundant, args.redundant_auto, args.redundant_undo is not None, args.restore_textures,
                    args.update_rules)
         if not any(actions):                 # --play on its own: just start the game
@@ -1738,6 +1775,8 @@ def _main(argv=None):
 
     report = Report()
     plugins, bsas, data_dirs = resolve(args, report)
+    if args.update_saves is not None or args.update_saves_undo:
+        return run_save_update(args, plugins)
     if args.merge_plan:
         import mwdialog_mergeplan as MPL
         data_dir = os.path.abspath(args.data_dir)
@@ -1828,7 +1867,7 @@ def _main(argv=None):
         if gone:
             plugins = [(n, p) for n, p in plugins if n.lower() not in gone]
             args._cell_ctx = None
-    if args.fix and not args.only and not args.dry_run:
+    if args.fix and not args.only and not args.dry_run and not preserve_saves(args):
         retire_performers_patch(args)     # an earlier version's patch: the mwperformers MWSE mod decides in the game
     if args.fix and args.sort and getattr(args, "sort_changed", False) and not args.dry_run:
         args._cell_ctx = None
@@ -1837,8 +1876,13 @@ def _main(argv=None):
         if rc:
             return rc
         plugins, bsas, data_dirs = resolve(args, report)
-    if args.fix and not args.only:
-        fix_cell_winners(args, plugins, report)
+    if args.fix and not args.only and preserve_saves(args) != "strict":
+        rc = fix_cell_winners(args, plugins, report)
+        if rc:
+            return rc
+        args._cell_fixes_ready = not args.dry_run and not defer_generated_fixes(args)
+        if IN_FULL and args._cell_fixes_ready:
+            plugins, bsas, data_dirs = resolve(args, Report())
     loaded_patches = {n.lower() for n, _p in plugins} & {x.lower() for x in OUR_PATCHES}
     if args.fix or args.patch_esm or args.multipatch:   # rebuilt from scratch: leave them out of the scan
         names = [n.lower() for n, _p in plugins]

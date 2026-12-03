@@ -248,17 +248,28 @@ class BackupsStayOutOfTheGame(unittest.TestCase):
         with mock.patch.object(self.m, "_upstream_write_collide_data", upstream):
             self.m.write_collide_data(args, [], {}, {}, {}, {}, {}, {})
         self.m.write_quest_data(args, [])
+        door_data = self.data / "MWSE" / "config" / "mwteleportguard_doors.json"
+
+        def write_doors(data_dir, _world):
+            target = Path(data_dir) / "MWSE" / "config" / "mwteleportguard_doors.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('{"doors": {}}', encoding="utf-8")
+
+        with mock.patch.object(self.m, "_upstream_write_missing_door_data", write_doors):
+            self.m.write_missing_door_data(str(self.data), object())
         quest_data = self.data / "MWSE" / "config" / self.m.QUESTS_DATA
         self.assertTrue(quest_data.is_file())
         entries, _problems = journal.entries()
         self.assertEqual([(entry["path"], entry["tag"]) for entry in entries],
                          [("Data Files/MWSE/config/mwcollide_data.json", "mwse-data"),
-                          ("Data Files/MWSE/config/mwpluginpatches_quests.json", "mwse-data")])
+                          ("Data Files/MWSE/config/mwpluginpatches_quests.json", "mwse-data"),
+                          ("Data Files/MWSE/config/mwteleportguard_doors.json", "mwse-data")])
         plan = journal.plan_rollback(self.game)
         self.assertEqual(plan["unexplained"], [])
         journal.execute_rollback(self.game, plan)
         self.assertFalse(target.exists())
         self.assertFalse(quest_data.exists())
+        self.assertFalse(door_data.exists())
 
     def test_unused_original_that_is_needed_again_is_moved_back(self):
         import mwmanager_journal

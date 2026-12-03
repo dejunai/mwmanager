@@ -334,9 +334,9 @@
     {
       "Path": "mods/mwteleportguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwteleportguard\\main.lua",
-      "SHA256": "db61b04a7cd7b5dba2481c9dba07a406121b7bcf6a08ffe315987c6b812de034",
-      "Length": 6632,
-      "SourceModified": "2026-12-02T17:41:34"
+      "SHA256": "5101e59a026a53b4067da889c6af903b3f433eb13fddba73b1c0e3c6fe39e8a9",
+      "Length": 6676,
+      "SourceModified": "2026-12-03T05:55:18"
     },
     {
       "Path": "mods/mwteleportguard/mcm.lua",
@@ -953,6 +953,13 @@
       "SHA256": "c1dd90be8e0ccae2fc8ee66a671808d99ae55b500e324e27c92dec67f1fb7743",
       "Length": 2672,
       "SourceModified": "2026-12-03T01:13:26"
+    },
+    {
+      "Path": "mods/mwteleportguard/missingDoors.lua",
+      "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwteleportguard\\missingDoors.lua",
+      "SHA256": "a13667e6d9b821c04ab62ba1c66417b67d036af7321ec2447f51b03fc3837dee",
+      "Length": 9484,
+      "SourceModified": "2026-12-03T06:01:05"
     }
   ]
 }

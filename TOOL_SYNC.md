@@ -15,6 +15,13 @@ MWManager's `--init` archives installed copies of the old mod and installs the s
 Recreate old Tidy plans before applying them: a plan stamped by different Conflict Tools code is refused.
 Validate the update with `python -X utf8 -m pytest -q -p no:cacheprovider tests tools\steam-upstream\tests`.
 
+## Sync to Conflict Tools `d5f88d4` (2026-12-03)
+
+Authored-record repairs now apply without prompting unless a saved answer explicitly says “keep.” The manager
+exposes `--update-saves [N|all]` and `--update-saves-undo`; both are explicit, game-locked operations, with
+per-install backups. Full builds now exclude stale Cell Fixes from intermediate scans and journal the new
+`mwteleportguard_doors.json` data file. Run the combined MWManager and vendored tests before publishing.
+
 ## Checkout line-ending policy
 
 Shared Python helpers are checked out with LF through `.gitattributes`, and each

@@ -16,7 +16,6 @@
  ],
  "mwmanager_init.py": [],
  "mwmanager_overrides.py": [
-  "FixReview",
   "World",
   "_ensure_vortex_paths",
   "_main",
@@ -49,6 +48,7 @@
   "write_bug_reports",
   "write_collide_data",
   "write_ghost_statics",
+  "write_missing_door_data",
   "write_plugin_bytes",
   "write_quest_data",
   "write_stranded_data"

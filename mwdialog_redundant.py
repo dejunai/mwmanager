@@ -40,7 +40,8 @@ AUTO_SKIP_TAGS = {"CELL", "LAND", "PGRD"}          # placing/moving objects, lan
 SCRIPT_REF_RE = re.compile(r'"([^"\n]+)"|([A-Za-z_][\w\'\-]*)')
 
 
-SUITE_DATA = {"mwcollide_data.json", "mwfloatfix_data.json", "mwstranded_data.json", "mwsoundguard_data.json"}
+SUITE_DATA = {"mwcollide_data.json", "mwfloatfix_data.json", "mwstranded_data.json", "mwsoundguard_data.json",
+              "mwteleportguard_doors.json"}
 MWSE_UNLOADED = {"backups", "off", "logs", ".vscode"}
 
 

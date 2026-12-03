@@ -102,6 +102,69 @@ class IncompatibleWorkflow(unittest.TestCase):
                     "incompatible": {"cells": {(1, 2)}, "evidence": {"terrain", "pathgrid"}}}
         return args, paths, masters, conflict
 
+    def test_save_update_is_game_locked_and_uses_a_per_install_backup_scope(self):
+        import mwdialog_saves as saves
+        import workflow_safety
+
+        other_game = self.data.parent.parent / "other-game"
+        other_data = other_game / "Data Files"
+        other_data.mkdir(parents=True)
+        game_dirs = [self.data.parent, other_game]
+        seen = []
+
+        def update(_plugins, data_dir, game_dir, count, dry_run=False):
+            with workflow_safety.mutation_lock(self.manager, game_dir):
+                seen.append((Path(data_dir), Path(game_dir), count, dry_run, saves.SAVES_BACKUP))
+            return 0
+
+        original_backup = saves.SAVES_BACKUP
+        with mock.patch.object(self.scanner, "resolve", return_value=([], [], [])), \
+                mock.patch.object(saves, "update_saves", side_effect=update):
+            for game_dir in game_dirs:
+                data_dir = game_dir / "Data Files"
+                self.assertEqual(self.scanner.main(
+                    [str(data_dir), "--update-saves", "all", "--no-vortex", "--no-sounds"]), 0)
+
+        self.assertEqual(len(seen), 2)
+        self.assertEqual([entry[2] for entry in seen], [None, None])
+        self.assertEqual([entry[4] for entry in seen],
+                         [os.path.join("saves", self.scanner.MP.game_key(game_dir))
+                          for game_dir in game_dirs])
+        self.assertEqual(saves.SAVES_BACKUP, original_backup)
+        with mock.patch.object(self.scanner, "resolve", return_value=([], [], [])), \
+                mock.patch.object(saves, "undo") as undo:
+            self.assertEqual(self.scanner.main(
+                [str(self.data), "--update-saves-undo", "--dry-run", "--no-vortex", "--no-sounds"]), 2)
+        undo.assert_not_called()
+
+    def test_full_intermediate_fix_scan_excludes_stale_cell_fixes(self):
+        m = self.scanner
+
+        class ScanObserved(Exception):
+            pass
+
+        for final_pass, expected in ((False, False), (True, True)):
+            with self.subTest(final_pass=final_pass):
+                self.family()
+                observed = []
+
+                def stop_at_scan(_args, plugins, *_rest):
+                    observed.extend(name.lower() for name, _path in plugins)
+                    raise ScanObserved
+
+                with mock.patch.object(m, "IN_FULL", True), \
+                        mock.patch.object(m, "FULL_FINAL_PASS", final_pass), \
+                        mock.patch.object(m, "fix_ref_groups"), \
+                        mock.patch.object(m, "fix_cell_layouts"), \
+                        mock.patch.object(m, "fix_long_names", return_value=False), \
+                        mock.patch.object(m, "retire_performers_patch"), \
+                        mock.patch.object(m, "fix_cell_winners", return_value=0), \
+                        mock.patch.object(m, "scan", side_effect=stop_at_scan):
+                    with self.assertRaises(ScanObserved):
+                        m.main([str(self.data), "--fix", "--yes", "--no-vortex", "--no-sounds",
+                                "--no-archive-lookup", "--no-doubled"])
+                self.assertEqual(m.CELL_WINNER_PATCH.lower() in observed, expected)
+
     @contextlib.contextmanager
     def different_volumes(self):
         data, disabled = self.data, self.manager / "disabled_plugins"
@@ -388,8 +451,9 @@ class IncompatibleWorkflow(unittest.TestCase):
             raise ScanReached
 
         with contextlib.ExitStack() as stack:
-            for name in ("fix_ref_groups", "fix_cell_layouts", "fix_cell_winners", "retire_performers_patch"):
+            for name in ("fix_ref_groups", "fix_cell_layouts", "retire_performers_patch"):
                 stack.enter_context(mock.patch.object(m, name))
+            stack.enter_context(mock.patch.object(m, "fix_cell_winners", return_value=0))
             for name in ("fix_omwaddon_masters", "fix_long_names"):
                 stack.enter_context(mock.patch.object(m, name, return_value=False))
             stack.enter_context(mock.patch.object(m, "build_compatibility_guard", return_value=0))

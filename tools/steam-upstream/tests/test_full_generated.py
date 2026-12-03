@@ -1,6 +1,8 @@
 """CT-48: --full builds generated patches once, on the last --fix after --clean and sort."""
 import sys
 
+import pytest
+
 from conftest import m, misc, plugin
 from test_full_redundant import full_args
 
@@ -111,3 +113,72 @@ def test_run_full_builds_generated_patches_only_on_the_last_fix(tmp_path, monkey
     assert all("--multipatch" not in a for a in fixes[:-1])
     assert "--multipatch" in fixes[-1]
     assert not any("--all" in a for a in steps)
+
+
+@pytest.mark.parametrize(("final", "flags", "expected"), [
+    (False, [], False),
+    (False, ["--fix"], False),
+    (True, ["--fix", "--dry-run"], False),
+    (False, ["--preserve-saves=strict"], True),
+    (True, [], True),
+])
+def test_full_scans_use_cell_fixes_only_when_ready(tmp_path, monkeypatch, final, flags, expected):
+    _g, df = _game(tmp_path)
+    base = df / "Base.esm"
+    patch = df / m.CELL_WINNER_PATCH
+    plugin(base, [], [misc("base")])
+    old = plugin(patch, [], [misc("patch_marker")])
+    order = [(p.name, str(p)) for p in (base, patch)]
+    monkeypatch.setattr(m, "IN_FULL", True)
+    monkeypatch.setattr(m, "FULL_FINAL_PASS", final)
+    monkeypatch.setattr(m, "TOP_ARGS", None)
+    args = m.parse_check_argv([str(df), "--no-vortex", "--no-sounds", "--no-master-guard", *flags])
+    world = m.scan(args, order, [], [str(df)], m.Report())
+    assert ("patch_marker" in world.all_ids) == expected
+    assert (patch.name in dict(m.fix_scan_plugins(args, order))) == expected
+    assert patch.name not in dict(m.fix_scan_plugins(args, order[:1]))
+    assert patch.read_bytes() == old
+
+
+@pytest.mark.parametrize("result", ["rebuilt", "retained", "removed", "inactive"])
+def test_final_full_fix_scans_the_resulting_active_patch(tmp_path, monkeypatch, result):
+    g, df = _game(tmp_path)
+    base = df / "Base.esm"
+    patch = df / m.CELL_WINNER_PATCH
+    plugin(base, [], [misc("base")])
+    old = plugin(patch, [], [misc("old_cell_fixes")])
+    names = [base.name] + ([patch.name] if result in ("retained", "removed") else [])
+    m.write_load_order(str(g), names)
+    monkeypatch.setattr(m, "IN_FULL", True)
+    monkeypatch.setattr(m, "FULL_FINAL_PASS", True)
+    monkeypatch.setattr(m, "run_cell_conflicts", lambda *a, **k: None)
+    monkeypatch.setattr(m, "sync_master_sizes_now", lambda *a, **k: 0)
+
+    def build(args, plugins, report=None):
+        if result == "rebuilt":
+            plugin(patch, [], [misc("rebuilt_cell_fixes")])
+            m.write_load_order(str(g), [base.name, patch.name])
+        elif result == "removed":
+            patch.unlink()
+            m.write_load_order(str(g), [base.name])
+        return 0
+
+    markers = []
+    scan = m.scan
+
+    def record_scan(*a, **k):
+        world = scan(*a, **k)
+        markers.append({i for i in world.all_ids if i.endswith("_cell_fixes")})
+        return world
+
+    monkeypatch.setattr(m, "fix_cell_winners", build)
+    monkeypatch.setattr(m, "scan", record_scan)
+    flags = ["--preserve-saves=basic"] if result == "retained" else []
+    rc = m.main([str(df), "--fix", "--yes", "--no-vortex", "--no-archive-lookup",
+                 "--no-sounds", "--no-doubled", "--no-scriptfix", "--no-bug-reports",
+                 "--fix-log", str(g / "fix.log"), *flags])
+    assert rc == 0
+    wanted = {"rebuilt": {"rebuilt_cell_fixes"}, "retained": {"old_cell_fixes"}}
+    assert markers and all(found == wanted.get(result, set()) for found in markers)
+    if result in ("retained", "inactive"):
+        assert patch.read_bytes() == old

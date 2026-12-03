@@ -1,5 +1,5 @@
 {
-  "SyncedAt": "2026-12-03T04:37:34",
+  "SyncedAt": "2026-12-03T07:17:08",
   "TimeZone": "America/Los_Angeles",
   "SourceRoot": "<Steam Morrowind> = the Steam Morrowind install root",
   "FileSetGuide": "public repo dejunai/morrowind-conflict-tools @master plus reviewed Lua suite updates: code, docs, tests, the mw* MWSE Lua suite and its metadata files, each copied from the Steam root",
@@ -300,10 +300,10 @@
     },
     {
       "RelativePath": "lua tools\\MWSE\\mods\\mwsuite\\mwteleportguard\\main.lua",
-      "Bytes": 6632,
-      "SHA256": "db61b04a7cd7b5dba2481c9dba07a406121b7bcf6a08ffe315987c6b812de034",
+      "Bytes": 6676,
+      "SHA256": "5101e59a026a53b4067da889c6af903b3f433eb13fddba73b1c0e3c6fe39e8a9",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwteleportguard\\main.lua",
-      "SourceModified": "2026-12-02T17:41:34"
+      "SourceModified": "2026-12-03T05:55:18"
     },
     {
       "RelativePath": "lua tools\\MWSE\\mods\\mwsuite\\mwteleportguard\\mcm.lua",
@@ -412,10 +412,10 @@
     },
     {
       "RelativePath": "mwdialog_check.py",
-      "Bytes": 675204,
-      "SHA256": "9920c0caba4535f9deda62485865ff75f02b14be99461f780a7fc1cb0c366175",
+      "Bytes": 677820,
+      "SHA256": "8b0f274eede78a16b943c2515baebd6bc162c6854f20678773bd8cb0a4d42677",
       "Source": "<morrowind-conflict-tools>\\mwdialog_check.py",
-      "SourceModified": "2026-12-03T04:09:59"
+      "SourceModified": "2026-12-03T06:40:06"
     },
     {
       "RelativePath": "mwdialog_console.py",
@@ -531,10 +531,10 @@
     },
     {
       "RelativePath": "mwdialog_redundant.py",
-      "Bytes": 27840,
-      "SHA256": "e1174796538fdf00de888ef1c31ededda94aa08e51d9df3d5c5aea8e51708240",
+      "Bytes": 27884,
+      "SHA256": "51b46703f0fdab72985625e00aaa35a826b378084b00039a13d18693fd724425",
       "Source": "<morrowind-conflict-tools>\\mwdialog_redundant.py",
-      "SourceModified": "2026-12-01T20:50:35"
+      "SourceModified": "2026-12-03T05:56:46"
     },
     {
       "RelativePath": "MWDIALOG_REFACTOR.md",
@@ -580,10 +580,10 @@
     },
     {
       "RelativePath": "README.md",
-      "Bytes": 89128,
-      "SHA256": "a1e77d05b6d6195e28d4af0737a72cd10b5d6b76cf2e2e7bd7e7cd6b4a5095b8",
+      "Bytes": 89955,
+      "SHA256": "a60a61dfa35e8555c3f61ee9de42d1a9a9d12d3d0c06d05d28443e35f271e521",
       "Source": "<morrowind-conflict-tools>\\README.md",
-      "SourceModified": "2026-12-03T03:25:41"
+      "SourceModified": "2026-12-03T06:46:07"
     },
     {
       "RelativePath": "docs\\MORE_INFO.md",
@@ -2267,9 +2267,9 @@
     {
       "RelativePath": "tests\\test_full_generated.py",
       "Source": "<Steam Morrowind>\\tests\\test_full_generated.py",
-      "Bytes": 4445,
-      "SHA256": "a3b4fa9c9e7efaee27ec9c61bc0d39bedde78c81337045049ba8d26f69c33a6b",
-      "SourceModified": "2026-12-01T20:50:35"
+      "Bytes": 7486,
+      "SHA256": "4640f18f34df419c4022c5d79fca90edabf1f0f47d524c978c7dcac6a57d722a",
+      "SourceModified": "2026-12-03T04:40:45"
     },
     {
       "RelativePath": "tests\\test_full_pathgrids.py",
@@ -3002,9 +3002,9 @@
     {
       "RelativePath": "tests\\test_fix_review.py",
       "Source": "<Steam Morrowind>\\tests\\test_fix_review.py",
-      "Bytes": 7665,
-      "SHA256": "7302dd35488aab1d189f8dbf70529e9eeb36ef92a033136cc7ed7098672d4f38",
-      "SourceModified": "2026-12-03T03:28:50"
+      "Bytes": 7758,
+      "SHA256": "9f500ced318895d0ec8d8148efcc882e160b28e12627bfd93ccea22d01c6897a",
+      "SourceModified": "2026-12-03T06:17:15"
     },
     {
       "RelativePath": "tests\\test_record_diagnostics.py",
@@ -3012,6 +3012,34 @@
       "Bytes": 9154,
       "SHA256": "b507e5f7ae9f94762fd01a3870ccd8272f367de8ffbd14800a1700b9a5293079",
       "SourceModified": "2026-12-03T04:09:59"
+    },
+    {
+      "RelativePath": "lua tools\\MWSE\\mods\\mwsuite\\mwteleportguard\\missingDoors.lua",
+      "Source": "<Steam Morrowind>\\lua tools\\MWSE\\mods\\mwsuite\\mwteleportguard\\missingDoors.lua",
+      "Bytes": 9484,
+      "SHA256": "a13667e6d9b821c04ab62ba1c66417b67d036af7321ec2447f51b03fc3837dee",
+      "SourceModified": "2026-12-03T06:01:05"
+    },
+    {
+      "RelativePath": "mwdialog_saves.py",
+      "Source": "<Steam Morrowind>\\mwdialog_saves.py",
+      "Bytes": 22299,
+      "SHA256": "6a24dcd066fc16540cd2c714ba5b48cd938260d720394dae7988ed479d309e80",
+      "SourceModified": "2026-12-03T06:45:40"
+    },
+    {
+      "RelativePath": "tests\\test_missing_doors.py",
+      "Source": "<Steam Morrowind>\\tests\\test_missing_doors.py",
+      "Bytes": 5327,
+      "SHA256": "88913fc5830c0b20df30d4066cef082f3d13266e5f5cc1699ca57f3fb6489431",
+      "SourceModified": "2026-12-03T06:00:21"
+    },
+    {
+      "RelativePath": "tests\\test_update_saves.py",
+      "Source": "<Steam Morrowind>\\tests\\test_update_saves.py",
+      "Bytes": 8615,
+      "SHA256": "30c7abcc0b7a454fb4f33afda4fefa114d6590caf6f789700eaaae8af0637abd",
+      "SourceModified": "2026-12-03T06:45:54"
     }
   ]
 }
