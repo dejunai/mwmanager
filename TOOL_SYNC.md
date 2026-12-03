@@ -4,6 +4,16 @@ The current Lua suite deploys under `MWSE\mods\mwsuite`, with a bootstrap that p
 imports. Earlier dated notes below describe their original flat layout. MWManager archives old flat copies;
 Vortex-staged flat suite folders must be moved and redeployed before an upgrade.
 
+## Test scope for syncs (2026-12-03)
+
+Conflict Tools runs its full suite before every sync, and the vendored copies are byte-identical, so a routine
+sync only needs MWManager's own tests: `python -X utf8 -m pytest -q -p no:cacheprovider tests`, plus a LuaJIT
+`loadfile` check of changed Lua files. These still verify the copies against upstream hashes
+(`tests\test_game_writes.py`) and the overridden upstream names (`tests\test_layer_report.py`).
+Also run the vendored upstream tests for any feature MWManager has to adapt. Run the combined suite
+(`tests tools\steam-upstream\tests`) when the upstream pin was not fully tested, when the sync changes how
+MWManager hooks into upstream, or before an independent MWManager release.
+
 ## Sync to Conflict Tools `afae413` (2026-12-02)
 
 Run the local `sync.py` in the Conflict Tools checkout with the MWManager folder and `--dry-run` first.
@@ -20,7 +30,7 @@ Validate the update with `python -X utf8 -m pytest -q -p no:cacheprovider tests 
 Authored-record repairs now apply without prompting unless a saved answer explicitly says “keep.” The manager
 exposes `--update-saves [N|all]` and `--update-saves-undo`; both are explicit, game-locked operations, with
 per-install backups. Full builds now exclude stale Cell Fixes from intermediate scans and journal the new
-`mwteleportguard_doors.json` data file. Run the combined MWManager and vendored tests before publishing.
+`mwteleportguard_doors.json` data file.
 
 ## Checkout line-ending policy
 
