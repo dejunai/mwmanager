@@ -42,6 +42,11 @@ MWManager suggests `--update-saves`. The Morrowind.exe check before MWSE core pa
 listing as "running", as upstream does. Lua: a new Animated Dialogue camera patch, Trainer Log lines for trainers
 that mods add, a doors switch for Teleport Guard, and a tab for each kind of Script Repair.
 
+## Sync to Conflict Tools `f1dacd8` (2026-12-03)
+
+Documentation only: the vendored README now points to the renamed suite guide, `docs\MWSUITE-README.md`.
+No code changes were needed.
+
 ## Checkout line-ending policy
 
 Shared Python helpers are checked out with LF through `.gitattributes`, and each

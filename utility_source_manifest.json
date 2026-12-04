@@ -1,6 +1,6 @@
 {
   "paths_note": "<Steam Morrowind> is the Steam Morrowind install root; snapshot and working paths are relative to the MWManager folder.",
-  "synced_at": "2026-12-03 (America/Los_Angeles); Conflict Tools 36256a6",
+  "synced_at": "2026-12-03 (America/Los_Angeles); Conflict Tools f1dacd8",
   "tracked_tools": [
     {
       "name": "dialog scanner / manager core",
@@ -373,5 +373,5 @@
   "tracked_assets": [],
   "snapshot_file_list": "tools\\steam-upstream\\COPY_MANIFEST.json",
   "upstream_repo": "github.com/dejunai/morrowind-conflict-tools",
-  "upstream_commit": "36256a6"
+  "upstream_commit": "f1dacd8"
 }

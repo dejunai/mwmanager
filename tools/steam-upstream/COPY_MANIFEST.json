@@ -1,5 +1,5 @@
 {
-  "SyncedAt": "2026-12-03T18:01:44",
+  "SyncedAt": "2026-12-03T18:15:03",
   "TimeZone": "America/Los_Angeles",
   "SourceRoot": "<Steam Morrowind> = the Steam Morrowind install root",
   "FileSetGuide": "public repo dejunai/morrowind-conflict-tools @master plus reviewed Lua suite updates: code, docs, tests, the mw* MWSE Lua suite and its metadata files, each copied from the Steam root",
@@ -581,9 +581,9 @@
     {
       "RelativePath": "README.md",
       "Bytes": 90522,
-      "SHA256": "52f8b7d7e87122344bb632726c0d867a6c03a0ef7ac8d7ab24bf6a323194ad0a",
+      "SHA256": "9ef3e13f4fc3f8120c925657eaf2262652afd82f181f9be6bab6fe723dea119b",
       "Source": "<morrowind-conflict-tools>\\README.md",
-      "SourceModified": "2026-12-03T15:59:24"
+      "SourceModified": "2026-12-03T18:02:50"
     },
     {
       "RelativePath": "docs\\MORE_INFO.md",
