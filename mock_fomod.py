@@ -670,14 +670,17 @@ def _discover_fomod(mod_dir: Path, installed: set[str], active=None) -> list[dic
                 payload = _fomod_payload(mod_dir, plugin, source_root, ranks=ranks)
                 option_plugins = [src for src in payload.values() if src.suffix.casefold() in PLUGIN_EXTS]
                 masters = set().union(*(_plugin_masters(path) for path in option_plugins)) if option_plugins else set()
-                targets = masters - BASE_GAME_MASTERS
+                supplied = {p.name.casefold() for p in option_plugins}
+                targets = masters - BASE_GAME_MASTERS - supplied
                 for name in _fomod_option_needed_files(plugin):
-                    if name.casefold() not in {p.name.casefold() for p in option_plugins}:
+                    if name.casefold() not in supplied:
                         targets.add(name.casefold())
                         print(f"MWMANAGER-DETAIL: option {label} requires {name} (FOMOD fileDependency)",
                               flush=True)
                 for needed in _text_needed_mods(label, fomod_description):
                     target = needed.casefold()
+                    if target in supplied:
+                        continue
                     if target not in targets:
                         targets.add(target)
                         print(f"MWMANAGER-DETAIL: option {label} requires {needed} (option text)",
@@ -1646,12 +1649,14 @@ def _discover(mod_dir: Path, installed: set[str]) -> list[dict]:
                                       option_number=number) if option_docs
                 else shared_excerpts.get(str(path.relative_to(mod_dir)), ""))
         masters = set().union(*(_plugin_masters(p) for p in option_plugins)) if option_plugins else set()
-        targets = masters - base_masters - BASE_GAME_MASTERS
-        mentioned = {m.group(0).strip().casefold() for m in PLUGIN_REF_RE.finditer(docs)}
-        targets.update(mentioned - base_masters)
         plugin_names = [plugin.name for plugin in option_plugins]
+        supplied = {name.casefold() for name in plugin_names}
+        mentioned = {m.group(0).strip().casefold() for m in PLUGIN_REF_RE.finditer(docs)}
+        targets = (masters - BASE_GAME_MASTERS | mentioned) - base_masters - supplied
         for needed in _text_needed_mods(label, path.name, option_docs, docs, *plugin_names):
             target = needed.casefold()
+            if target in supplied:
+                continue
             if target not in base_masters and target not in targets:
                 targets.add(target)
                 print(f"MWMANAGER-DETAIL: option {label} requires {needed} (option text)",
@@ -1659,9 +1664,9 @@ def _discover(mod_dir: Path, installed: set[str]) -> list[dict]:
             if _mod_is_staged(needed, mod_dir):
                 installed.add(target)
         known_masters = _known_option_masters(mod_dir, label)
-        targets.update(known_masters)
+        targets.update(known_masters - supplied)
         compatible = sorted(targets & installed)
-        missing_masters = sorted((masters - BASE_GAME_MASTERS | known_masters) - installed)
+        missing_masters = sorted((masters - BASE_GAME_MASTERS | known_masters) - installed - supplied)
         normalized_option = re.sub(r"[^a-z0-9]+", " ", f"{label} {path.name}".casefold())
         informational_utility = "tamriel data" in normalized_option and bool(re.search(r"\bhd\b", normalized_option))
         normalized_folder = re.sub(r"[^a-z0-9]+", " ", path.name.casefold()).strip()

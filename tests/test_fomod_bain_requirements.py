@@ -380,3 +380,17 @@ def test_available_staged_plugins_include_only_active_and_mandatory_files(tmp_pa
     assert _available_staged_plugins(tmp_path) == {
         "root.esm", "nested.esp", "required.esm", "also required.esp",
     }
+
+
+def test_bain_readme_does_not_make_the_options_own_plugin_a_requirement(tmp_path):
+    from mock_fomod import _discover
+
+    option = tmp_path / "Extras" / "02 Firemoth Remover"
+    option.mkdir(parents=True)
+    (option / "TR_Firemoth_remover.esp").touch()
+    (option / "README.txt").write_text(
+        "TR_Firemoth_remover.esp removes the Tamriel Rebuilt version of Firemoth.\n"
+        "Requires Tamriel_Data.esm.", encoding="utf-8")
+    record, = _discover(tmp_path, {"tr_firemoth_remover.esp", "tamriel_data.esm"})
+    assert "tr_firemoth_remover.esp" not in record["targets"]
+    assert "tamriel_data.esm" in record["targets"]
