@@ -36,7 +36,7 @@ from major_master_deploy import BSA_EXTENSIONS, BSA_FOLDERS, GAME_ROOT_FOLDERS
 WINDOWS_MAX_PATH = 260  # MAX_PATH includes the terminating NUL; paths must stay below this length.
 PLUGIN_RENAMES = {"anthologysolstheim.esp": "AnthologySolstheimPatched.esp"}
 MASTER_RENAMES = {"tr_data.esm": "Tamriel_Data.esm"}
-ARCHIVE_SCAN_CACHE_VERSION = 6
+ARCHIVE_SCAN_CACHE_VERSION = 7
 MAX_EXPANDED_ARCHIVE_BYTES = 8 * 1024 ** 3
 MAX_EXPANDED_MEMBER_BYTES = 2 * 1024 ** 3
 MAX_ARCHIVE_MEMBERS = 100_000
@@ -122,6 +122,29 @@ def _compression_ratio_is_anomaly(path: str, expanded: int, packed: int) -> bool
     if suffix in GAME_ASSET_COMPRESSION_SUFFIXES:
         return expanded >= COMPRESSION_RATIO_ASSET_MIN_BYTES
     return True
+
+
+def _is_bounded_block_compressed_dds(archive: zipfile.ZipFile, member: zipfile.ZipInfo) -> bool:
+    if Path(member.filename).suffix.casefold() != ".dds" or member.flag_bits & 1:
+        return False
+    from mwdialog_media import dds_info, dds_level_size
+
+    try:
+        with archive.open(member) as stream:
+            info = dds_info(stream.read(148))
+    except (OSError, RuntimeError, NotImplementedError, zipfile.BadZipFile):
+        return False
+    if not info:
+        return False
+    width, height, mip_count, header_size, block_size, _ = info
+    if not block_size or not (1 <= width <= 4096 and 1 <= height <= 4096):
+        return False
+    if mip_count > max(width, height).bit_length():
+        return False
+    return member.file_size == header_size + sum(
+        dds_level_size(max(1, width >> level), max(1, height >> level), block_size, None)
+        for level in range(mip_count)
+    )
 
 
 def _scan_problem_text(risk: dict, utility_reason: str | None = None) -> str:
@@ -674,7 +697,8 @@ def analyze_archive(item: dict, manager: Path) -> dict:
                         encrypted_paths.add(info.filename)
                     ratio = info.file_size / max(1, info.compress_size)
                     if (not info.is_dir() and _compression_ratio_is_anomaly(
-                            info.filename, info.file_size, info.compress_size)):
+                            info.filename, info.file_size, info.compress_size)
+                            and not _is_bounded_block_compressed_dds(zf, info)):
                         findings.append(_risk_finding(
                             "high", "compression_ratio_anomaly",
                             f"Member has an unusually high compression ratio ({ratio:.1f}:1): "

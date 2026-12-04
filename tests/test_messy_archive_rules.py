@@ -1,4 +1,5 @@
 """Rule-based messy-archive fixes: compression ratio, Nexus-id dedup, utility name matching."""
+import struct
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,21 @@ class CompressionRatioAssetTests(unittest.TestCase):
             codes = {finding["code"] for finding in report["findings"]}
             self.assertNotIn("compression_ratio_anomaly", codes)
             self.assertFalse(report["blocked"])
+
+    def test_a_complete_block_compressed_dds_can_exceed_the_ratio_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "high-ratio-dds.zip"
+            header = bytearray(128)
+            struct.pack_into("<4s4I", header, 0, b"DDS ", 124, 0x81007, 4096, 4096)
+            struct.pack_into("<II4s", header, 76, 32, 4, b"DXT1")
+            texture = header + bytes(8 * 1024 * 1024)
+            with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("Textures/Complete.dds", texture)
+                zf.writestr("Textures/ExtraData.dds", texture + b"extra")
+            report = plugin_install.analyze_archive({"archive": str(archive)}, root)
+            paths = [f["path"] for f in report["findings"] if f["code"] == "compression_ratio_anomaly"]
+            self.assertEqual(paths, ["Textures/ExtraData.dds"])
 
     def test_the_corpus_zip_bomb_texture_is_still_flagged(self):
         with tempfile.TemporaryDirectory() as tmp:
