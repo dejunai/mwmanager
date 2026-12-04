@@ -530,7 +530,7 @@ def _parse_seven_zip_listing(output: str) -> tuple[dict[str, str], list[dict[str
 def _check_staging_archive(archive: Path, seven_zip: str | None) -> None:
     """Apply the plugin installer's member-count, size and link limits before staging a major master."""
     import plugin_install as pi
-    if archive.suffix.casefold() == ".zip":
+    if _uses_zip_reader(archive):
         with zipfile.ZipFile(archive) as zf:
             infos = [info for info in zf.infolist() if not info.is_dir()]
         sizes = [(info.filename, info.file_size) for info in infos]
@@ -596,8 +596,19 @@ def _seven_zip_listing(path: Path, seven_zip: str | None) -> tuple[
         return {}, [], str(exc)
 
 
+def _uses_zip_reader(path: Path) -> bool:
+    if path.suffix.casefold() != ".zip":
+        return False
+    # Some downloads have a .zip name and a 7z container.
+    try:
+        with path.open("rb") as stream:
+            return stream.read(6) != b"\x37\x7a\xbc\xaf\x27\x1c"
+    except OSError:
+        return True
+
+
 def _members(path: Path, seven_zip: str | None) -> tuple[list[str], str | None]:
-    if path.suffix.lower() == ".zip":
+    if _uses_zip_reader(path):
         try:
             with zipfile.ZipFile(path) as zf:
                 return [i.filename for i in zf.infolist() if not i.is_dir()], None
@@ -642,7 +653,7 @@ def _archive_esm_masters(archive: Path, plugin_name: str, manager_dir: Path,
         return [], f"expected one {plugin_name} member in the archive, found {len(matches)}"
     member = matches[0]
     try:
-        if archive.suffix.casefold() == ".zip":
+        if _uses_zip_reader(archive):
             with zipfile.ZipFile(archive) as zf, zf.open(member) as stream:
                 record = stream.read(16)
                 if len(record) != 16:
@@ -2212,7 +2223,7 @@ def _stage_core_master_archives(plan, selected_masters, manager_dir, game_dir, *
         try:
             if progress_callback:
                 progress_callback(extraction_status(archive, index, len(ordered_archives)))
-            if archive.suffix.casefold() == ".zip":
+            if _uses_zip_reader(archive):
                 _check_staging_archive(archive, seven_zip)
                 with zipfile.ZipFile(archive) as zf:
                     members = zf.infolist()

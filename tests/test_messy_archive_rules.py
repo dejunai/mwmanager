@@ -1,4 +1,5 @@
 """Rule-based messy-archive fixes: compression ratio, Nexus-id dedup, utility name matching."""
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -66,6 +67,29 @@ class CompressionRatioAssetTests(unittest.TestCase):
                 zf.writestr("payload.bin", b"A" * (2 * 1024 * 1024))
             report = plugin_install.analyze_archive({"archive": str(archive)}, Path(tmp))
             self.assertIn("compression_ratio_anomaly", {finding["code"] for finding in report["findings"]})
+
+
+class ArchiveFormatTests(unittest.TestCase):
+    def test_seven_zip_download_named_zip_can_be_scanned_and_extracted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            seven_zip = plugin_install._seven_zip(root)
+            if not seven_zip:
+                self.skipTest("7-Zip is required to build the archive fixture")
+            plugin = root / "Example.esp"
+            contents = b"TES3" + bytes(12)
+            plugin.write_bytes(contents)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            archive = downloads / "Mislabeled.zip"
+            subprocess.run([seven_zip, "a", "-t7z", str(archive), plugin.name],
+                           cwd=root, capture_output=True, check=True)
+
+            (item,) = plugin_install.scan_archives(downloads, root)
+            self.assertFalse(item["blocked"], item["problem"])
+            self.assertEqual(item["plugin_masters"], {"Example.esp": []})
+            package = plugin_install.extract_archive(item, root / "staged", root)
+            self.assertEqual((package / plugin.name).read_bytes(), contents)
 
 
 class NexusIdDedupTests(unittest.TestCase):

@@ -19,7 +19,7 @@ from datetime import datetime
 import mwdialog_offlayout as OL
 
 from core_addons import (ARCHIVE_EXTENSIONS, _members, _member_preflight,
-                         _archive_rank, _archive_esm_masters, _seven_zip_listing,
+                         _archive_rank, _archive_esm_masters, _seven_zip_listing, _uses_zip_reader,
                          LARGE_ARCHIVE_BYTES,
                          _quiet_subprocess_options, _seven_zip, stamped_backup_path)
 
@@ -36,7 +36,7 @@ from major_master_deploy import BSA_EXTENSIONS, BSA_FOLDERS, GAME_ROOT_FOLDERS
 WINDOWS_MAX_PATH = 260  # MAX_PATH includes the terminating NUL; paths must stay below this length.
 PLUGIN_RENAMES = {"anthologysolstheim.esp": "AnthologySolstheimPatched.esp"}
 MASTER_RENAMES = {"tr_data.esm": "Tamriel_Data.esm"}
-ARCHIVE_SCAN_CACHE_VERSION = 5
+ARCHIVE_SCAN_CACHE_VERSION = 6
 MAX_EXPANDED_ARCHIVE_BYTES = 8 * 1024 ** 3
 MAX_EXPANDED_MEMBER_BYTES = 2 * 1024 ** 3
 MAX_ARCHIVE_MEMBERS = 100_000
@@ -657,7 +657,7 @@ def analyze_archive(item: dict, manager: Path) -> dict:
     encrypted_paths = set()
     link_paths = set()
     solid = False
-    if not inspection_error and archive.suffix.casefold() == ".zip":
+    if not inspection_error and _uses_zip_reader(archive):
         try:
             with zipfile.ZipFile(archive) as zf:
                 infos = zf.infolist()
@@ -1490,7 +1490,7 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
     temporary = destination.parent / f".{destination.name}.{uuid.uuid4().hex}.extracting"
     temporary.mkdir()
     try:
-        if archive.suffix.casefold() == ".zip":
+        if _uses_zip_reader(archive):
             with zipfile.ZipFile(archive) as zf:
                 for entry in zf.infolist():
                     if entry.is_dir():
