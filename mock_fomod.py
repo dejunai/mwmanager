@@ -1164,33 +1164,24 @@ def _relevant_doc_excerpt(text: str, label: str, plugin_names=(), option_number:
     return _option_excerpts(text, [option])[folder]
 
 
-def _active_staged_plugins(mod_dir: Path) -> set[str]:
-    """Return plugins in a processed mod's active staging tree, excluding options and parked files."""
+def _available_staged_plugins(mod_dir: Path) -> set[str]:
+    """Find active plugins and mandatory BAIN plugins in one pass through staging."""
     found = set()
     if not mod_dir.is_dir():
         return found
-    excluded = {"off", "extras", "docs", "screenshots", "openmw", "bugreports", "grass"}
+    required_dirs = {"00 core", "00 data files"}
+    excluded = {"off", "docs", "screenshots", "openmw", "bugreports", "grass"}
     for base, dirs, files in os.walk(mod_dir):
+        relative = os.path.relpath(base, mod_dir).casefold().split(os.sep)
+        active = "extras" not in relative
+        required = not active and "unused-at-install" not in relative and any(
+            re.sub(r"[_-]+", " ", part).strip() in required_dirs
+            or part in {"00 - core", "00 - data files"} for part in relative
+        )
         dirs[:] = [name for name in dirs if name.casefold() not in excluded]
-        found.update(name.casefold() for name in files
-                     if Path(name).suffix.casefold() in {".esm", ".esp"})
-    return found
-
-
-def _available_staged_plugins(mod_dir: Path) -> set[str]:
-    """Include active plugins and those in mandatory BAIN core/data folders."""
-    found = _active_staged_plugins(mod_dir)
-    if not mod_dir.is_dir():
-        return found
-    required_dirs = {"00 core", "00 - core", "00 data files", "00 - data files"}
-    excluded = {"off", "docs", "screenshots", "openmw", "bugreports", "grass", "unused-at-install"}
-    for base, dirs, files in os.walk(mod_dir):
-        relative_parts = {re.sub(r"[_-]+", " ", part).strip().casefold()
-                          for part in Path(base).relative_to(mod_dir).parts}
-        dirs[:] = [name for name in dirs if name.casefold() not in excluded]
-        if relative_parts & required_dirs:
+        if active or required:
             found.update(name.casefold() for name in files
-                         if Path(name).suffix.casefold() in {".esm", ".esp"})
+                         if len(name) > 4 and name.casefold().endswith((".esm", ".esp")))
     return found
 
 

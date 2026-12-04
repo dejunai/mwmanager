@@ -364,3 +364,19 @@ class FomodDocSkipTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_available_staged_plugins_include_only_active_and_mandatory_files(tmp_path):
+    from mock_fomod import _available_staged_plugins
+
+    for name in (
+        "Root.esm", "Data Files/Nested.esp", "Extras/00_Core/Required.esm",
+        "Extras/00 - Data Files/Also Required.esp", "Extras/Alternate.esp",
+        "Extras/Unused-at-Install/00 Core/Unused.esp", "Extras/00 Core/Off/Disabled.esp",
+    ):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    assert _available_staged_plugins(tmp_path) == {
+        "root.esm", "nested.esp", "required.esm", "also required.esp",
+    }
