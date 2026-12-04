@@ -32,7 +32,8 @@ def _move_file(source: Path, destination: Path) -> None:
     from workflow_safety import move_file
     move_file(source, destination)
 
-from major_master_deploy import BSA_EXTENSIONS, BSA_FOLDERS, GAME_ROOT_FOLDERS
+from major_master_deploy import (BSA_EXTENSIONS, BSA_FOLDERS, GAME_ROOT_FOLDERS,
+                                 is_loading_splash, splash_deploy_target)
 WINDOWS_MAX_PATH = 260  # MAX_PATH includes the terminating NUL; paths must stay below this length.
 PLUGIN_RENAMES = {"anthologysolstheim.esp": "AnthologySolstheimPatched.esp"}
 MASTER_RENAMES = {"tr_data.esm": "Tamriel_Data.esm"}
@@ -1636,7 +1637,7 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
             rel = (Path(base) / name).relative_to(package)
             if suffix == ".nif":
                 meshes_present = True
-            elif suffix in {".dds", ".tga", ".bmp", ".png", ".jpg", ".jpeg"}:
+            elif suffix in {".dds", ".tga", ".bmp", ".png", ".jpg", ".jpeg"} and not is_loading_splash(rel):
                 texture_paths.add(str(rel).replace("\\", "/").casefold())
     protected = set()
     if protected_texture_file:
@@ -1674,10 +1675,11 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
             root_kind = _operation_root_kind(rel)
             target = _deployment_target(data_dir, rel, root_kind=root_kind)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target = _on_disk_name(target)
+            loading_splash = is_loading_splash(rel)
+            target = splash_deploy_target(source, target) if loading_splash else _on_disk_name(target)
             rel_key = str(rel).replace("\\", "/").casefold()
             is_texture = source.suffix.casefold() in {".dds", ".tga", ".bmp", ".png", ".jpg", ".jpeg"}
-            if is_texture and target.exists() and rel_key in protected and not protect_this_package:
+            if is_texture and not loading_splash and target.exists() and rel_key in protected and not protect_this_package:
                 retained = Path(OL.off_path(str(package), "protected textures", str(rel),
                                             hint=_safe_name(Path(plugin_label).stem)))
                 retained.parent.mkdir(parents=True, exist_ok=True)
@@ -1690,7 +1692,7 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
             if target.is_file() and target.stat().st_size == source.stat().st_size:
                 # Avoid hashing every large asset; exact same-file links are common during resume.
                 try:
-                    if os.path.samefile(source, target):
+                    if os.path.samefile(source, target) or (loading_splash and _sha256_file(source) == _sha256_file(target)):
                         skipped += 1
                         continue
                 except OSError:
@@ -1774,6 +1776,8 @@ def check_deploy_path_lengths(package: Path, data_dir: Path, plugin_label: str) 
                     rel.parts and rel.parts[0].casefold() in GAME_ROOT_FOLDERS):
                 rel = Path(name)
             target = _deployment_target(data_dir, rel)
+            if is_loading_splash(rel):
+                target = splash_deploy_target(source, target)
             check(target)
             if target.exists() and source.suffix.casefold() != ".lua":
                 check(stamped_backup_path(off_root / rel))         # the name deploy_package will use

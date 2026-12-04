@@ -20,7 +20,8 @@ from workflow_safety import DurableTransaction, mutation_lock, require_space
 import managed_processes
 
 # What BSAPack accepts; anything else (png, wav, bik, ...) stays loose or BSAPack aborts the whole pack.
-BSA_FOLDERS = {"bookart", "icons", "meshes", "splash", "textures"}
+# Loading screens must stay loose so their names can be resolved against the installed screens.
+BSA_FOLDERS = {"bookart", "icons", "meshes", "textures"}
 BSA_EXTENSIONS = {".nif", ".kf", ".dds", ".tga", ".bmp"}
 SKIP_FOLDERS = {"off", "bugreports", "fomod", "extras", ".mwmanager-pack"}
 # game asset folders never hold a plugin; a walk looking for .esm/.esp files skips them (Tamriel Rebuilt's voice
@@ -37,6 +38,54 @@ def sha256(path: Path) -> str:
             digest.update(block)
     return digest.hexdigest()
 
+
+
+# SHA-256 of the loose splash screens shipped with the GOG GOTY release.
+_STOCK_SPLASHES = {
+    "splash_bonelord.tga": "0cc26da909c6afde62af88091b03cdb20644cb796a0570b57640e6c229ecc212",
+    "splash_clanndaddy.tga": "d2de5e1b1ade535ca1dd45798235d5c4dfbafc6c9b618cd3094e17e3340211f7",
+    "splash_clannfear.tga": "7d666650f98ceff9757cd239d67687a7430c5780c8a4886d2f2e2d066374ba0c",
+    "splash_daedroth.tga": "fc252f1a3a6f41fbc7192085cbd6e322ba16ba4110ba968ad9ffe7c2e9d9579d",
+    "splash_hunger.tga": "b3d8958277574c58855eec40139876ad07c9be0a904033ebb1eec46dbe42d127",
+    "splash_kwamawarrior.tga": "8155acaadbc9708bd24d9d653e2bd568b7a47b23c41ae06e645f49ee27276fd9",
+    "splash_netch.tga": "a8f5d68c5e7e34b60f548fe08b76bebe5281628131d00002c144863111d0fb0c",
+    "splash_nixhound.tga": "be2a528543c1d89693210e1d356edea54107d98c271df1c290074bdc0236a33a",
+    "splash_siltstriker.tga": "1a96b6b9d37315f6d033c79c96bbda7ac1014239b617bc8deb171f403ff25d27",
+    "splash_skeleton.tga": "29aa9445527ac50e6b34c56b1d4b9b39d2cff937082f0bffc9eeeea7b6119509",
+    "splash_spherecenturion.tga": "a88c443bf4f51a38fd878c87f7729cdc2286439ed71f04d984651d0825797ed6",
+}
+
+
+def is_loading_splash(rel: Path) -> bool:
+    return len(rel.parts) == 2 and rel.parts[0].casefold() == "splash" and rel.suffix.casefold() == ".tga"
+
+
+def splash_deploy_target(source: Path, target: Path) -> Path:
+    """Keep custom loading screens side by side and reuse a matching numbered copy on retry."""
+    if not target.parent.is_dir():
+        return target
+    entries = {entry.name.casefold(): entry for entry in target.parent.iterdir()}
+    base = entries.get(target.name.casefold())
+    candidates = [target.with_name(f"{target.stem}{number:02d}{target.suffix}") for number in range(1, 100)]
+    first_free = target if base is None else None
+    digest = None
+    for name in (target, *candidates):
+        existing = entries.get(name.name.casefold())
+        if existing is None:
+            first_free = first_free or name
+        elif not existing.is_symlink() and existing.is_file():
+            if os.path.samefile(source, existing):
+                return existing
+            stock_digest = _STOCK_SPLASHES.get(existing.name.casefold()) if existing == base else None
+            if stock_digest and sha256(existing) == stock_digest:
+                return existing
+            if existing.stat().st_size == source.stat().st_size:
+                digest = digest or sha256(source)
+                if sha256(existing) == digest:
+                    return existing
+    if first_free is None:
+        raise FileExistsError(f"No two-digit splash suffix remains for {target.name}")
+    return first_free
 
 
 def catalog_package_dir(manager_dir: str | Path) -> Path:
@@ -1085,6 +1134,8 @@ def _replace_deployed_master(staging, data_dir, manager_dir, configured, master,
                           else data_dir / filename if source.suffix.casefold() in {".esm", ".esp", ".bsa"}
                           and rel.parts[0].casefold() != "grass"
                           else data_dir / rel)
+                if is_loading_splash(rel):
+                    target = splash_deploy_target(source, target)
                 mapping[os.path.normcase(str(target))] = (source, target, rel)
         return mapping
 
@@ -1279,6 +1330,8 @@ def _would_link_package_file(source, package, data_dir, include_assets, esm_keys
               else data_dir / source.name if source.suffix.casefold() in {".esm", ".esp", ".bsa"}
               and rel.parts[0].casefold() != "grass"
               else data_dir / rel)
+    if is_loading_splash(rel):
+        target = splash_deploy_target(source, target)
     if target.exists():
         try:
             if target.is_file() and os.path.samefile(source, target):
@@ -1438,9 +1491,15 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
                               else data_dir / filename if source.suffix.casefold() in {".esm", ".esp", ".bsa"}
                               and rel.parts[0].casefold() != "grass"
                               else data_dir / rel)
+                    loading_splash = is_loading_splash(rel)
+                    if loading_splash:
+                        target = splash_deploy_target(source, target)
                     target_key = os.path.normcase(str(target))
                     if target_key in batch_targets:
                         flush_batch()
+                        if loading_splash:
+                            target = splash_deploy_target(source, data_dir / rel)
+                            target_key = os.path.normcase(str(target))
                     backup = backup_root / package.name / str(len(operations)) / rel
                     source_digest = None
                     target_digest = None

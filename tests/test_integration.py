@@ -722,6 +722,29 @@ class TidySteps(unittest.TestCase):
         _issues, again = assets.check_folder(str(root), self.t._scanner, str(self.data), set())
         self.assertFalse([f for f in again if f[0] == "splash"])                     # nothing left to do
 
+    def test_splash_alpha_is_removed_and_rle_requires_more_than_ten_percent(self):
+        import struct
+        root = self.staging / "ModA-1-1-0"
+        alpha = root / "Splash" / "alpha.tga"
+        tall = root / "Splash" / "tall.tga"
+        modest = root / "Splash" / "modest.tga"
+        varied = b"".join(bytes((i, i, i)) for i in range(100))
+        header = lambda w, h, depth: struct.pack(
+            "<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, w, h, depth, 8 if depth == 32 else 0
+        )
+        mk(alpha, header(100, 1, 32) + b"".join(varied[i:i+3] + b"\xff" for i in range(0, len(varied), 3)))
+        mk(tall, header(1, 3000, 24) + b"\0" * 9000)
+        mk(modest, header(100, 1, 24) + varied[:270] + varied[270:273] * 10)
+        assets = self.t._scanner.asset_health_module()
+        _issues, fixes = assets.check_folder(str(root), self.t._scanner, str(self.data), set())
+        self.assertEqual({Path(full) for kind, full, _rel, _job in fixes if kind == "splash"}, {alpha, tall})
+        self.assertEqual(assets.splash_tga(str(alpha), None, None)[16], 24)
+        self.assertEqual(assets.splash_tga(str(modest), None, None)[2], 2)
+        with mock.patch.object(assets, "_texconv_tga", side_effect=[
+                (1, 3000, 4, []), (1, 2048, 4, [b"\0" * 4] * 2048)]) as converter:
+            self.assertEqual(struct.unpack_from("<HH", assets.splash_tga(str(tall), "texconv", None), 12), (1, 2048))
+        self.assertEqual(converter.call_args.args[-2:], (1, 2048))
+
     def test_staged_splash_jpeg_has_only_the_splash_repair(self):
         root = self.staging / "ModA-1-1-0"
         splash = root / "Splash" / "load.jpg"

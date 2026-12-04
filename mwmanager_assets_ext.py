@@ -27,8 +27,51 @@ FEATURE_OF = {"snd": "converted sounds", "tex": "converted textures", "splash": 
               "keys": "fixed text keys", "abs": "fixed texture paths", "ascii": "ascii",
               "broken": "broken", "orphan": "orphaned animations", "unused": "unused assets"}
 DEFAULT_REASON = "repaired originals"
+SPLASH_RULE = 4
 if not _scanner.asset_limit("reduce_splash_2048"):
     SPLASH_MAX_WIDTH = None             # splashes keep their width; alpha and non-TGA repairs still apply
+
+
+def _splash_header(path):
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(18)
+    except OSError:
+        return 0, 0, False
+    if len(head) != 18:
+        return 0, 0, False
+    width, height, depth = struct.unpack_from("<HHB", head, 12)
+    return width, height, depth == 32 or (head[1] == 1 and head[7] == 32)
+
+
+def splash_needs_texconv(path):
+    width, height, _alpha = _splash_header(path) if path.lower().endswith(".tga") else (0, 0, False)
+    return not path.lower().endswith(".tga") or splash_too_wide(max(width, height))
+
+
+def splash_target():
+    return "24-bit TGA" + (f", at most {SPLASH_MAX_WIDTH} pixels per edge" if SPLASH_MAX_WIDTH else "")
+
+
+def splash_tga(path, texconv, tmp):
+    if texconv is not None and splash_needs_texconv(path):
+        width, height, bpp, rows = _texconv_tga(path, texconv, tmp)
+        longest = max(width, height)
+        if splash_too_wide(longest):
+            scale = SPLASH_MAX_WIDTH / longest
+            width, height, bpp, rows = _texconv_tga(
+                path, texconv, tmp, max(1, round(width * scale)), max(1, round(height * scale))
+            )
+    else:
+        with open(path, "rb") as stream:
+            width, height, bpp, rows = _tga_read(stream.read())
+    if bpp == 4:
+        rows = [b"".join(row[i:i + 3] for i in range(0, len(row), 4)) for row in rows]
+    bottom_up = rows[::-1]
+    raw = b"".join(bottom_up)
+    rle = b"".join(_tga_rle_row(row, 3) for row in bottom_up)
+    kind, payload = (10, rle) if len(rle) + 18 < (len(raw) + 18) * (1 - SPLASH_MIN_GAIN) else (2, raw)
+    return struct.pack("<BBBHHBHHHHBB", 0, 0, kind, 0, 0, 0, 0, 0, width, height, 24, 0) + payload
 
 
 def broken_dest(root_or_mod, rel, sub="broken", plugin="Found at Setup"):
@@ -733,6 +776,7 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None, progress_c
                 issues.append(("ERROR", rel, "not a recognized Bink video (damaged or wrong file) -> original kept in "
                                              "the mod Off/broken tree; stand-in video deployed"))
                 fixes.append(("broken", full, rel, "damaged Bink video"))
+    splash_fixes = {os.path.normcase(full) for kind, full, _rel, _job in fixes if kind == "splash"}
     # PNG/JPEG: neither the engine nor a BSA takes them. Converted like the other texture repairs, to DDS under
     # Textures and TGA under BookArt and Icons. The upstream splash rules already handle Splash.
     # Elsewhere (Extras, fomod images, docs) nothing would load them. Images named by Lua stay loose.
@@ -742,8 +786,17 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None, progress_c
         if rel_dir == ".":
             ds[:] = [d for d in ds if d.casefold() in IMAGE_ASSET_DIRS]
             continue
-        if rel_dir.casefold().split(os.sep)[0] == "splash":
+        if rel_dir.casefold() == "splash":
             ds[:] = []
+            for fn in fs:
+                full = os.path.join(dp, fn)
+                if not fn.lower().endswith(".tga") or os.path.normcase(full) in splash_fixes:
+                    continue
+                width, height, alpha = _splash_header(full)
+                if width and height and (alpha or splash_too_wide(max(width, height))):
+                    rel = os.path.relpath(full, root)
+                    issues.append(("WARN", rel, f"splash screen has alpha or exceeds the size limit -> {splash_target()}"))
+                    fixes.append(("splash", full, rel, None))
             continue
         dds_stems = {os.path.splitext(fn)[0].casefold() for fn in fs if fn.lower().endswith(".dds")}
         for fn in fs:

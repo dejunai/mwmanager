@@ -94,6 +94,38 @@ class OptionsInstallCheckTests(unittest.TestCase):
 
 
 class PluginPathSafetyTests(unittest.TestCase):
+    def test_splash_deployment_keeps_custom_collisions_and_reuses_numbered_targets(self):
+        import major_master_deploy
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package, data = root / "package", root / "Data Files"
+            outgoing, installed = package / "Splash", data / "Splash"
+            outgoing.mkdir(parents=True)
+            installed.mkdir(parents=True)
+            (installed / "Lake.tga").write_bytes(b"custom first")
+            (installed / "LAKE01.TGA").write_bytes(b"custom second")
+            (installed / "Splash_Netch.tga").write_bytes(b"stock")
+            (outgoing / "lake.tga").write_bytes(b"third")
+            (outgoing / "Splash_Netch.tga").write_bytes(b"replacer")
+            known = {"splash_netch.tga": major_master_deploy.sha256(installed / "Splash_Netch.tga")}
+            with mock.patch.object(major_master_deploy, "_STOCK_SPLASHES", known):
+                linked, skipped, operations = plugin_install.deploy_package(package, data, "Screens")
+                self.assertEqual((linked, skipped), (2, 0))
+                self.assertEqual((installed / "Lake.tga").read_bytes(), b"custom first")
+                self.assertEqual((installed / "LAKE01.TGA").read_bytes(), b"custom second")
+                self.assertEqual((installed / "lake02.tga").read_bytes(), b"third")
+                self.assertEqual((installed / "Splash_Netch.tga").read_bytes(), b"replacer")
+                replaced = next(op for op in operations if Path(op["target"]).name == "Splash_Netch.tga")
+                self.assertEqual(Path(replaced["backup"]).read_bytes(), b"stock")
+                self.assertEqual(plugin_install.deploy_package(package, data, "Screens"), (0, 2, []))
+
+                newer = root / "other" / "Splash" / "Splash_Netch.tga"
+                newer.parent.mkdir(parents=True)
+                newer.write_bytes(b"other")
+                plugin_install.deploy_package(newer.parent.parent, data, "Other Screens")
+                self.assertEqual((installed / "Splash_Netch.tga").read_bytes(), b"replacer")
+                self.assertEqual((installed / "Splash_Netch01.tga").read_bytes(), b"other")
+
     def test_deployments_store_paths_relative_to_their_trusted_roots(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

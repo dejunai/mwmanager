@@ -28,7 +28,7 @@ import py_compat  # noqa: E402
 ALWAYS_BSA_SETTING = "always_build_bsa"      # mwmanager.ini [Staging]; default off: ask per package
 # mwmanager.ini [Staging], default on: Tidy/--asset-check reduce textures / splash screens wider than 2048
 ASSET_LIMIT_SETTINGS = {"reduce_textures_2048": "Reduce textures larger than 2048 to 2048",
-                        "reduce_splash_2048": "Reduce splash screens wider than 2048 to 2048"}
+                        "reduce_splash_2048": "Limit splash screens to 2048 pixels per edge"}
 
 APP_DIR = Path(__file__).resolve().parent
 SETTINGS_FILE = APP_DIR / "mwmanager_gui_settings.json"
