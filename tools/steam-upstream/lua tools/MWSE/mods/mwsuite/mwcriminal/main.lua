@@ -294,6 +294,7 @@ local function takeSheet(ref, book)
 end
 
 local function addToBlacklist(ref)
+    if not core.lockable(ref.object) then return end      -- only what locks: anything else activates as usual
     local key = core.blacklistKey(ref)
     if config.blacklist[key] then
         tes3.messageBox("%s is already on the mwcriminal blacklist.", ref.object.name or ref.object.id)
@@ -310,7 +311,7 @@ local function onActivate(e)
     if not config.enabled or e.activator ~= tes3.player then return end
     local ref = e.target
     if config.factionOwnership then core.fixFactionRank(ref) end
-    if tes3.worldController.inputController:isShiftDown() then
+    if tes3.worldController.inputController:isShiftDown() and core.lockable(ref.object) then
         addToBlacklist(ref)
         return false
     end
@@ -530,6 +531,7 @@ event.register(tes3.event.initialized, function()
         end
     end
     core.scrubHostileCompanionBlacklist()
+    if core.scrubUnlockableBlacklist() > 0 then save() end
     core.rebuildDetectionPlugins()
     if config.enabled then warnOverlaps() end
 end)

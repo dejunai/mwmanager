@@ -828,7 +828,7 @@ class World:
                     blocks.append(cur)
                     continue
             elif sname == "DNAM" and nrefs:
-                self.door_dest[cstr(sdata).strip().lower()].add(name)
+                self.door_dest[cstr(sdata).lower()].add(name)
             if sname == "NAM0":
                 cur, temporary = None, True
             elif sname == "MVRF":
@@ -849,7 +849,8 @@ class World:
                 elif sname in ("KNAM", "TNAM", "XSOL"):
                     cur[8].append((sname, cstr(sdata)))
                 elif sname == "DNAM":
-                    cur[7] = cstr(sdata).strip()      # a door's destination (an interior)
+                    cur[7] = cstr(sdata)              # a door's destination (an interior), exact: cell keys keep
+                    # the name as written, trailing spaces too, and so does the engine ("Impenni " leads to "Impenni ")
                 elif sname == "DODT":
                     cur[9] = len(sdata) == 24
         self.cell_records[key] = (name, cell_deleted)
@@ -8167,14 +8168,14 @@ def fix_cell_winners(args, plugins, report=None):
         if has(blk, "DELE") or (ck[0] == "i" and ck[1] in cells):
             continue
         owner = next((cstr(d).lower() for s_, d in blk if s_ == "ANAM"), "")
-        dest = next((cstr(d).strip() for s_, d in blk if s_ == "DNAM"), "")
+        dest = next((cstr(d) for s_, d in blk if s_ == "DNAM"), "")
         if not owner or not dest:
             continue
         orig = next((h[2] for h in hist if h[0] == bk[0] and bk[0] in OFFICIAL_MASTERS), None)
         vanilla = next((cstr(d).lower() for s_, d in orig if s_ == "ANAM"), "") if orig is not None else None
         doors.append((ck, bk, owner, dest, vanilla))
         finals[bk] = (pl, grp, blk, ck)
-    reachable = {cstr(d).strip().lower() for hist in door_hist.values() for _p, _g, b, _c in hist
+    reachable = {cstr(d).lower() for hist in door_hist.values() for _p, _g, b, _c in hist
                  for s_, d in b if s_ == "DNAM"}
     owners_fixed, owners_left = [], []
     for bk, msg, action in door_owner_verdicts(doors, list(npc_refs.values()), npc_class, npc_name, reachable):
@@ -10583,6 +10584,7 @@ def full_reset(args, game_dir):
       - plugins turned off (doubled by --fix, or by --cell-conflicts) are turned back on
       - the [Order] rules --cell-conflicts added are taken out of the rules file
       - the stand-in files the asset check made are removed (the asset check makes what's still needed)
+      - plugins the load order lists that aren't in Data Files are taken out: --full works on the files there now
     (Our generated patches need nothing: --fix and --multipatch always rebuild them from scratch.)
     The auto-merge is undone as the step before this one."""
     rec = read_disabled(game_dir)
@@ -10598,6 +10600,10 @@ def full_reset(args, game_dir):
     print(f"  [Order] rules from earlier --cell-conflicts runs removed: {len(earlier)}")
     print(f"  stand-in files from earlier asset checks removed: {'yes' if has_gen else 'none recorded'}")
     print(f"  rebuilt-interior choices from earlier --cell-conflicts runs removed: {len(read_cell_winners(game_dir))}")
+    lookup = index_dir(os.path.abspath(args.data_dir))
+    order = read_load_order(args) or []
+    gone = [n for n in order if n.lower() not in lookup]
+    print(f"  plugins in the load order but not in Data Files, taken out: {', '.join(gone) or 'none'}")
     if args.dry_run:
         print("  (dry run: nothing changed)")
         return 0
@@ -10611,6 +10617,8 @@ def full_reset(args, game_dir):
         main([args.data_dir, "--remove-generated"])
     if read_cell_winners(game_dir) and not getattr(args, "use_answers", False):
         write_cell_winners(game_dir, {})     # --use-answers keeps them: the rebuilt-place choices stand
+    if gone:
+        write_load_order(game_dir, [n for n in order if n.lower() in lookup], "--full (not in Data Files)")
     return 0
 
 
@@ -10736,12 +10744,13 @@ def _sync_one_plugin_master_sizes(path, plugin, sizes, verdicts, ref_err, backup
     return True
 
 
-def _count_unfixable_errors(args):
-    """ERROR findings a later --fix would not auto-repair (used by --full's mid-check when patches are deferred)."""
+def _unfixable_errors(args):
+    """[(plugin, topic, message)]: ERROR findings a later --fix would not auto-repair (used by --full's mid-check
+    when patches are deferred)."""
     report = Report()
     plugins, bsas, data_dirs = resolve(args, report)
     if not plugins:
-        return sum(1 for i in report.issues if i[0] == "ERROR")
+        return [(p, t, msg) for sev, p, t, _i, msg in report.issues if sev == "ERROR"]
     world = scan(args, plugins, bsas, data_dirs, report)
     esp_plans, esm_plans, _skipped, _manual = plan_fixes(report, world, plugins, None, True)
     planned = {(p.lower(), x[2]) for plans in (esp_plans, esm_plans)
@@ -10751,7 +10760,7 @@ def _count_unfixable_errors(args):
     covered = set()
     for pn in (PATCH_NAME, PLACE_PATCH_NAME):
         covered |= patch_contents(os.path.join(args.data_dir, pn))
-    n = 0
+    out = []
     for sev, plugin, topic, info, msg in report.issues:
         if sev != "ERROR" or is_our_patch(plugin):
             continue
@@ -10760,8 +10769,8 @@ def _count_unfixable_errors(args):
             continue
         if covered_by_patches((sev, plugin, topic, info, msg), covered):
             continue
-        n += 1
-    return n
+        out.append((plugin, topic, msg))
+    return out
 
 
 def full_check(args, game_dir, stage, allow_fixable=False):
@@ -10780,15 +10789,19 @@ def full_check(args, game_dir, stage, allow_fixable=False):
                 errors += 1
     if errors and allow_fixable:
         try:
-            unfix = _count_unfixable_errors(args)
+            unfix = _unfixable_errors(args)
         except (OSError, FormatError, ValueError) as e:
             print(f"--full: could not classify fixable errors after {stage} ({e}); treating them as unfixable.")
-            unfix = errors
-        if unfix == 0:
+            unfix = [None] * errors
+        if not unfix:
             print(f"--full: {errors} error(s) after {stage} that the last --fix will repair; continuing.")
             return 0
-        errors = unfix
-        print(f"--full: {errors} unfixable error(s) left after {stage}; stopping here so nothing builds on them.")
+        print(f"--full: {len(unfix)} unfixable error(s) left after {stage}; stopping here so nothing builds on them. "
+              f"The report's other {errors - len(unfix)} error(s) are ones the last --fix repairs (our patches are "
+              f"built on that pass):")
+        for x in [u for u in unfix if u][:10]:
+            print(f"  {x[0]}" + (f" [{x[1]}]" if x[1] else "") + f": {x[2]}")
+        errors = len(unfix)
     elif errors:
         print(f"--full: {errors} error(s) left after {stage}; stopping here so nothing builds on them.")
     if errors:
@@ -11346,7 +11359,8 @@ def check_parser():
                     help="recommend merges --auto-merge doesn't make (plugins with cells, land or "
                          "pathgrids), grouped by kind; read-only: writes mwdialog_merge_plan.txt and .json. "
                          "Merges that place objects in cells need a new game")
-    mg.add_argument("--update-saves", nargs="?", const="15", metavar="N|all",
+    mg.add_argument("--update-saves", "--unscrew-saves", "--unfuq-saves", dest="update_saves", nargs="?", const="15",
+                    metavar="N|all",
                     help="bring the most recent saved games up to date after a run changed the load order: "
                          "renamed patches, plugin sizes, references Cell Fixes now deletes, locals --scriptfix "
                          "added; reports plugins gone or merged. N saves (default 15) or =all. Each save is backed "
@@ -11600,7 +11614,12 @@ def _main(argv=None):
         if not args.play:
             return 0
     if args.full:
-        return run_full(args)
+        rc = run_full(args)
+        saves = os.path.join(os.path.dirname(os.path.abspath(args.data_dir)), "Saves")
+        if rc in (None, 0, 1) and not args.dry_run and os.path.isdir(saves) \
+                and any(n.lower().endswith(".ess") for n in os.listdir(saves)):
+            print("\nSaved games found: running --update-saves is recommended, so they match the new load order.")
+        return rc
     if getattr(args, "longpaths_undo", False):
         dd = os.path.abspath(args.data_dir)
         return longpaths_module().undo(os.path.dirname(dd), dd, sys.modules[__name__])
@@ -11741,7 +11760,13 @@ def _main(argv=None):
             print(f"--update-saves: expected a number of saves or 'all', not {args.update_saves!r}")
             return 2
         data_dir = os.path.abspath(args.data_dir)
-        return MS.update_saves(plugins, data_dir, os.path.dirname(data_dir), count, dry_run=args.dry_run)
+        # the order the game loads (Morrowind.ini), which a save's plugin list must match; resolve() puts our
+        # generated patches in an order of its own
+        lookup = index_dir(data_dir)
+        game = [(os.path.basename(lookup[n.lower()]), lookup[n.lower()])
+                for n in ini_game_files(default_ini(args)) if n.lower() in lookup]
+        return MS.update_saves(game or plugins, data_dir, os.path.dirname(data_dir), count, dry_run=args.dry_run,
+                               archives=active_archives(args))
     if args.merge_plan:
         import mwdialog_mergeplan as MPL
         data_dir = os.path.abspath(args.data_dir)
@@ -12168,7 +12193,8 @@ if __name__ == "__main__":
     # started from Explorer or a shortcut (the batch file says so): keep the window open - but only when the
     # output is on screen; redirected to a file, nobody would see the prompt and it would just hang
     # (and not after starting the game: there's nothing to read, the game is what you're waiting for)
-    if os.environ.get("MWDIALOG_PAUSE") and not PLAY_REQUEST and not GAME_STARTED and sys.stdout.isatty() and sys.stdin.isatty():
+    # a clean run just exits; the window stays open only when there is something to read
+    if os.environ.get("MWDIALOG_PAUSE") and (rc or 0) != 0 and not PLAY_REQUEST and not GAME_STARTED and sys.stdout.isatty() and sys.stdin.isatty():
         what = {0: "done", 1: "done, issues reported"}.get(rc or 0, "failed")
         try:
             input(f"\n==== finished: exit code {rc or 0} ({what}) ====\nPress Enter to close this window.")

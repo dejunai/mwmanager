@@ -284,11 +284,51 @@ mertaCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "killMertaFixEnabled", table = config }),
 })
 
-page:createOnOffButton({
+-- New Patches: a new patch starts here, on the first page, until it is tested in game; then it moves to its page
+local newPatches = page:createCategory("New Patches")
+
+local ssqnCategory = newPatches:createCategory(string.format("Skyrim Style Quest Notifications: Missing Icons%s",
+    getStatusText(config.isSsqnActive())))
+ssqnCategory:createOnOffButton({
     label = "Skip missing SSQN quest icons",
     description = "Uses SSQN's normal fallback icon when a configured quest icon is missing. "
         .. "Icons supplied as loose files or in archives still work. Restart after changing this setting.",
     variable = mwse.mcm.createTableVariable({ id = "ssqnIconsEnabled", table = config }),
+})
+local ssqnGuessButton
+ssqnCategory:createOnOffButton({
+    label = "Guess icons for quests SSQN does not know",
+    description = "Quest mods that never added SSQN icons show SSQN's default icon. When this is on, the button below "
+        .. "goes through those quests and gives one of SSQN's own generic icons to a quest whose name plainly says "
+        .. "what it is about (Vampire, Bounty, Ring, Map, Letter...). Anything else keeps the default icon.",
+    variable = mwse.mcm.createTableVariable({ id = "ssqnGuessEnabled", table = config }),
+    callback = function()
+        if ssqnGuessButton then
+            pcall(function() if config.ssqnGuessEnabled then ssqnGuessButton:enable() else ssqnGuessButton:disable() end end)
+        end
+    end,
+})
+ssqnGuessButton = ssqnCategory:createButton({
+    buttonText = "Guess icons now",
+    label = "Quests without an SSQN icon",
+    description = "Goes through every quest SSQN has no icon for and saves the guesses; they are used from now on. "
+        .. "Run it again after adding quest mods.",
+    checkDisabled = function() return not config.ssqnGuessEnabled end,
+    callback = function()
+        local guessed, unlisted = require("mwpluginpatches.patches.ssqnIcons").generate()
+        tes3.messageBox("SSQN: %d of %d quests without an icon got a guessed icon. The rest keep the default.",
+            guessed, unlisted)
+    end,
+})
+
+local animatedDialogueCategory = newPatches:createCategory(string.format("Animated Dialogue: Blocked Close-Up%s",
+    getStatusText(config.isAnimatedDialogueActive())))
+animatedDialogueCategory:createOnOffButton({
+    label = "Keep the camera out of the speaker",
+    description = "In a cramped room the dialogue close-up can be blocked by furniture or other people and end up "
+        .. "inside the speaker's head. When that happens the camera stays at your own view and turns to the speaker. "
+        .. "Restart after changing this setting.",
+    variable = mwse.mcm.createTableVariable({ id = "animatedDialogueCameraEnabled", table = config }),
 })
 
 -- SECTION 12: TRAINER LOG
@@ -297,7 +337,7 @@ local trainerCategory = quests:createCategory(string.format("Trainer Log: Auto-U
 
 trainerCategory:createYesNoButton({
     label = "Enable Training Topic Auto-Unlock",
-    description = "Gives you all 27 'Training - <skill>' topics the first time you talk to any trainer, without needing to talk to Caius Cosades or Socucius Ergalla first. Needs a restart.",
+    description = "Gives you all 27 'Training - <skill>' topics the first time you talk to any trainer, without needing to talk to Caius Cosades or Socucius Ergalla first. Trainers added by other mods, which Trainer Log has no lines for, answer the topics of the skills they train in Trainer Log's wording. A trainer who would refuse you training does not answer them. Needs a restart.",
     variable = mwse.mcm.createTableVariable({ id = "trainerLogUnlockEnabled", table = config }),
 })
 

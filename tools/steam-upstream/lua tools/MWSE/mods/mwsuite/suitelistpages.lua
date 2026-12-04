@@ -296,6 +296,8 @@ end
     configName  the data file in MWSE\config, without .json
     byCell      group by cell (the cell is the header, its objects bulleted under it) instead of by plugin
     cells       optional function(data) -> { cellKey = { entry, ... } } when data.cells isn't that already
+                (or the file has no cells table at all)
+    fresh       read the file every time the page opens (the lines show state that changes while playing)
     describe    function(entry, cellKey, cellList) -> the object's line (default: its name and id)
     note        optional text shown first, at the top of the page (a header for the list)
     summary     function(data, total, nMods, nCells) -> the text above the list
@@ -311,10 +313,10 @@ function M.createListPage(template, opts)
 
     local function load()
         local stamp = fileStamp(opts.configName)
-        if state.stamp ~= nil and state.stamp == stamp then return end
+        if not opts.fresh and state.stamp ~= nil and state.stamp == stamp then return end
         state.stamp, state.page = stamp, 1
         local ok, data = pcall(mwse.loadConfig, opts.configName)
-        if not (ok and type(data) == "table" and type(data.cells) == "table") then
+        if not (ok and type(data) == "table" and (type(data.cells) == "table" or opts.cells)) then
             state.data, state.entries, state.nMods, state.nCells = nil, {}, 0, 0
             if not ok then mwse.log("[suitelistpages] %s.json could not be read: %s", opts.configName, tostring(data)) end
             return

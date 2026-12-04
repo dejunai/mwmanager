@@ -425,15 +425,11 @@ def apply_known_core(game_dir, *, lf=None, checker=None, manager_dir=None, dry_r
 
 
 def morrowind_process_running():
-    """True if Morrowind.exe appears to be running. Never tries to stop it."""
-    if os.name != "nt":
-        return False
-    try:
-        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Morrowind.exe", "/NH"],
-                             capture_output=True, text=True, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return "morrowind.exe" in (out or "").lower()
+    """True if Morrowind.exe appears to be running, or Windows could not say (callers are about to write).
+    Never tries to stop it."""
+    from mwdialog_paths import running_programs
+    names = running_programs(("morrowind.exe",))
+    return names is None or bool(names)
 
 
 def reapply_core_patches(game_dir, *, manager_dir=None, lf=None, checker=None, dry_run=False,

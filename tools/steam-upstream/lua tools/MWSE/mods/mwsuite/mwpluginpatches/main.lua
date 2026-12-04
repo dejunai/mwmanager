@@ -46,6 +46,7 @@ local potionDrinkSound = require("mwpluginpatches.patches.potionDrinkSound")
 local emptyBarterHide = require("mwpluginpatches.patches.emptyBarterHide")
 local textFixes = require("mwpluginpatches.patches.textFixes")
 local ssqnIcons = require("mwpluginpatches.patches.ssqnIcons")
+local animatedDialogueCamera = require("mwpluginpatches.patches.animatedDialogueCamera")
 local fakeGoldCoin = require("mwpluginpatches.patches.fakeGoldCoin")
 
 -- OAAB and Garden of Dreams call include("MWCA.interop") at file scope when their
@@ -211,6 +212,7 @@ local function onInitialized()
     if not okLtbd then mwse.log("[mwpluginpatches] Let There Be Darkness patch failed to start: %s", tostring(errLtbd)) end
 
     ssqnIcons.init()
+    animatedDialogueCamera.init()
     fakeGoldCoin.init()
     logInfo("[mwpluginpatches] Unified plugin compatibility patches initialized.")
 end

@@ -1084,6 +1084,50 @@ RUN_LOCKED_MESSAGE = ("Another Morrowind tool or MWManager is still working on t
                       "game. Let it finish, then run this again.")
 
 
+def lock_in_use(path):
+    """True when another handle holds the lock file `path` (a tools folder's mwdialog.lock); False when it is free
+    or does not exist. Never keeps the lock."""
+    try:
+        handle = open(path, "r+b")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    with handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle, fcntl.LOCK_UN)
+        except OSError:
+            return True
+    return False
+
+
+def running_programs(prefixes):
+    """Names of running programs whose name starts with one of `prefixes` (lower case): [] when none, or not
+    Windows; None when Windows could not list them, so a caller about to write can refuse instead of guessing."""
+    if os.name != "nt":
+        return []
+    import subprocess
+    try:
+        r = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    names = set()
+    for ln in r.stdout.decode("utf-8", "replace").splitlines():
+        name = ln.split('","', 1)[0].strip('"')
+        if name.lower().startswith(tuple(prefixes)):
+            names.add(name)
+    return sorted(names)
+
+
 def is_abs_path(path):
     """True for a POSIX/Windows absolute path, including a drive-letter path on a non-Windows host."""
     if not path:

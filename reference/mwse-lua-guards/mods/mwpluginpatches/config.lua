@@ -191,6 +191,10 @@ function config.isAFFreshActive()
         or tes3.findDialogue("fetch a book") ~= nil
 end
 
+function config.isAnimatedDialogueActive()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/tauer/animated-dialogue/main.lua")) or false
+end
+
 function config.isSsqnActive()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/ssqn/main.lua")) or false
 end
@@ -390,6 +394,9 @@ local function getDynamicDefaults()
         -- Guild of Vampire Hunters: the Kill Merta rumor does not finish the quest; Ordinators do not tell it
         killMertaFixEnabled = config.isGuildOfVampireHuntersActive(),
         ssqnIconsEnabled = config.isSsqnActive(),
+        ssqnGuessEnabled = false,
+        -- Animated Dialogue: a blocked close-up keeps the player's view instead of ending inside the speaker
+        animatedDialogueCameraEnabled = config.isAnimatedDialogueActive(),
 
         -- Immersive Travel: hide "You cannot save the game while travelling" for autosaves only
         immersiveTravelAutosaveEnabled = config.isImmersiveTravelInstalled(),

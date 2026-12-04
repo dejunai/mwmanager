@@ -82,6 +82,15 @@ assert(#g2 == 1 and g2[1].title == "B.esp (cont.)" and g2[1].continued, g2[1] an
 assert(#g2[1].lines == 1 and g2[1].lines[1]:find("s101", 1, true))
 local t2 = m.formatPageText(all, m.paginate(101, 2))
 assert(t2 == "B.esp (cont.)\n" .. indent .. "s101  -  loop: 101", t2)
+-- one tab per kind of repair: a script shows on each tab that has one of its repairs, with only those
+local mixed = { scripts = {
+  both = { owner = "A.esp", repairs = { "loop: hum", "AddItem/RemoveItem on its own object made implicit (2)" } },
+  sound = { owner = "A.esp", repairs = { "one-shot: bell" } },
+} }
+local snd = m.collectEntries(mixed, m.KINDS[1].keep)
+local rec = m.collectEntries(mixed, m.KINDS[2].keep)
+assert(#snd == 2 and snd[1].line == "both  -  loop: hum", snd[1] and snd[1].line)
+assert(#rec == 1 and rec[1].line == "both  -  AddItem/RemoveItem on its own object made implicit (2)")
 print("ok")
 """
 

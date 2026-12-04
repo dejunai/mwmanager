@@ -164,6 +164,20 @@ class FullResetJournal(unittest.TestCase):
         calls, _out = self._full_reset()
         self.assertEqual(calls, [[str(self.data), "--reenable", "Siege at Firemoth.esp"]])
 
+    def test_full_reset_drops_gone_plugins_before_reenabling(self):
+        self.disable_like_the_gui("Glowing_Mines.ESP")
+        self.m.write_disabled(str(self.game), {"Glowing_Mines.ESP": "disabled in MWManager load-order panel"})
+        self.m.write_load_order(str(self.game), ["Morrowind.esm", "Gone.esp"], "test")
+        args = types.SimpleNamespace(data_dir=str(self.data), dry_run=False, ini=None, use_answers=False)
+        seen = []
+        out = io.StringIO()
+        with mock.patch.object(self.m, "main",
+                               side_effect=lambda argv: seen.append(self.m.read_load_order(args)) or 0), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(self.m.full_reset(args, str(self.game)), 0)
+        self.assertIn("not in Data Files, taken out: Gone.esp", out.getvalue())
+        self.assertEqual(seen, [["Morrowind.esm"]])     # --reenable refuses while the order lists a gone plugin
+
     def test_without_a_baseline_nothing_is_journaled_and_nothing_kept(self):
         import shutil
         shutil.rmtree(self.manager / "journal")

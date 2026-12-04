@@ -258,6 +258,73 @@ print("ok")
 """)
 
 
+def test_trainer_log_lines_for_trainers_it_does_not_name():
+    run(r"""
+local names = { [0] = "Block" }
+tes3.getSkillName = function(i) return names[i] or ("Skill" .. i) end
+local refuses = {}   -- base IDs whose Service Refusal line would play for training
+tes3.dialogueType = { service = 3 }
+tes3.dialoguePage = { service = { serviceRefusal = 2 } }
+tes3.dialogueFilterContext = { serviceTraining = 13 }
+tes3.findDialogue = function(p)
+  assert(p.type == 3 and p.page == 2)
+  return { getInfo = function(_, q)
+    assert(q.context == 13, "asked in the training context")
+    return refuses[q.actor.baseObject.id] and {} or nil
+  end }
+end
+local actor
+tes3ui = { registerID = function(id) return id end, getServiceActor = function() return actor end }
+local patch = require("mwpluginpatches.patches.trainerLogUnlock")
+local function npc(id, train, top)
+  local skills = {}
+  for i = 1, 27 do skills[i] = { base = 5 } end
+  for i, v in pairs(top) do skills[i] = { base = v } end
+  return { baseObject = { id = id, aiConfig = { offersTraining = train } }, mobile = { skills = skills },
+           cell = { isInterior = false, region = { name = "West Gash Region" }, gridX = -5, gridY = 4 } }
+end
+local first, second = { actor = { id = "Alveleg" } }, { actor = { id = "baurin" } }
+local block = { id = "Training - Block", info = { first, second } }
+local function passes(ref, info)
+  local e = { passes = false, dialogue = block, info = info, reference = ref }
+  patch.onInfoFilter(e)
+  return e.passes
+end
+local modTrainer = npc("TR_m1_trainer", true, { [1] = 62, [2] = 40, [3] = 30 })   -- Block is skill 0, highest
+assert(passes(modTrainer, first), "an unnamed trainer gets the first line")
+assert(not passes(modTrainer, second), "only one line")
+actor = { reference = modTrainer }
+local t = { info = first }
+patch.onInfoGetText(t)
+assert(t.text == "Yes, I am a Journeyman in Block. I can train you up to level 62. -West Gash Region (-5,4)", tostring(t.text))
+assert(not passes(npc("alveleg", true, { [1] = 62 }), first), "a trainer Trainer Log names keeps its own line")
+refuses.TR_m1_trainer = true
+assert(not passes(modTrainer, first), "a trainer who refuses training does not say what they teach")
+local elone = npc("Alveleg", true, { [1] = 62 })
+local e = { passes = true, dialogue = block, info = first, reference = elone }
+patch.onInfoFilter(e)
+assert(e.passes, "Trainer Log's own line still passes")
+refuses.Alveleg = true
+e.passes = true
+patch.onInfoFilter(e)
+assert(not e.passes, "and is blocked too when training would be refused")
+refuses = {}
+assert(not passes(npc("TR_m1_other", true, { [2] = 60, [3] = 50, [4] = 40, [1] = 30 }), first), "Block not in its top three")
+assert(not passes(npc("TR_m1_none", false, { [1] = 80 }), first), "not a trainer")
+local master = npc("TR_m1_master", true, { [1] = 100 })
+master.cell = { isInterior = true, name = "Seyda Neen, The Dirty Anchor" }
+actor = { reference = master }
+t = { info = first }
+patch.onInfoGetText(t)
+assert(t.text == "Yes, I am a Master in Block; I can train you to the maximum level of 100. -Seyda Neen, The Dirty Anchor")
+actor = { reference = npc("alveleg", true, { [1] = 62 }) }
+t = { info = first }
+patch.onInfoGetText(t)
+assert(t.text == nil, "its own trainer keeps the original text")
+print("ok")
+""")
+
+
 def test_personal_effects_timer_runs_only_in_the_census_office():
     run(r"""
 cfg.personalEffectsEnabled = true

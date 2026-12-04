@@ -744,10 +744,17 @@ def test_blacklist_and_master_switch():
 local who = npc("owner")
 local cup = item(tes3.objectType.miscItem, { id = "cup", owner = who.object })
 setShift(true)
-check(activate(cup) == false and boxes[1]:find("added", 1, true), "Shift+activate adds to the blacklist")
-check(config.blacklist["obj:cup"], "items are listed by object id")
+activate(cup)
+check(next(config.blacklist) == nil and #boxes == 0, "only what locks goes on the blacklist: a cup doesn't")
 setShift(false)
-check(activate(cup) == nil, "a blacklisted object is left to the engine")
+-- an entry made before that rule (a lantern) is taken off once the objects are loaded; doors and containers stay
+local core = require("mwcriminal.core")
+tes3.objects.lantern = { id = "lantern", objectType = tes3.objectType.miscItem }
+tes3.objects.chest = { id = "chest", objectType = tes3.objectType.container }
+config.blacklist["obj:lantern"], config.blacklist["obj:chest"], config.blacklist["obj:gone"] = "L", "C", "G"
+check(core.scrubUnlockableBlacklist() == 1 and not config.blacklist["obj:lantern"] and config.blacklist["obj:chest"]
+    and config.blacklist["obj:gone"], "scrub takes off only loaded objects that don't lock")
+config.blacklist = {}
 local d = door(cell("Balmora, Tomb", true), { locked = true })
 setShift(true); activate(d); setShift(false)
 local key = next(config.blacklist, nil)
@@ -1004,7 +1011,8 @@ local before = collectgarbage("count")
 for _ = 1, 10000 do sweep() end
 local grown = collectgarbage("count") - before
 collectgarbage("restart")
-check(grown < 1, string.format("10000 standing sweeps allocated %.1f KB", grown))
+-- LuaJIT compiling the loop allocates a little at random times; one table per sweep would be hundreds of KB
+check(grown < 64, string.format("10000 standing sweeps allocated %.1f KB", grown))
 check(proximityCalls == 0, "no proximity scan at all")
 
 -- an explicitly listed NPC stranger (not a friendly actor) is still suppressed through detectSneak

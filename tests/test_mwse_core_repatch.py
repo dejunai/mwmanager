@@ -480,5 +480,13 @@ class AdapterAndPaths(Repo):
         self.assertIn("exclusionspage.lua", log.lower())
 
 
+class ProcessCheck(unittest.TestCase):
+    def test_fails_closed_when_windows_cannot_list_programs(self):
+        with mock.patch("mwdialog_paths.running_programs", return_value=None):
+            self.assertTrue(core.morrowind_process_running())
+        with mock.patch("mwdialog_paths.running_programs", return_value=[]):
+            self.assertFalse(core.morrowind_process_running())
+
+
 if __name__ == "__main__":
     unittest.main()

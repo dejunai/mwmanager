@@ -9,6 +9,7 @@ import pytest
 from conftest import m, plugin, rec, sub, tes3, z, _load
 
 MS = _load("mwdialog_saves")
+T = MS.T
 SCRIPTFIX = "mwdialog_check - MWScriptFix.esp"
 
 
@@ -37,7 +38,8 @@ def game(tmp_path):
     df = tmp_path / "Data Files"
     (tmp_path / "Saves").mkdir(parents=True)
     df.mkdir()
-    plugin(df / "Base.esm", [], [scpt("grows", 2, 0, 1), scpt("same", 1, 0, 0), scpt("modgrew", 2, 0, 0)])
+    plugin(df / "Base.esm", [], [scpt("grows", 2, 0, 1), scpt("same", 1, 0, 0), scpt("modgrew", 2, 0, 0)]
+           + [rec("MISC", sub("NAME", z(o))) for o in ("thing", "crate", "barrel")])
     plugin(df / "Kept.esp", [("Base.esm", 1)], [])
     plugin(df / SCRIPTFIX, [("Base.esm", 1)], [scpt("glob", 1, 1, 0)])
     # Cell Fixes deletes Base.esm's references 7 and 9
@@ -70,7 +72,8 @@ def full_save(tmp_path, df):
             (struct.pack("<I", (1 << 24) | 8), b""),
             (struct.pack("<II", 2, 3), b""),                                # wide form: GoneA.esp's ref 3
             (struct.pack("<I", (2 << 24) | 4), sub("DELE", b"\0" * 4)),
-            (struct.pack("<I", (3 << 24) | 1), sub("SCRI", z("grows")) + locals_(1, 0, 1)),
+            (struct.pack("<I", (3 << 24) | 6), b""),                       # Other.esp's: dropped with it
+            (struct.pack("<I", (4 << 24) | 1), sub("SCRI", z("grows")) + locals_(1, 0, 1)),
             (struct.pack("<I", (1 << 24) | 2), sub("SCRI", z("modgrew")) + locals_(1, 0, 0))]
     moved_cell = rec("CELL", sub("NAME", z("There")) + sub("DATA", struct.pack("<3I", 1, 0, 0))
                      + sub("MVRF", moved) + sub("CNDT", b"\0" * 8) + sub("FRMR", moved) + sub("NAME", z("crate"))
@@ -102,7 +105,8 @@ def test_repair_backs_up_rewrites_and_undo_puts_it_back(tmp_path, monkeypatch, c
     p, original = full_save(tmp_path, df)
     assert MS.update_saves(order(df), str(df), str(tmp_path), 15) == 0
     out = capsys.readouterr().out
-    assert "1 patch name(s), 2 plugin size(s), 2 deleted reference(s) dropped, 2 script(s) padded" in out
+    assert ("1 patch name(s), 1 plugin size(s), 2 deleted reference(s) dropped, 1 plugin list rewritten in load "
+            "order, 2 gone plugin(s) taken out, 3 of their reference(s) dropped, 2 script(s) padded") in out
     assert os.path.getmtime(p) == 1_500_000                                   # the game's list keeps its order
     zips = list((tmp_path / "mwdialog_backup" / MS.SAVES_BACKUP).glob("update-saves-*.zip"))
     assert len(zips) == 1 and zipfile.ZipFile(zips[0]).read("a.ess") == original   # the original, zipped
@@ -110,8 +114,10 @@ def test_repair_backs_up_rewrites_and_undo_puts_it_back(tmp_path, monkeypatch, c
 
     s = MS.read_save(str(p))
     names = [n for n, _s in s["masters"]]
-    assert names[4] == SCRIPTFIX and dict(s["masters"])["Kept.esp"] == (df / "Kept.esp").stat().st_size
+    assert names == [n for n, _p in order(df)]                  # the load order now: gone ones out, new ones in
+    assert dict(s["masters"])["Kept.esp"] == (df / "Kept.esp").stat().st_size
     assert (1, 7) not in s["refs"] and (1, 9) not in s["refs"] and (1, 10) in s["refs"] and (1, 8) in s["refs"]
+    assert set(s["refs"]) == {(1, 8), (1, 10), (1, 2), (2, 1)}               # Kept.esp's ref renumbered 4 -> 2
     assert s["locals"]["grows"] == (2, 0, 1) and s["locals"]["glob"] == (1, 1, 0)
     assert s["locals"]["modgrew"] == (1, 0, 0)                                # not scriptfix's: left alone
     data = p.read_bytes()
@@ -165,7 +171,73 @@ def test_cli_picks_newest_saves_and_dry_run_writes_nothing(tmp_path, capsys):
     assert {q: q.read_bytes() for q in (tmp_path / "Saves").iterdir()} == before
 
 
+def test_gone_scripts_and_objects_are_taken_out(tmp_path, monkeypatch, capsys):
+    """Scripts and objects no loaded plugin defines (a removed mod's), and objects the game made whose mesh is gone,
+    are taken out with their references, saved states and variables. A made object an inventory holds stays."""
+    monkeypatch.setattr(MS, "game_running", lambda: False)
+    df = game(tmp_path)
+    (df / "Meshes").mkdir()
+    (df / "Meshes" / "here.nif").write_bytes(b"")
+    base = (df / "Base.esm").stat().st_size
+    made = [rec("LIGH", sub("NAME", z(i)) + sub("MODL", z(m))) for i, m in
+            (("gen1", "gone.nif"), ("gen2", "here.nif"), ("gen3", "gone.nif"))]
+    zero = lambda r: struct.pack("<I", r)
+    refs = [(struct.pack("<I", (1 << 24) | 8), sub("SCRI", z("gone")) + locals_(1, 0, 0)),   # script gone: vars go
+            (zero(1), b""), (zero(2), b""), (zero(3), b""), (zero(4), b"")]
+    names_ = ["thing", "gen1", "gen2", "gen3", "vanished"]
+    cells = rec("CELL", sub("NAME", z("Here")) + sub("DATA", struct.pack("<3I", 1, 0, 0)) + b"".join(
+        sub("FRMR", f) + sub("NAME", z(n)) + extra for (f, extra), n in zip(refs, names_)))
+    state = [rec("NPCC", sub("NAME", z("vanished_npc")) + sub("NPCO", struct.pack("<i", 1) + z("gen3").ljust(32, bytes(1)))),
+             rec("SCPT", sub("SCHD", schd("gone", 0, 0, 0)) + locals_(0, 0, 0))]
+    p = tmp_path / "Saves" / "b.ess"
+    save(p, [("Base.esm", base), ("Kept.esp", (df / "Kept.esp").stat().st_size)], made + [cells], state)
+    names_now = [n for n, _p in order(df)]
+    assert MS.update_saves(order(df), str(df), str(tmp_path), 15) == 0
+    out = capsys.readouterr().out
+    assert "lost their mesh (taken out, with their 1 reference(s)): gen1" in out and "vanished_npc" in out
+    s = MS.read_save(str(p))
+    assert sorted(s["placed"]) == ["gen2", "gen3", "thing"]            # gen1 (no mesh) and vanished gone
+    assert set(s["created"]) == {"gen2", "gen3"} and s["state"] == set()   # gen3 is carried: kept
+    assert s["scripts"] == set() and s["locals"] == {}                 # the gone script and its variables
+    assert [n for n, _s in s["masters"]] == names_now
+
+
+def test_a_reordered_load_order_rewrites_the_list_and_the_keys():
+    """The game reloads every plugin to load a save whose list differs from the load order, even only in order
+    (a reload that crashed): the list is written in the current order and each key follows its plugin."""
+    data = tes3([("B.esp", 1), ("A.esp", 1)]) + cell("Here", [(struct.pack("<I", (1 << 24) | 5), b""),
+                                                             (struct.pack("<I", (2 << 24) | 6), b"")])
+    cur = {"loaded": {"a.esp": ("A.esp", "A.esp"), "b.esp": ("B.esp", "B.esp")}, "sizes": {"a.esp": 1, "b.esp": 1},
+           "deleted": set(), "counts": {}, "scriptfix": set(), "headers": {}}
+    new, did, _dropped = MS.repair(data, cur)
+    assert did["order"] == 1 and not did["sizes"] and not did["gone"]
+    masters = [T.cstr(b) for n, b in T.iter_subs(next(b for _o, t, _f, b in T.iter_records(new) if t == "TES3"))
+               if n == "MAST"]
+    assert masters == ["A.esp", "B.esp"]
+    cells = [b for _o, t, _f, b in T.iter_records(new) if t == "CELL"]
+    assert [MS.frmr(b) for n, b in T.iter_subs(cells[0]) if n == "FRMR"] == [(2, 5), (1, 6)]
+    assert MS.repair(new, cur)[0] == new                               # done once: the same bytes again
+
+
+def test_renumbering_takes_the_short_key_form_at_255():
+    """Real saves key positions up to 255 in 4 bytes, past it in 8: a key that moves to 255 changes form."""
+    masters = [("Base.esm", 1), ("Gone.esp", 1)] + [(f"P{i}.esp", 1) for i in range(3, 257)]
+    data = tes3(masters) + cell("Here", [(struct.pack("<II", 256, 5), b""), (struct.pack("<II", 2, 1), b"")])
+    cur = {"loaded": {n.lower(): (n, n) for n, _s in masters if n != "Gone.esp"}, "sizes": {}, "deleted": set(),
+           "counts": {}, "scriptfix": set(), "headers": {}}
+    new, did, _dropped = MS.repair(data, cur)
+    assert did["gone"] == 1 and did["gone_refs"] == 1
+    cells = [b for _o, t, _f, b in MS.T.iter_records(new) if t == "CELL"]
+    assert MS.T.first_sub(cells[0], b"FRMR") == struct.pack("<I", (255 << 24) | 5)
+
+
 @pytest.mark.parametrize("bad", [b"\x01\x00", b""])
 def test_pad_leaves_locals_alone_when_the_data_does_not_match_its_counts(bad):
     subs = [("SLCS", struct.pack("<3I", 2, 0, 0)), ("SLSD", bad)]
     assert MS.pad_locals(subs, (2, 0, 0), (3, 0, 0)) is None
+
+
+@pytest.mark.parametrize("flag", ["--unscrew-saves", "--unfuq-saves"])
+def test_aliases(flag):
+    assert m.parse_check_argv(["x", flag, "3"]).update_saves == "3"
+    assert m.parse_check_argv(["x", flag]).update_saves == "15"

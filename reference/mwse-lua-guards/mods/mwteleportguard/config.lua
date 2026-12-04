@@ -7,6 +7,7 @@ local defaultConfig = {
     teleportCompanions = true,
     forceGoodbye = true,
     logToMWSE = true,
+    missingDoors = true,      -- doors whose interior --fix found missing: removed or blocked
 }
 
 local config = mwse.loadConfig(CONFIG_NAME, defaultConfig)

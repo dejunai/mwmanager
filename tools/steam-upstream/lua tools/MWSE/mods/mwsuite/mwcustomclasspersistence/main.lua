@@ -8,7 +8,10 @@
     calculates or sets a stat itself and never edits a base-game class.
 
     The race, sex, face and hair accepted in the race menu are saved too (config\savedCharacterLook.json) and
-    picked again, through the menu's own buttons, the first time that menu opens in a later game.
+    picked again, through the menu's own buttons, the first time that menu opens in a later game. So are the name
+    and the birthsign (config\savedCharacterNameSign.json): the name menu opens with the last name typed in
+    (MenuName_NameSpace), and the birthsign menu with the last sign picked (an entry of MenuBirthSign_BirthSignScroll
+    clicked, as the player would).
 
     How the Create Class menu keeps its choices (read from Morrowind.exe; the same in every build, because these
     are element names and record layout, not code addresses):
@@ -284,6 +287,8 @@ end
 
 local LOOK_FILE = "savedCharacterLook"
 local lookApplied   -- once per game, so going back to the menu later keeps what the player chose then
+local NAME_SIGN_FILE = "savedCharacterNameSign"
+local nameApplied, signApplied
 
 local function currentLook()
     local npc = tes3.player and tes3.player.baseObject
@@ -360,7 +365,76 @@ local function onMenuRaceSex(e)
     end)
 end
 
-event.register("loaded", function() lookApplied = nil end)
+local function saveNameSign(key, value)
+    local data = mwse.loadConfig(NAME_SIGN_FILE, {}) or {}
+    data[key] = value
+    mwse.saveConfig(NAME_SIGN_FILE, data)
+end
+
+local function onMenuName(e)
+    if not (settings.enabled and settings.rememberLook and e.newlyCreated) then return end
+    local input = e.element:findChild("MenuName_NameSpace")
+    if not input then return end
+    local saved = (mwse.loadConfig(NAME_SIGN_FILE, {}) or {}).name
+    if not nameApplied and type(saved) == "string" and saved ~= "" then
+        nameApplied = true
+        input.text = saved
+        e.element:updateLayout()
+    end
+    -- the menu closes on OK or Enter: what is in the field then is the name taken
+    e.element:registerBefore("destroy", function()
+        local name = trim(input.text)
+        if name ~= "" then saveNameSign("name", name) end
+    end)
+end
+
+-- the birthsign list's entries: those carrying the sign (or, failing that, showing its name)
+local function signEntry(menu, sign)
+    local scroll = menu:findChild("MenuBirthSign_BirthSignScroll")
+    local found
+    local function walk(el)
+        if found then return end
+        local ok, obj = pcall(el.getPropertyObject, el, "MenuBirthSign_BirthSign")
+        if (ok and obj and obj.id and obj.id:lower() == sign.id:lower()) or (el.text and el.text == sign.name) then
+            found = el
+            return
+        end
+        for _, child in ipairs(el.children or {}) do walk(child) end
+    end
+    if scroll then walk(scroll) end
+    return found
+end
+
+local function onMenuBirthSign(e)
+    if not (settings.enabled and settings.rememberLook and e.newlyCreated) then return end
+    local menu = e.element
+    local id = (mwse.loadConfig(NAME_SIGN_FILE, {}) or {}).birthsign
+    local sign = type(id) == "string" and tes3.findBirthsign and tes3.findBirthsign(id)
+    if not signApplied and sign then
+        signApplied = true
+        timer.delayOneFrame(function()
+            if not menu.visible then return end
+            local entry = signEntry(menu, sign)
+            if entry then
+                entry:triggerEvent("mouseClick")
+                menu:updateLayout()
+                log("Picked the saved birthsign: %s.", sign.id)
+            else
+                logError("Could not pick the saved birthsign: %s is not in the list", sign.id)
+            end
+        end, timer.real)
+    end
+    menu:registerBefore("destroy", function()
+        timer.delayOneFrame(function()
+            local now = tes3.mobilePlayer and tes3.mobilePlayer.birthsign
+            if now then saveNameSign("birthsign", now.id) end
+        end, timer.real)
+    end)
+end
+
+event.register("loaded", function() lookApplied, nameApplied, signApplied = nil, nil, nil end)
+event.register("uiActivated", onMenuName, { filter = "MenuName" })
+event.register("uiActivated", onMenuBirthSign, { filter = "MenuBirthSign" })
 event.register("uiActivated", onMenuChooseClass, { filter = "MenuChooseClass" })
 event.register("uiActivated", onMenuCreateClass, { filter = "MenuCreateClass" })
 event.register("uiActivated", onMenuRaceSex, { filter = "MenuRaceSex" })
@@ -378,9 +452,10 @@ event.register("modConfigReady", function()
         variable = mwse.mcm.createTableVariable({ id = "enabled", table = settings }),
     })
     page:createYesNoButton({
-        label = "Remember race, sex, face and hair",
-        description = "The race, sex, face and hair you accept are picked again in the race menu of your next new game. "
-            .. "You can still change them there.",
+        label = "Remember race, sex, face, hair, name and birthsign",
+        description = "The race, sex, face and hair you accept are picked again in the race menu of your next new game, "
+            .. "the name menu starts with your last name, and the birthsign menu with your last sign. You can still "
+            .. "change them there.",
         variable = mwse.mcm.createTableVariable({ id = "rememberLook", table = settings }),
     })
     template:register()

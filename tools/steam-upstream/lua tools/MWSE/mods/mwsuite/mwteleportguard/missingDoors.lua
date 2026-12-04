@@ -1,5 +1,7 @@
 local log = require("suitelog").info
+local config = require("mwteleportguard.config")
 local stateKey = "mwsuiteMissingDoor"
+local statusKey = "mwsuiteMissingDoors"   -- tes3.player.data: row key -> what was done, for the MCM list
 local blockedLevel = 32767
 local rows, logged = {}, {}
 
@@ -15,6 +17,7 @@ local function cellKey(cell)
 end
 
 local function rowFor(ref)
+    if config.missingDoors == false then return end   -- switched off: every door is put back as it was
     local row = rows[refKey(ref)]
     if not row or not ref.object or ref.object.id:lower() ~= row.id:lower()
         or not ref.cell or cellKey(ref.cell) ~= row.cell:lower() then return end
@@ -79,6 +82,11 @@ local function classify(door, refs)
 end
 
 local function note(row, reason, trim)
+    local data = tes3.player and tes3.player.data
+    if data then
+        data[statusKey] = data[statusKey] or {}
+        data[statusKey][row.source:lower() .. "|" .. row.form] = reason and ("blocked: " .. reason) or "removed"
+    end
     local key = row.source:lower() .. "|" .. row.form .. "|" .. row.destination:lower()
     if logged[key] then return end
     logged[key] = true
@@ -124,6 +132,7 @@ local function refresh()
     for _, ref in ipairs(refs) do
         if ref.object and ref.object.objectType == tes3.objectType.door then
             local row = rowFor(ref)
+            if row and not ref.data then row = nil end   -- can't remember what it changed: left alone
             local saved = row and ref.data[stateKey]
             if saved and saved.kind == "disable" then
                 wanted[ref] = true
@@ -147,8 +156,8 @@ local function refresh()
                             disabled[key] = true
                             local hidden = 0
                             for _, casing in ipairs(trim) do
-                                casing:disable()
-                                if casing.disabled then
+                                if casing.data then casing:disable() end
+                                if casing.disabled and casing.data then
                                     casing.data[stateKey] = { kind = "trim", door = key }
                                     hidden = hidden + 1
                                 end
@@ -164,7 +173,7 @@ local function refresh()
         end
     end
     for _, ref in ipairs(refs) do
-        local saved = ref.data[stateKey]
+        local saved = ref.data and ref.data[stateKey]   -- MWSE gives some references no data table
         if saved and not wanted[ref] and not (saved.kind == "trim" and disabled[saved.door]) then
             restore(ref, saved)
         end
@@ -179,7 +188,7 @@ local function activated(e)
     if e.activator == tes3.player then
         tes3.messageBox("This door is blocked.")
     end
-    if not ref.disabled and not ref.data[stateKey] then
+    if not ref.disabled and ref.data and not ref.data[stateKey] then
         lock(ref)
         note(row, "an activation arrived before the doorway could be inspected")
     end
@@ -226,3 +235,5 @@ end
 event.register(tes3.event.loaded, load)
 event.register(tes3.event.cellChanged, onCellChanged)
 event.register(tes3.event.activate, activated, { priority = 2000 })
+
+return { refresh = refresh, statusKey = statusKey }

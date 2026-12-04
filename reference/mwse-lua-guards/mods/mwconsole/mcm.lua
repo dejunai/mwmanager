@@ -193,12 +193,32 @@ function mcm.build(main)
         .. "\\user_commands.json and " .. store.SCRIPTS .. "\\. Add one below or use alias add <name> <lua>; "
         .. "alias list, alias show, alias rm and alias reload manage them." })
     local devCat = dev:createCategory("User script commands")
+    local snippetParts = {}            -- the snippet fields and button: greyed out until user scripts are on
+    local function off() return not config.userScripts.on end
+    local function setSnippetsOn(on)
+        for _, c in ipairs(snippetParts) do
+            pcall(function()
+                if on then c:enable() return end
+                c:disable()
+                local input = c.elements and c.elements.inputField
+                if input then             -- disable() only greys a text field: stop it taking typing too
+                    local function release(e)
+                        e:unregister(tes3.uiEvent.mouseClick)
+                        for _, child in ipairs(e.children or {}) do release(child) end
+                    end
+                    release(c.elements.border)
+                    tes3ui.acquireTextInput(nil)
+                end
+            end)
+        end
+    end
     local scriptsToggle = devCat:createButton({
         label = "User script commands",
         description = "Lets you save short Lua snippets as console commands. Turning on asks you to confirm the warning first.",
         callback = function(self)
             local function refresh()
                 pcall(function() self:setText(self:getText()) end)
+                setSnippetsOn(config.userScripts.on)
             end
             if config.userScripts.on then
                 guard.run("turn off user script commands", user.setOn, false)
@@ -214,14 +234,18 @@ function mcm.build(main)
     local draft = { name = "", code = "" }
     local editor = dev:createCategory("Add a Lua snippet")
     local function field(id, label, description)
-        return editor:createTextField({ label = label, description = description, variable = var(draft, id),
-            callback = function() end,
+        local f = editor:createTextField({ label = label, description = description, variable = var(draft, id),
+            callback = function() end, checkDisabled = off,
             postCreate = function(self) self.elements.submitButton.visible = false end })
+        snippetParts[#snippetParts + 1] = f
+        return f
     end
     local nameField = field("name", "Command name", "Use 2 to 32 letters, digits or underscores.")
     local codeField = field("code", "Lua snippet", "Enter one line of Lua to run when you invoke the command.")
-    editor:createButton({ label = "Add snippet", buttonText = "Save snippet",
-        description = "Saves and registers the snippet after you enable user script commands. Existing commands are kept.",
+    snippetParts[#snippetParts + 1] = editor:createButton({ label = "Add snippet", buttonText = "Save snippet",
+        description = "Saves and registers the snippet. Turn on user script commands above first: until then these "
+            .. "fields are greyed out. Existing commands are kept.",
+        checkDisabled = off,
         callback = function()
             guard.run("save user snippet", function()
                 local name, code = nameField.elements.inputField, codeField.elements.inputField

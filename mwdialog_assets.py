@@ -404,10 +404,6 @@ class AssetCache:
                 del self._dirty[k]
         return True
 
-    def save(self, force=False):
-        """Write what changed (kept for older callers; the cache is also written as the run goes)."""
-        return self.flush()
-
     def close(self):
         """Write what is left and close; when pruning freed a quarter of the file or more, compact it."""
         self.flush()

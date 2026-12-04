@@ -32,6 +32,16 @@ exposes `--update-saves [N|all]` and `--update-saves-undo`; both are explicit, g
 per-install backups. Full builds now exclude stale Cell Fixes from intermediate scans and journal the new
 `mwteleportguard_doors.json` data file.
 
+## Sync to Conflict Tools `36256a6` (2026-12-03)
+
+`--full` takes plugins that are missing from Data Files out of the load order. MWManager does this before
+`--reenable`, which refuses while such plugins are listed. `--update-saves`, which now also accepts the aliases
+`--unscrew-saves` and `--unfuq-saves`, writes each save's plugin list in the Morrowind.ini order, reads the active
+archives and removes plugins, scripts and objects that no longer exist. After a `--full` run that finds saves,
+MWManager suggests `--update-saves`. The Morrowind.exe check before MWSE core patching now treats a failed process
+listing as "running", as upstream does. Lua: a new Animated Dialogue camera patch, Trainer Log lines for trainers
+that mods add, a doors switch for Teleport Guard, and a tab for each kind of Script Repair.
+
 ## Checkout line-ending policy
 
 Shared Python helpers are checked out with LF through `.gitattributes`, and each

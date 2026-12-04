@@ -110,7 +110,93 @@ onMenuDialog = function(e)
     end
 end
 
+-- Trainer Log writes one line per trainer it knows by ID, so trainers added by other mods get none and the
+-- topics never show for them. For such a trainer, the first line of each of their three trained skills' topics
+-- passes, and its text is rebuilt in Trainer Log's own wording from that trainer's skill and cell.
+local topicSkill, known, carriers = nil, {}, {}
+
+local function skillOfTopic(dialogue)
+    if not topicSkill then
+        topicSkill = {}
+        for skill = 0, 26 do topicSkill["training - " .. tes3.getSkillName(skill):lower()] = skill end
+    end
+    return topicSkill[dialogue.id:lower()]
+end
+
+local function knownTrainers(dialogue)
+    local set = known[dialogue]
+    if not set then
+        set = {}
+        for _, info in pairs(dialogue.info) do
+            if info.actor then set[info.actor.id:lower()] = true end
+            carriers[dialogue] = carriers[dialogue] or info
+        end
+        known[dialogue] = set
+    end
+    return set
+end
+
+-- The engine trains an NPC's three highest skills.
+local function trainedValue(reference, skill)
+    local mobile = reference and reference.mobile
+    if not mobile or not mobile.skills then return nil end
+    local value = mobile.skills[skill + 1].base
+    local higher = 0
+    for i, stat in ipairs(mobile.skills) do
+        if i ~= skill + 1 and (stat.base > value or (stat.base == value and i < skill + 1)) then higher = higher + 1 end
+    end
+    if higher < 3 then return value end
+end
+
+local function unlistedTrainer(reference, dialogue)
+    local base = reference and reference.baseObject
+    local ai = base and base.aiConfig
+    if not ai or not ai.offersTraining or knownTrainers(dialogue)[base.id:lower()] then return nil end
+    return trainedValue(reference, skillOfTopic(dialogue))
+end
+
+-- A trainer who would refuse training (Elone until you are a Blade, low disposition...) does not tell what they teach.
+local function refusesTraining(reference)
+    local refusal = tes3.findDialogue({ type = tes3.dialogueType.service, page = tes3.dialoguePage.service.serviceRefusal })
+    return refusal ~= nil and refusal:getInfo({ actor = reference, context = tes3.dialogueFilterContext.serviceTraining }) ~= nil
+end
+
+local function onInfoFilter(e)
+    if not skillOfTopic(e.dialogue) then return end
+    if not e.passes and unlistedTrainer(e.reference, e.dialogue) and carriers[e.dialogue] == e.info then e.passes = true end
+    if e.passes and refusesTraining(e.reference) then e.passes = false end
+end
+
+local function place(cell)
+    if not cell then return "" end
+    if cell.isInterior then return cell.name or cell.id end
+    local name = cell.name or (cell.region and cell.region.name) or cell.id
+    return string.format("%s (%d,%d)", name, cell.gridX, cell.gridY)
+end
+
+local function onInfoGetText(e)
+    for dialogue, info in pairs(carriers) do
+        if info == e.info then
+            local actor = tes3ui.getServiceActor()
+            local reference = actor and actor.reference
+            local value = unlistedTrainer(reference, dialogue)
+            if not value then return end
+            local skillName = tes3.getSkillName(skillOfTopic(dialogue))
+            if value >= 100 then
+                e.text = string.format("Yes, I am a Master in %s; I can train you to the maximum level of 100. -%s",
+                    skillName, place(reference.cell))
+            else
+                local rank = value < 25 and "a Novice" or value < 50 and "an Apprentice" or value < 75 and "a Journeyman" or "an Expert"
+                e.text = string.format("Yes, I am %s in %s. I can train you up to level %d. -%s",
+                    rank, skillName, value, place(reference.cell))
+            end
+            return
+        end
+    end
+end
+
 function trainerLogUnlock.dialogHooked() return dialogHooked end   -- for tests
+trainerLogUnlock.onInfoFilter, trainerLogUnlock.onInfoGetText = onInfoFilter, onInfoGetText   -- for tests
 
 function trainerLogUnlock.init()
     if not config.trainerLogUnlockEnabled or not config.isTrainerLogActive() then
@@ -126,6 +212,8 @@ function trainerLogUnlock.init()
     end)
 
     event.register(tes3.event.uiActivated, onMenuServiceTraining, { filter = "MenuServiceTraining", priority = -10 })
+    event.register(tes3.event.infoFilter, onInfoFilter)
+    event.register(tes3.event.infoGetText, onInfoGetText)
     logInfo("[mwpluginpatches] Trainer Log topic unlock and training icon scaling patches active.")
 end
 

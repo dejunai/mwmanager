@@ -922,15 +922,10 @@ def mwse_update_outcome(returncode, version_before, version_after):
 
 
 def morrowind_process_running():
-    """True if Morrowind.exe appears to be running. Never tries to stop it."""
-    if os.name != "nt":
-        return False
-    try:
-        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Morrowind.exe", "/NH"],
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return b"morrowind.exe" in (out or b"").lower()
+    """True if Morrowind.exe appears to be running, or Windows could not say (callers are about to write). Never
+    tries to stop it."""
+    names = MP.running_programs(("morrowind.exe",))
+    return names is None or bool(names)
 
 
 def reapply_mwse_core(game_dir, log=print):

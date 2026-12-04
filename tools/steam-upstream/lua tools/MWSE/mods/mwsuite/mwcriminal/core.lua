@@ -586,6 +586,26 @@ function core.blacklistKey(ref)
     return "obj:" .. id
 end
 
+-- only doors and containers lock: the blacklist takes nothing else
+function core.lockable(object)
+    local t = object and object.objectType
+    return t == tes3.objectType.door or t == tes3.objectType.container
+end
+
+-- entries made before that rule (a lantern Shift+activated by mistake): taken off once the objects are loaded
+function core.scrubUnlockableBlacklist()
+    local removed = 0
+    for key in pairs(config.blacklist) do
+        local id = type(key) == "string" and key:match("^obj:(.+)$")
+        local object = id and tes3.getObject(id)
+        if object and not core.lockable(object) then
+            config.blacklist[key] = nil
+            removed = removed + 1
+        end
+    end
+    return removed
+end
+
 function core.isBlacklisted(ref)
     return config.blacklist[core.blacklistKey(ref)] ~= nil or config.blacklist["obj:" .. ref.object.id:lower()] ~= nil
 end

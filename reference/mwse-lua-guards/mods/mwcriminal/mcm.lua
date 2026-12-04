@@ -11,8 +11,8 @@ local template = mwse.mcm.createTemplate({ name = "mwcriminal", onClose = save }
 local page = template:createSideBarPage({
     label = "Settings",
     description = "Sneaking, theft and door locks in one mod. Before turning a switch on, turn off the original mod "
-        .. "it replaces (named in each description). Shift+activate on something adds it to the Blacklist, and "
-        .. "mwcriminal leaves it alone after that.",
+        .. "it replaces (named in each description). Shift+activate on a door or container adds it to the "
+        .. "Blacklist, and mwcriminal leaves it alone after that (anything else activates as usual).",
 })
 
 local function yesNo(parent, id, label, description)
@@ -148,7 +148,7 @@ locks:createSlider({
 local blacklist = template:createPage({ label = "Blacklist" })
 blacklist:createInfo({ text = "Click Remove to take an entry off the list, so mwcriminal handles it again." })
 blacklist:createCategory({
-    label = "Objects mwcriminal ignores (Shift+activate adds one)",
+    label = "Doors and containers mwcriminal ignores (Shift+activate adds one)",
     postCreate = function(self)
         local box = self.elements.subcomponentsContainer
         local keys = {}

@@ -22,7 +22,7 @@ tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }),
 local config = { enabled = ENABLED, noLoadDoorOnPick = SWITCH }
 local lockController = { shouldOpen = function() return true end }
 package.preload["mwcriminal.config"] = function() return config end
-package.preload["mwcriminal.core"] = function() return { scrubHostileCompanionBlacklist = function() return 0 end, rebuildDetectionPlugins = function() end, wrapIntruder = function() return 0 end } end
+package.preload["mwcriminal.core"] = function() return { scrubHostileCompanionBlacklist = function() return 0 end, scrubUnlockableBlacklist = function() return 0 end, rebuildDetectionPlugins = function() end, wrapIntruder = function() return 0 end } end
 package.preload["mwcriminal.interop"] = function() return {} end
 package.preload["mwcriminal.inspectorUI"] = function() return {} end
 package.preload["tauer.modern-lockpicking.services.locks.lockController"] = function() return lockController end

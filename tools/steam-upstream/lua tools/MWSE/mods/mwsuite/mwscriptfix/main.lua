@@ -105,13 +105,30 @@ local function paginate(total, page, size)
     }
 end
 
-local function collectEntries(data)
+-- the MCM's tabs, one per kind of repair: which of a script's repairs (the strings --scriptfix writes) it shows
+local KINDS = {
+    { label = "Sound Fix", keep = function(r) return not r:find("AddItem/RemoveItem", 1, true) end,
+      intro = "These scripts used to restart their sound every frame; %s keeps their own state instead." },
+    { label = "Recursion Loop: Add/Remove Item", keep = function(r) return r:find("AddItem/RemoveItem", 1, true) ~= nil end,
+      intro = "These scripts named their own object in AddItem/RemoveItem. On a container that had no instance of "
+          .. "its own yet, the engine added to every copy of it, found the same container again and ran out of stack "
+          .. "(a crash); %s makes the line act on the running object instead." },
+}
+
+-- keep(repair) -> true for the repairs to show; a script with none of them is left out (nil: all)
+local function collectEntries(data, keep)
     local byPlugin, plugins, entries = {}, {}, {}
     for id, info in pairs(data.scripts) do
-        local owner = type(info) == "table" and info.owner or "?"
-        if not byPlugin[owner] then byPlugin[owner] = {}; plugins[#plugins + 1] = owner end
-        local repairs = type(info) == "table" and type(info.repairs) == "table" and table.concat(info.repairs, "; ") or ""
-        table.insert(byPlugin[owner], id .. (repairs ~= "" and ("  -  " .. repairs) or ""))
+        local list = {}
+        for _, r in ipairs(type(info) == "table" and type(info.repairs) == "table" and info.repairs or {}) do
+            if not keep or keep(tostring(r)) then list[#list + 1] = tostring(r) end
+        end
+        if not keep or #list > 0 then
+            local owner = type(info) == "table" and info.owner or "?"
+            if not byPlugin[owner] then byPlugin[owner] = {}; plugins[#plugins + 1] = owner end
+            local repairs = table.concat(list, "; ")
+            table.insert(byPlugin[owner], id .. (repairs ~= "" and ("  -  " .. repairs) or ""))
+        end
     end
     table.sort(plugins, function(a, b) return a:lower() < b:lower() end)
     for _, owner in ipairs(plugins) do
@@ -222,17 +239,9 @@ end
 -- a read-only MCM page: the scripts the patch repaired, by plugin (nothing to set)
 -- Plugin names are MCM Category headers again (headerColor + font 1), as they were before paging,
 -- so they stay distinct from the body Info used for the sound/script lines.
-local function registerMcm()
-    local template = mwse.mcm.createTemplate({ name = "mwscriptfix" })
-    local page = template:createPage({ label = "Repaired sound scripts" })
-    local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
-    if not (ok and type(data) == "table" and type(data.scripts) == "table") then
-        page:createInfo({ text = "No sound scripts are repaired yet. mwdialog_check --scriptfix (or --fix) builds "
-            .. PATCH .. ", and this page lists what it repaired." })
-        template:register()
-        return
-    end
-    local entries, plugins = collectEntries(data)
+local function addPage(template, data, kind)
+    local page = template:createPage({ label = kind.label })
+    local entries, plugins = collectEntries(data, kind.keep)
     local total = #entries
     local currentPage = 1
     local pageInfo, prevBtn, nextBtn, listHost
@@ -269,9 +278,9 @@ local function registerMcm()
         end)
     end
 
-    page:createInfo({ text = string.format("%d script(s) in %d plugin(s), built %s. These scripts used to restart "
-        .. "their sound every frame; %s keeps their own state instead. %s", total, #plugins, tostring(data.built or "?"),
-        PATCH, tes3.findGlobal("MWSF_Epoch") and "The patch is active." or "The patch is NOT active in this game.") })
+    page:createInfo({ text = string.format("%d script(s) in %d plugin(s), built %s. " .. kind.intro .. " %s", total,
+        #plugins, tostring(data.built or "?"), PATCH,
+        tes3.findGlobal("MWSF_Epoch") and "The patch is active." or "The patch is NOT active in this game.") })
     pageInfo = page:createInfo({ text = nav().label })
     prevBtn = page:createButton({
         buttonText = "Previous",
@@ -293,6 +302,18 @@ local function registerMcm()
         postCreate = function() apply() end,
     })
     apply()
+end
+
+local function registerMcm()
+    local template = mwse.mcm.createTemplate({ name = "mwscriptfix" })
+    local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
+    if not (ok and type(data) == "table" and type(data.scripts) == "table") then
+        template:createPage({ label = "Script Repairs" }):createInfo({ text = "No scripts are repaired yet. "
+            .. "mwdialog_check --scriptfix (or --fix) builds " .. PATCH .. ", and these pages list what it repaired." })
+        template:register()
+        return
+    end
+    for _, kind in ipairs(KINDS) do addPage(template, data, kind) end
     template:register()
 end
 
@@ -307,6 +328,7 @@ return {
     SOUND_INDENT = SOUND_INDENT,
     paginate = paginate,
     collectEntries = collectEntries,
+    KINDS = KINDS,
     pageGroups = pageGroups,
     formatPageText = formatPageText,
 }

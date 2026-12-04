@@ -346,3 +346,46 @@ def test_a_target_in_a_game_install_refuses_while_the_game_runs(proj, capsys, ma
     assert not target.exists()
     assert dep.main(argv, probe=lambda: [], **kw) == 0
     assert (target / "vortex_tidy.py").is_file()
+
+
+def test_a_target_refuses_while_a_tool_there_holds_its_lock(proj, capsys):
+    """A tool running from the target would load new modules mid-run: deploy waits for it."""
+    import mwdialog_paths as MP
+    p, dep, tmp = proj
+    game = tmp / "Morrowind"
+    put(game / "Morrowind.exe", b"MZ")
+    target = game / "conflict-tools"
+    target.mkdir()
+    lock = target / "mwdialog.lock"
+    lock.write_bytes(bytes(1))
+    argv = [str(target), "--backups", str(tmp / "bk")]
+    kw = {"project": str(p), "ini": str(p / "deploy.ini"), "probe": lambda: []}
+    with open(lock, "r+b") as held:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert MP.lock_in_use(str(lock))
+        assert dep.main(argv, **kw) == 1
+        assert "conflict tool is running" in capsys.readouterr().err
+        assert not (target / "vortex_tidy.py").exists()
+        if os.name == "nt":
+            held.seek(0)
+            msvcrt.locking(held.fileno(), msvcrt.LK_UNLCK, 1)
+    assert not MP.lock_in_use(str(lock))
+    assert dep.main(argv, **kw) == 0
+    assert (target / "vortex_tidy.py").is_file()
+
+
+def test_an_unknown_process_list_counts_as_running(monkeypatch):
+    """Writers ask before writing; when Windows can't list programs, they must refuse, not guess."""
+    import mwdialog_paths as MP
+    import vortex_tidy as vt
+    dep = load()
+    monkeypatch.setattr(MP, "running_programs", lambda prefixes: None)
+    assert vt.morrowind_process_running() is True
+    assert dep.busy() and "could not list" in dep.busy()[0]
+    monkeypatch.setattr(MP, "running_programs", lambda prefixes: [])
+    assert vt.morrowind_process_running() is False and dep.busy() == []

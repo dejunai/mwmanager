@@ -112,24 +112,31 @@ class IncompatibleWorkflow(unittest.TestCase):
         game_dirs = [self.data.parent, other_game]
         seen = []
 
-        def update(_plugins, data_dir, game_dir, count, dry_run=False):
+        def update(plugins, data_dir, game_dir, count, dry_run=False, archives=()):
             with workflow_safety.mutation_lock(self.manager, game_dir):
-                seen.append((Path(data_dir), Path(game_dir), count, dry_run, saves.SAVES_BACKUP))
+                seen.append((Path(data_dir), Path(game_dir), count, dry_run, saves.SAVES_BACKUP,
+                             [name for name, _path in plugins]))
             return 0
 
+        for name in ("A.esm", "B.esp"):
+            self.plugin(self.data / name, [])
+        self.ini.write_text("[Game Files]\nGameFile0=B.esp\nGameFile1=A.esm\n", encoding="cp1252")
+        resolved = [(name, str(self.data / name)) for name in ("A.esm", "B.esp")]
         original_backup = saves.SAVES_BACKUP
-        with mock.patch.object(self.scanner, "resolve", return_value=([], [], [])), \
+        with mock.patch.object(self.scanner, "resolve", return_value=(resolved, [], [])), \
                 mock.patch.object(saves, "update_saves", side_effect=update):
-            for game_dir in game_dirs:
+            for game_dir, switch in zip(game_dirs, ("--update-saves", "--unscrew-saves")):
                 data_dir = game_dir / "Data Files"
                 self.assertEqual(self.scanner.main(
-                    [str(data_dir), "--update-saves", "all", "--no-vortex", "--no-sounds"]), 0)
+                    [str(data_dir), switch, "all", "--no-vortex", "--no-sounds"]), 0)
 
         self.assertEqual(len(seen), 2)
         self.assertEqual([entry[2] for entry in seen], [None, None])
         self.assertEqual([entry[4] for entry in seen],
                          [os.path.join("saves", self.scanner.MP.game_key(game_dir))
                           for game_dir in game_dirs])
+        # a save's plugin list follows Morrowind.ini; without one, the resolved order is used
+        self.assertEqual([entry[5] for entry in seen], [["B.esp", "A.esm"], ["A.esm", "B.esp"]])
         self.assertEqual(saves.SAVES_BACKUP, original_backup)
         with mock.patch.object(self.scanner, "resolve", return_value=([], [], [])), \
                 mock.patch.object(saves, "undo") as undo:

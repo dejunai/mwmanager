@@ -1,16 +1,16 @@
 {
   "paths_note": "<Steam Morrowind> is the Steam Morrowind install root; snapshot and working paths are relative to the MWManager folder.",
-  "synced_at": "2026-12-03 (America/Los_Angeles); Conflict Tools d5f88d4",
+  "synced_at": "2026-12-03 (America/Los_Angeles); Conflict Tools 36256a6",
   "tracked_tools": [
     {
       "name": "dialog scanner / manager core",
       "source": "<morrowind-conflict-tools>\\mwdialog_check.py",
       "snapshot": "tools\\steam-upstream\\mwdialog_check.py",
       "working": "mwdialog_check.py",
-      "working_copy_action": "upstream verbatim (conflict-tools d5f88d4)",
-      "source_sha256": "8b0f274eede78a16b943c2515baebd6bc162c6854f20678773bd8cb0a4d42677",
-      "snapshot_sha256": "8b0f274eede78a16b943c2515baebd6bc162c6854f20678773bd8cb0a4d42677",
-      "working_sha256": "8b0f274eede78a16b943c2515baebd6bc162c6854f20678773bd8cb0a4d42677",
+      "working_copy_action": "upstream verbatim (conflict-tools 36256a6)",
+      "source_sha256": "83697b8542d0dc618c2d6a89f2db099595f5679d5b14441327d1a7047c8ea5e6",
+      "snapshot_sha256": "83697b8542d0dc618c2d6a89f2db099595f5679d5b14441327d1a7047c8ea5e6",
+      "working_sha256": "83697b8542d0dc618c2d6a89f2db099595f5679d5b14441327d1a7047c8ea5e6",
       "working_matches_upstream": true,
       "extension": [
         "mwmanager.py",
@@ -25,10 +25,10 @@
       "source": "<morrowind-conflict-tools>\\mwdialog_assets.py",
       "snapshot": "tools\\steam-upstream\\mwdialog_assets.py",
       "working": "mwdialog_assets.py",
-      "working_copy_action": "upstream verbatim (conflict-tools d5f88d4)",
-      "source_sha256": "6fd7f55565dfd71e50727142c226d72cd0a012d79097b54610cd7e43eeca1d43",
-      "snapshot_sha256": "6fd7f55565dfd71e50727142c226d72cd0a012d79097b54610cd7e43eeca1d43",
-      "working_sha256": "6fd7f55565dfd71e50727142c226d72cd0a012d79097b54610cd7e43eeca1d43",
+      "working_copy_action": "upstream verbatim (conflict-tools 36256a6)",
+      "source_sha256": "77f8af9b0aec0c49c95d5326b31ecd9a752eda1f993dab6ed7f24d5a0792045d",
+      "snapshot_sha256": "77f8af9b0aec0c49c95d5326b31ecd9a752eda1f993dab6ed7f24d5a0792045d",
+      "working_sha256": "77f8af9b0aec0c49c95d5326b31ecd9a752eda1f993dab6ed7f24d5a0792045d",
       "working_matches_upstream": true,
       "extension": [
         "mwmanager_assets_ext.py"
@@ -39,10 +39,10 @@
       "source": "<morrowind-conflict-tools>\\vortex_tidy.py",
       "snapshot": "tools\\steam-upstream\\vortex_tidy.py",
       "working": "vortex_tidy.py",
-      "working_copy_action": "upstream verbatim (conflict-tools d5f88d4)",
-      "source_sha256": "88bf5f14dce433f5ae45b7726ecb5eb9f4076c23256429f70b10ef3a5adf9efb",
-      "snapshot_sha256": "88bf5f14dce433f5ae45b7726ecb5eb9f4076c23256429f70b10ef3a5adf9efb",
-      "working_sha256": "88bf5f14dce433f5ae45b7726ecb5eb9f4076c23256429f70b10ef3a5adf9efb",
+      "working_copy_action": "upstream verbatim (conflict-tools 36256a6)",
+      "source_sha256": "a46f771744d83f95f79c053bac3f665d4fc48ecf68b76894e65c277ea77dbbfe",
+      "snapshot_sha256": "a46f771744d83f95f79c053bac3f665d4fc48ecf68b76894e65c277ea77dbbfe",
+      "working_sha256": "a46f771744d83f95f79c053bac3f665d4fc48ecf68b76894e65c277ea77dbbfe",
       "working_matches_upstream": true,
       "extension": [
         "mwmanager_tidy_ext.py",
@@ -87,10 +87,10 @@
       "source": "<morrowind-conflict-tools>\\mwdialog_paths.py",
       "snapshot": "tools\\steam-upstream\\mwdialog_paths.py",
       "working": "mwdialog_paths.py",
-      "working_copy_action": "upstream verbatim (conflict-tools d5f88d4)",
-      "source_sha256": "fd6b1737ced52dbee954dfcb6043c0e7b3a96814becd2d75ec513ffb9a6b5018",
-      "snapshot_sha256": "fd6b1737ced52dbee954dfcb6043c0e7b3a96814becd2d75ec513ffb9a6b5018",
-      "working_sha256": "fd6b1737ced52dbee954dfcb6043c0e7b3a96814becd2d75ec513ffb9a6b5018",
+      "working_copy_action": "upstream verbatim (conflict-tools 36256a6)",
+      "source_sha256": "9683dd8580c72e02a95e795b59b0bc4e8d9b593ae1ed963aa6cef78ad2cc9eb8",
+      "snapshot_sha256": "9683dd8580c72e02a95e795b59b0bc4e8d9b593ae1ed963aa6cef78ad2cc9eb8",
+      "working_sha256": "9683dd8580c72e02a95e795b59b0bc4e8d9b593ae1ed963aa6cef78ad2cc9eb8",
       "working_matches_upstream": true
     },
     {
@@ -263,10 +263,10 @@
       "source": "<morrowind-conflict-tools>\\mwdialog_saves.py",
       "snapshot": "tools\\steam-upstream\\mwdialog_saves.py",
       "working": "mwdialog_saves.py",
-      "working_copy_action": "upstream verbatim (conflict-tools d5f88d4)",
-      "source_sha256": "6a24dcd066fc16540cd2c714ba5b48cd938260d720394dae7988ed479d309e80",
-      "snapshot_sha256": "6a24dcd066fc16540cd2c714ba5b48cd938260d720394dae7988ed479d309e80",
-      "working_sha256": "6a24dcd066fc16540cd2c714ba5b48cd938260d720394dae7988ed479d309e80",
+      "working_copy_action": "upstream verbatim (conflict-tools 36256a6)",
+      "source_sha256": "c71b1b58d83da721292d4d93885e0d5f64d71f376948b02f70b5d47d44f5a83d",
+      "snapshot_sha256": "c71b1b58d83da721292d4d93885e0d5f64d71f376948b02f70b5d47d44f5a83d",
+      "working_sha256": "c71b1b58d83da721292d4d93885e0d5f64d71f376948b02f70b5d47d44f5a83d",
       "working_matches_upstream": true
     },
     {
@@ -373,5 +373,5 @@
   "tracked_assets": [],
   "snapshot_file_list": "tools\\steam-upstream\\COPY_MANIFEST.json",
   "upstream_repo": "github.com/dejunai/morrowind-conflict-tools",
-  "upstream_commit": "d5f88d4"
+  "upstream_commit": "36256a6"
 }

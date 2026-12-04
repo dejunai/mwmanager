@@ -221,4 +221,8 @@ nameField.elements.inputField.text = "another"
 codeField.elements.inputField.text = "return true"
 save.data.callback()
 assert(savedCommands.another == nil and messages[#messages]:find("commands are off", 1, true))
+-- greyed out until user scripts are on: the fields and the button are built disabled while it's off
+assert(nameField.data.checkDisabled() and codeField.data.checkDisabled() and save.data.checkDisabled())
+config.userScripts.on = true
+assert(not nameField.data.checkDisabled() and not save.data.checkDisabled())
 ''')

@@ -149,6 +149,7 @@ def full_reset(args, game_dir):
         major-master deployment set aside for a conflict (Siege at Firemoth with Tamriel Rebuilt), which stays off
       - the [Order] rules --cell-conflicts added are taken out of the rules file
       - the stand-in files the asset check made are removed (the asset check makes what's still needed)
+      - plugins the load order lists that aren't in Data Files are taken out: --full works on the files there now
     (Our generated patches need nothing: --fix and --multipatch always rebuild them from scratch.)
     The auto-merge is undone as the step before this one."""
     rec = read_disabled(game_dir)
@@ -168,9 +169,15 @@ def full_reset(args, game_dir):
     print(f"  [Order] rules from earlier --cell-conflicts runs removed: {len(earlier)}")
     print(f"  stand-in files from earlier asset checks removed: {'yes' if has_gen else 'none recorded'}")
     print(f"  rebuilt-interior choices from earlier --cell-conflicts runs removed: {len(read_cell_winners(game_dir))}")
+    lookup = index_dir(os.path.abspath(args.data_dir))
+    order = read_load_order(args) or []
+    gone = [n for n in order if n.lower() not in lookup]
+    print(f"  plugins in the load order but not in Data Files, taken out: {', '.join(gone) or 'none'}")
     if args.dry_run:
         print("  (dry run: nothing changed)")
         return 0
+    if gone:     # first: --reenable refuses while the load order lists plugins Data Files lacks
+        write_load_order(game_dir, [n for n in order if n.lower() in lookup], "--full (not in Data Files)")
     if back:
         main([args.data_dir, "--reenable", *back] + (["--ini", args.ini] if args.ini else []))
     if earlier:
@@ -512,7 +519,12 @@ def run_save_update(args, plugins=None):
                 print(f"--update-saves: expected a number of saves or 'all', not {args.update_saves!r}",
                       file=sys.stderr)
                 return 2
-            return saves.update_saves(plugins, data_dir, game_dir, count, dry_run=args.dry_run)
+            # a save's plugin list must match the order the game loads (Morrowind.ini)
+            lookup = index_dir(data_dir)
+            game = [(os.path.basename(lookup[n.lower()]), lookup[n.lower()])
+                    for n in ini_game_files(default_ini(args)) if n.lower() in lookup]
+            return saves.update_saves(game or plugins, data_dir, game_dir, count, dry_run=args.dry_run,
+                                      archives=active_archives(args))
     except RuntimeError as exc:
         print(f"--update-saves: {exc}", file=sys.stderr)
         return 2
@@ -1329,9 +1341,12 @@ def _main(argv=None):
                     help="with --merge-plan: at most N plugins per merge (small patches aren't capped)")
     saves = ap.add_argument_group("saved games")
     save_action = saves.add_mutually_exclusive_group()
-    save_action.add_argument("--update-saves", nargs="?", const="15", metavar="N|all",
+    save_action.add_argument("--update-saves", "--unscrew-saves", "--unfuq-saves", dest="update_saves",
+                             nargs="?", const="15", metavar="N|all",
                              help="after load-order changes, report or repair recent saves for renamed patches, "
-                                  "changed plugin sizes, Cell Fixes deletions and new ScriptFix locals; originals "
+                                  "changed plugin sizes, Cell Fixes deletions, new ScriptFix locals, and plugins, "
+                                  "scripts and objects that are gone; each save's plugin list follows the "
+                                  "Morrowind.ini load order. Originals "
                                   "are backed up under MWManager\\backups, and --update-saves-undo restores them. "
                                   "N saves (default 15) or all; --dry-run only reports")
     save_action.add_argument("--update-saves-undo", action="store_true",
@@ -1648,7 +1663,12 @@ def _main(argv=None):
     if args.play_anyway:
         args.play = True
     if args.full:
-        return run_full(args)
+        rc = run_full(args)
+        saves_dir = os.path.join(os.path.dirname(os.path.abspath(args.data_dir)), "Saves")
+        if rc in (None, 0, 1) and not args.dry_run and os.path.isdir(saves_dir) \
+                and any(n.lower().endswith(".ess") for n in os.listdir(saves_dir)):
+            print("\nSaved games found: running --update-saves is recommended, so they match the new load order.")
+        return rc
     if getattr(args, "longpaths_undo", False):
         dd = os.path.abspath(args.data_dir)
         return longpaths_module().undo(os.path.dirname(dd), dd, sys.modules[__name__])
