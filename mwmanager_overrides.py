@@ -1526,7 +1526,8 @@ def _main(argv=None):
         # Keep the user's independent full load order across catalog initialization, which resets its
         # bootstrap order to the three canonical ESMs. An explicit --plugins list is authoritative.
         prior_order = list(args.plugins or [])
-        if not prior_order and os.path.isfile(LOAD_ORDER_PATH):
+        prior_order_is_explicit = bool(prior_order)
+        if not prior_order_is_explicit and os.path.isfile(LOAD_ORDER_PATH):
             with open(LOAD_ORDER_PATH, "r", encoding="utf-8", errors="replace") as stream:
                 prior_order = [line.strip() for line in stream
                                if line.strip() and not line.lstrip().startswith(";")]
@@ -1550,6 +1551,12 @@ def _main(argv=None):
         except Exception as exc:
             print(f"--init: core add-on download scan failed: {exc}", file=sys.stderr)
         lookup = index_dir(os.path.abspath(args.data_dir))
+        if not prior_order_is_explicit:
+            # The saved order can outlive the last generated patches after a rollback.
+            # Initialization rebuilds those patches; keep missing third-party plugins visible.
+            prior_order = [name for name in prior_order
+                           if name.lower() in lookup
+                           or not (is_our_patch(name) or name.lower() == AUTO_MERGE_NAME.lower())]
         shipped_esps = [os.path.basename(lookup[name.lower()])
                         for name in OFFICIAL_BASE_GAME_ESPS if name.lower() in lookup]
         from core_addons import configured_master_names

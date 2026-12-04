@@ -31,6 +31,10 @@ class WorkflowLogicTests(unittest.TestCase):
                 (data / name).touch()
             with use_manager_dir(str(root / "manager")), ExitStack() as mocks:
                 scanner = compose()
+                order = Path(scanner.LOAD_ORDER_PATH)
+                order.parent.mkdir(parents=True, exist_ok=True)
+                order.write_text("\n".join([*core, scanner.PATCH_NAME, scanner.PLACE_PATCH_NAME]),
+                                 encoding="utf-8")
                 for name, result in (("_install_ledger", True), ("initialize_manager", (0, core)),
                                      ("install_mwse_lua_guards", 0), ("lint_installed_core_mwse", None),
                                      ("post_init_data_files_maintenance", 0), ("refresh_init_catalog", 0),
