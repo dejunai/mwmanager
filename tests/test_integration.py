@@ -722,6 +722,17 @@ class TidySteps(unittest.TestCase):
         _issues, again = assets.check_folder(str(root), self.t._scanner, str(self.data), set())
         self.assertFalse([f for f in again if f[0] == "splash"])                     # nothing left to do
 
+    def test_staged_splash_jpeg_has_only_the_splash_repair(self):
+        root = self.staging / "ModA-1-1-0"
+        splash = root / "Splash" / "load.jpg"
+        nested = root / "Splash" / "Custom" / "scripted.jpg"
+        mk(splash, b"image")
+        mk(nested, b"image")
+        assets = self.t._scanner.asset_health_module()
+        _issues, fixes = assets.check_folder(str(root), self.t._scanner, str(self.data), set())
+        self.assertEqual([(kind, Path(full)) for kind, full, _rel, _job in fixes
+                          if Path(full) in {splash, nested}], [("splash", splash)])
+
     def test_staged_png_and_jpeg_become_dds_or_tga_with_the_texture_repairs(self):
         root = self.staging / "ModA-1-1-0"
         texture, page, shot = root / "Textures" / "ring.png", root / "BookArt" / "page.jpg", root / "shot.png"

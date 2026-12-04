@@ -734,20 +734,20 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None, progress_c
                                              "the mod Off/broken tree; stand-in video deployed"))
                 fixes.append(("broken", full, rel, "damaged Bink video"))
     # PNG/JPEG: neither the engine nor a BSA takes them. Converted like the other texture repairs, to DDS under
-    # Textures and TGA under BookArt, Icons and Splash. Only there: elsewhere (Extras, fomod images, docs) nothing
-    # would load them. One a Lua script names (MWSE and its MCM read PNG) stays as it is, loose, out of any BSA.
+    # Textures and TGA under BookArt and Icons. The upstream splash rules already handle Splash.
+    # Elsewhere (Extras, fomod images, docs) nothing would load them. Images named by Lua stay loose.
     lua_text = None
     for dp, ds, fs in os.walk(root):
         rel_dir = os.path.relpath(dp, root)
         if rel_dir == ".":
             ds[:] = [d for d in ds if d.casefold() in IMAGE_ASSET_DIRS]
             continue
+        if rel_dir.casefold().split(os.sep)[0] == "splash":
+            ds[:] = []
+            continue
         dds_stems = {os.path.splitext(fn)[0].casefold() for fn in fs if fn.lower().endswith(".dds")}
-        splash = rel_dir.casefold().split(os.sep)[0] == "splash"
         for fn in fs:
             stem, ext = os.path.splitext(fn)
-            if splash and ext.lower() == ".tga":
-                continue                     # the splash list may be read by name: its TGA stays beside a DDS
             if ext.lower() in (".tga", ".bmp") and stem.casefold() in dds_stems:
                 # the engine loads the .dds whenever a .tga/.bmp of that name is asked for: this file is never used
                 rel = os.path.relpath(os.path.join(dp, fn), root)
