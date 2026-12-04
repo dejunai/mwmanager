@@ -1686,8 +1686,9 @@ def assets_apply(args, ares, moved_mods=()):
         result = _upstream_assets_apply(args, ares, moved_mods)
         _write_package_asset_bug_reports(ares)
         try:
-            with _stand_ins_from_game(GAME_DATA_FILES or ares.get("data_dir")):   # copied when first needed
-                ops = resolve_missing_assets(args.staging, sorted(ares["mods"]), ares["data_dir"],
+            data = ares["data_dir"]
+            with _stand_ins_from_game(GAME_DATA_FILES or MS.data_path_of(data)):
+                ops = resolve_missing_assets(args.staging, sorted(ares["mods"]), data,
                                              ah.shared_cache(game_dir))
             for plugin, operations in ops.items():
                 by_plugin.setdefault(plugin, []).extend(operations)
@@ -1790,6 +1791,8 @@ def resolve_missing_assets(staging, mods, data_dir, cache):
        major master);
     3. kept in Data Files\\Off: put back through write_generated, journaled for rollback;
     4. else a stand-in in the package, flagged in the asset cache (GENERATED_KEY) so a real file replaces it.
+    A StagedData view checks staging and the read-only BSA sources. Defer unresolved assets to the live
+    check so a generated stand-in cannot overwrite a real asset that is already deployed.
     A package that ships a file another package got a stand-in for removes that stand-in.
     Prints one line per resolution; returns {package: [Tidy journal operations]}."""
     m = _scanner
@@ -1821,8 +1824,9 @@ def resolve_missing_assets(staging, mods, data_dir, cache):
         cache.delete(key)
 
     data_bsas = None
-    off_root = os.path.normcase(os.path.join(os.path.abspath(data_dir), "Off")) + os.sep
-    find = m._kept_asset_finder(data_dir)
+    staged = isinstance(data_dir, MS.StagedData)
+    off_root = None if staged else os.path.normcase(os.path.join(os.path.abspath(data_dir), "Off")) + os.sep
+    find = None if staged else m._kept_asset_finder(data_dir)
     to_restore, to_build = [], []
     for name in mods:
         own, plugins = shipped.get(name, (set(), []))
@@ -1837,12 +1841,17 @@ def resolve_missing_assets(staging, mods, data_dir, cache):
             if key in own:
                 continue
             cands = _asset_candidates(rel)
-            if any(os.path.isfile(os.path.join(data_dir, c)) for c in cands):
+            if not staged and any(os.path.isfile(os.path.join(data_dir, c)) for c in cands):
                 counts["data"] += 1
                 continue
             if data_bsas is None:
-                data_bsas = set().union(*[_bsa_keys(os.path.join(data_dir, f), m) for f in os.listdir(data_dir)
-                                          if f.lower().endswith(".bsa")]) if os.path.isdir(data_dir) else set()
+                archives = []
+                if staged:
+                    archives = data_dir.bsas()
+                elif os.path.isdir(data_dir):
+                    archives = [os.path.join(data_dir, name) for name in os.listdir(data_dir)
+                                if name.lower().endswith(".bsa")]
+                data_bsas = set().union(*(_bsa_keys(path, m) for path in archives))
             if key in data_bsas:
                 counts["data"] += 1
                 continue
@@ -1851,11 +1860,19 @@ def resolve_missing_assets(staging, mods, data_dir, cache):
                 counts["batch"] += 1
                 details.append(f"batch     {rel} ({why}): shipped by {other}")
                 continue
-            kept = next((c for c in cands if (h := find(c)) and os.path.normcase(h[1]).startswith(off_root)), None)
+            if staged and any(data_dir.exists(c) for c in cands):
+                counts["data"] += 1
+                continue
+            kept = next((c for c in cands if (h := find(c)) and os.path.normcase(h[1]).startswith(off_root)),
+                        None) if find else None
             if kept:
                 to_restore.append((name, kept, why))
                 continue
-            to_build.append((name, cands[0], why))
+            if staged:
+                counts["deferred"] += 1
+                details.append(f"deferred  {rel} ({why}): check the deployed files after installation")
+            else:
+                to_build.append((name, cands[0], why))
 
     if to_restore:
         log = []
@@ -1888,8 +1905,9 @@ def resolve_missing_assets(staging, mods, data_dir, cache):
         with open(os.path.join(OUTPUT_DIR, MISSING_ASSETS_REPORT), "a", encoding="utf-8") as f:
             f.write(f"\n{time.strftime('%Y-%m-%d %H:%M')}  {', '.join(mods)}\n")
             f.writelines(f"  {line}\n" for line in details)
-    lines = {"data": "already in Data Files",               # each line fits Tidy's 115-column wrap
+    lines = {"data": "already available to staging" if staged else "already in Data Files",
              "batch": "shipped by another package of this batch",
+             "deferred": f"to check after deployment ({MISSING_ASSETS_REPORT})",
              "off": "restored from Data Files\\Off (rollback undoes it)",
              "stand_in": f"stand-in(s) built, flagged as generated ({MISSING_ASSETS_REPORT})",
              "replaced": "earlier stand-in(s) removed: this package ships the real file"}

@@ -76,6 +76,26 @@ class MissingAssetsAtStaging(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("1 already in Data Files", lines[0])
 
+    def test_staged_view_does_not_read_or_restore_live_loose_assets(self):
+        from mwdialog_staged import StagedData
+        rel = Path("Icons", "m", "coat.dds")
+        live = self.data / rel
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"live loose file")
+        kept = self.data / "Off" / rel
+        kept.parent.mkdir(parents=True)
+        kept.write_bytes(b"kept loose file")
+        self.book("Cyr", "m\\coat.dds")
+        view = StagedData(self.staging, self.game)
+        ops = self.t.resolve_missing_assets(str(self.staging), ["Cyr"], view, self.cache)
+        self.assertEqual(ops, {})
+        self.assertFalse((self.staging / "Cyr" / rel).exists())
+        report = (self.manager / "outputs" / "mwmanager_missing_assets.txt").read_text(encoding="utf-8")
+        self.assertIn("deferred", report)
+        self.assertIn("coat.dds", report)
+        self.assertEqual(live.read_bytes(), b"live loose file")
+        self.assertEqual(kept.read_bytes(), b"kept loose file")
+
     def test_asset_shipped_by_another_package_of_the_batch(self):
         self.book("Cyr", "m\\coat.tga")
         td = self.staging / "Tamriel_Data" / "Icons" / "m" / "coat.dds"
