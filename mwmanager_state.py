@@ -656,6 +656,8 @@ def _journal_moves_back(game_dir, moves):
 def write_generated(data_dir, game_dir, items, log):
     """Put missing files in place: the real file kept in Off or staging when there is one, else a stand-in.
     Records them for both --remove-generated and install rollback; never stops --full."""
+    from mwdialog_generated import _bsa_generated_source, _copy_generated
+
     rec_path = output_file(GENERATED_RECORD)
     made = []
     owner = {}
@@ -679,12 +681,15 @@ def write_generated(data_dir, game_dir, items, log):
                 item = (rel, why, hit[1]) + tuple(item[3:])  # copied below, recorded like any generated file
         resolved.append(item)
     _journal_moves_back(game_dir, moved_back)
-    items = resolved
-    for item in items:
+    items = []
+    for item in resolved:
         rel, _why, source = (item + (None,))[:3]
+        bsa = _bsa_generated_source(source)
+        orphaned = source and not bsa and os.sep + ".orphaned" + os.sep in os.fspath(source).lower()
         full = os.path.join(data_dir, rel)
-        if not os.path.exists(full) and not (source and os.sep + ".orphaned" + os.sep in source.lower()):
+        if not os.path.exists(full) and not orphaned:
             pending.append((rel, full))
+        items.append((item, bsa, orphaned))
     install_ledger = ledger_run = None
     if pending:
         import mwmanager_journal
@@ -692,24 +697,24 @@ def write_generated(data_dir, game_dir, items, log):
         if not install_ledger.has_baseline():
             raise RuntimeError("generated files require a game baseline so rollback can remove them")
         ledger_run = install_ledger.start_run("mwmanager.py", {"operation": "generate missing assets"})
-    for item in items:
+    for item, bsa, orphaned in items:
         rel, why, source = (item + (None,))[:3]
         owner[rel.lower()] = item[3] if len(item) > 3 and item[3] else ""
         full = os.path.join(data_dir, rel)
         if os.path.exists(full):
             continue
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        if source and os.sep + ".orphaned" + os.sep in source.lower():
+        if orphaned:
             os.replace(source, full)                       # a move back, not a new file: not recorded
             log.append(("Data Files", f"'{rel}' ({why}) had been moved to .Orphaned", "moved it back"))
             continue
-        if source and os.path.basename(source).lower().startswith("mwmanager_dummy"):
+        if source and not bsa and os.path.basename(source).lower().startswith("mwmanager_dummy"):
             shutil.copy2(source, full)                     # a stand-in model under the name the record expects
             log.append(("Data Files", f"'{rel}' is needed by {why} but doesn't exist",
                         f"put a copy of {os.path.basename(source)} there (the plugin is unchanged)"))
         elif source:
-            shutil.copy2(source, full)
-            log.append(("Data Files", f"'{rel}' ({why}) wasn't deployed", f"copied it from {source}"))
+            note = _copy_generated(full, source, replacing=False)
+            log.append(("Data Files", f"'{rel}' ({why}) wasn't deployed", note))
         else:
             with open(full, "wb") as f:
                 f.write(stand_in_bytes(rel))

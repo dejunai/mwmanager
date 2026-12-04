@@ -306,6 +306,24 @@ class BackupsStayOutOfTheGame(unittest.TestCase):
         self.assertTrue(staged.exists())                      # copied, the staged file stays
         self.assertTrue(vanilla.is_file())                    # a stand-in, not a stop
 
+    def test_missing_asset_is_copied_from_a_bsa_and_journaled(self):
+        import mwmanager_journal
+
+        archive = self.data / "Source.bsa"
+        archive.write_bytes(b"HEADER" + b"texture bytes" + b"other files")
+        journal = mwmanager_journal.Journal(self.manager / "journal")
+        journal.capture_baseline(self.game)
+        destination = self.data / "Textures" / "missing.dds"
+        rel = os.path.join("Textures", "missing.dds")
+        source = ("bsa", str(archive), 6, 13, "Textures/original.dds")
+        made = self.m.write_generated(str(self.data), str(self.game),
+                                      [(rel, "model texture", source, "Sample.esp")], [])
+        self.assertEqual(made, [rel])
+        self.assertEqual(destination.read_bytes(), b"texture bytes")
+        steps = journal.plan_rollback(self.game)["steps"]
+        self.assertIn(("delete", "Data Files/Textures/missing.dds"),
+                      {(step["op"], step["path"]) for step in steps})
+
     def test_repaired_asset_is_logged_and_restored_by_rollback(self):
         import mwmanager_journal
         asset = self.data / "textures" / "repaired.dds"
