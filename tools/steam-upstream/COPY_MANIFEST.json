@@ -1,5 +1,5 @@
 {
-  "SyncedAt": "2026-12-03T18:15:03",
+  "SyncedAt": "2026-12-03T18:27:15",
   "TimeZone": "America/Los_Angeles",
   "SourceRoot": "<Steam Morrowind> = the Steam Morrowind install root",
   "FileSetGuide": "public repo dejunai/morrowind-conflict-tools @master plus reviewed Lua suite updates: code, docs, tests, the mw* MWSE Lua suite and its metadata files, each copied from the Steam root",
@@ -3023,9 +3023,9 @@
     {
       "RelativePath": "mwdialog_saves.py",
       "Source": "<Steam Morrowind>\\mwdialog_saves.py",
-      "Bytes": 32952,
-      "SHA256": "c71b1b58d83da721292d4d93885e0d5f64d71f376948b02f70b5d47d44f5a83d",
-      "SourceModified": "2026-12-03T15:58:45"
+      "Bytes": 33205,
+      "SHA256": "9d63f08dd1dd0b721f6b115fd346b3503c78c366ca01a2d4c438470980e3ceb5",
+      "SourceModified": "2026-12-03T18:23:09"
     },
     {
       "RelativePath": "tests\\test_missing_doors.py",
@@ -3037,9 +3037,9 @@
     {
       "RelativePath": "tests\\test_update_saves.py",
       "Source": "<Steam Morrowind>\\tests\\test_update_saves.py",
-      "Bytes": 13571,
-      "SHA256": "fd58a3e051143a3f15f20e8f241b04c869e3773ade71499f1f436cff8ca938f7",
-      "SourceModified": "2026-12-03T15:56:57"
+      "Bytes": 14671,
+      "SHA256": "7b114f8267037d9f63cd28698462cb41fbae0368e4a295d6259d426cb1869496",
+      "SourceModified": "2026-12-03T18:19:12"
     },
     {
       "RelativePath": "lua tools\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\animatedDialogueCamera.lua",

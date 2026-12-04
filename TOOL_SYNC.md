@@ -47,6 +47,11 @@ that mods add, a doors switch for Teleport Guard, and a tab for each kind of Scr
 Documentation only: the vendored README now points to the renamed suite guide, `docs\MWSUITE-README.md`.
 No code changes were needed.
 
+## Sync to Conflict Tools `aa22e43` (2026-12-03)
+
+`--update-saves` now writes its undo manifest, atomically, before it replaces each save. MWManager only redirects
+the backup folder, so no MWManager code changes were needed.
+
 ## Checkout line-ending policy
 
 Shared Python helpers are checked out with LF through `.gitattributes`, and each

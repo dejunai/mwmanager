@@ -147,6 +147,30 @@ def test_undo_leaves_a_save_made_since_alone(tmp_path, monkeypatch, capsys):
     assert "saved over since" in capsys.readouterr().out
 
 
+def test_a_crash_at_the_replace_leaves_undo_a_run_it_can_see(tmp_path, monkeypatch, capsys):
+    """The manifest names the save before the save is replaced: stopped in between, undo still finds the run and
+    leaves the untouched save as it is."""
+    monkeypatch.setattr(MS, "game_running", lambda: False)
+    df = game(tmp_path)
+    p, original = full_save(tmp_path, df)
+    real = os.replace
+
+    def power_cut(src, dst):
+        if str(dst).endswith(".ess"):
+            raise OSError("power cut")
+        return real(src, dst)
+    monkeypatch.setattr(MS.os, "replace", power_cut)
+    MS.update_saves(order(df), str(df), str(tmp_path), 15)
+    monkeypatch.setattr(MS.os, "replace", real)
+    assert p.read_bytes() == original
+    folder = tmp_path / "mwdialog_backup" / MS.SAVES_BACKUP
+    manifests = list(folder.glob("update-saves-*.json"))
+    assert len(manifests) == 1 and "a.ess" in manifests[0].read_text(encoding="utf-8")
+    assert not list(folder.glob("*.json.tmp"))
+    assert MS.undo(str(tmp_path)) == 0
+    assert p.read_bytes() == original and "a.ess" in capsys.readouterr().out
+
+
 def test_refused_while_the_game_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(MS, "game_running", lambda: True)
     df = game(tmp_path)

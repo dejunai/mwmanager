@@ -510,11 +510,14 @@ def write_save(path, data, backup, manifest):
     except T.FormatError:
         os.remove(tmp)
         raise
+    # the manifest names the save before it is replaced: a crash in between leaves undo a save that still matches
+    # its original (skipped as unchanged), never a replaced save undo can't see
+    manifest[name] = {"repaired": sha(data), "mtime": st.st_mtime}
+    with open(backup + ".json.tmp", "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=1)
+    os.replace(backup + ".json.tmp", backup + ".json")
     os.replace(tmp, path)
     os.utime(path, (st.st_atime, st.st_mtime))
-    manifest[name] = {"repaired": sha(data), "mtime": st.st_mtime}
-    with open(backup + ".json", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=1)
 
 
 def names(items):
