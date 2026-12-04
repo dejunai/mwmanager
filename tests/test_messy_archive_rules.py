@@ -92,6 +92,17 @@ class NexusIdDedupTests(unittest.TestCase):
             kept = {Path(item["archive"]).name for item in _dedup(items, Path(tmp))}
             self.assertEqual(kept, {"djg_tidr_tribunal-34851.7z", "djg_tidr_vanillamw-34851.7z"})
 
+    def test_deployments_without_archive_ranks_do_not_hide_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manager = Path(tmp)
+            unknown = _item("Unknown-12345-1-0.zip", "12345", ["Unknown.esp"])
+            known = _item("Known-23456-1-0.zip", "23456", ["Known.esp"])
+            plugin_install._write_deployment_state(manager, {"version": 1, "deployments": [
+                {"plugins": ["Unknown.esp", "Known.esp"], "rank": None},
+                {"plugins": ["Known.esp"], "rank": known["archive_rank"]},
+            ]})
+            self.assertEqual(_dedup([unknown, known], manager), [unknown])
+
     def test_a_newer_main_version_still_supersedes_the_older_main(self):
         with tempfile.TemporaryDirectory() as tmp:
             items = [

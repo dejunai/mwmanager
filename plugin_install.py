@@ -1152,7 +1152,9 @@ def deduplicate_and_order(items: list[dict], installed_plugins: set[str], manage
 
     deployed_ranks = {}
     for deployment in _read_deployment_state(manager).get("deployments", []):
-        rank = as_tuple(deployment.get("rank", []))
+        rank = as_tuple(deployment.get("rank"))
+        if not rank:
+            continue
         for plugin in deployment.get("plugins", []):
             previous = deployed_ranks.get(plugin.casefold())
             if not previous or rank > previous:
