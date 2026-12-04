@@ -722,6 +722,25 @@ class TidySteps(unittest.TestCase):
         _issues, again = assets.check_folder(str(root), self.t._scanner, str(self.data), set())
         self.assertFalse([f for f in again if f[0] == "splash"])                     # nothing left to do
 
+    def test_master_version_planning_reads_only_unique_tes3_headers(self):
+        import struct
+
+        def plugin(version, masters=()):
+            body = struct.pack("<4sIf", b"HEDR", 4, version)
+            for name in masters:
+                body += struct.pack("<4sI", b"MAST", len(name) + 1) + name + b"\0"
+            return struct.pack("<4sIII", b"TES3", len(body), 0, 0) + body + b"unrelated records" * 100
+
+        master = self.data / "Master.esm"
+        mk(master, plugin(1.3))
+        mk(self.staging / "A" / "A.esp", plugin(1.2, (b"Master.esm",)))
+        mk(self.staging / "B" / "B.esp", plugin(1.2, (b"MASTER.ESM",)))
+        with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("unexpected whole-file read")), \
+                mock.patch.object(self.t, "_read_plugin_header", wraps=self.t._read_plugin_header) as reader:
+            self.assertEqual(self.t.align_master_versions(
+                str(self.staging), str(self.data), apply_changes=False), 2)
+        self.assertEqual(sum(Path(call.args[0]) == master for call in reader.call_args_list), 1)
+
     def test_splash_alpha_is_removed_and_rle_requires_more_than_ten_percent(self):
         import struct
         root = self.staging / "ModA-1-1-0"

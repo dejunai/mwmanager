@@ -1048,6 +1048,15 @@ def _plugin_header(data):
     return version, masters
 
 
+def _read_plugin_header(path):
+    with open(path, "rb") as stream:
+        head = stream.read(16)
+        if len(head) != 16 or head[:4] != b"TES3":
+            return None, []
+        size = struct.unpack_from("<I", head, 4)[0]
+        return _plugin_header(head + stream.read(min(size, os.fstat(stream.fileno()).st_size - 16)))
+
+
 def _rewrite_header_version(data, new_version):
     if len(data) < 16 or data[:4] != b"TES3":
         return data
@@ -1130,6 +1139,16 @@ def align_master_versions(staging, data_files, *, apply_changes):
         elif new.casefold() in lookup:
             lookup[old] = lookup[new.casefold()]
 
+    headers = {}
+
+    def header(path):
+        if path not in headers:
+            try:
+                headers[path] = _read_plugin_header(path)
+            except OSError:
+                return None, []
+        return headers[path]
+
     changed = 0
     for base, dirs, files in os.walk(staging):
         dirs[:] = [d for d in dirs if d.casefold() != "off"]
@@ -1138,11 +1157,7 @@ def align_master_versions(staging, data_files, *, apply_changes):
             if ext != ".esp" and not (ext == ".omwaddon" and filename.casefold() in CONVERTED_ADDONS):
                 continue
             path = os.path.join(base, filename)
-            try:
-                original = Path(path).read_bytes()
-            except OSError:
-                continue
-            current, masters = _plugin_header(original)
+            current, masters = header(path)
             if current is None:
                 continue
             versions = []
@@ -1150,10 +1165,7 @@ def align_master_versions(staging, data_files, *, apply_changes):
                 master_path = lookup.get(master.casefold())
                 if not master_path:
                     continue
-                try:
-                    master_version, _ = _plugin_header(Path(master_path).read_bytes())
-                except OSError:
-                    continue
+                master_version, _ = header(master_path)
                 if master_version is not None:
                     versions.append(master_version)
             target = max(versions, default=current)
@@ -1163,8 +1175,12 @@ def align_master_versions(staging, data_files, *, apply_changes):
             print(f"  Update {os.path.relpath(path, staging)} HEDR version: {current:g} -> {target:g} "
                   f"(master version)")
             if apply_changes:
+                original = Path(path).read_bytes()
+                if _plugin_header(original) != (current, masters):
+                    raise RuntimeError(f"Plugin header changed during Tidy: {path}")
                 backup = _tidy_backup_original(path, staging, original)
                 Path(path).write_bytes(_rewrite_header_version(original, target))
+                headers[path] = (target, masters)
                 with open(JOURNAL, "a", encoding="utf-8") as journal:
                     journal.write(json.dumps({"restore": path, "backup": backup,
                                               "plugin": _path_plugin(path, staging),
