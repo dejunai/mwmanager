@@ -114,6 +114,15 @@ class NexusIdDedupTests(unittest.TestCase):
 
 
 class UtilityNameAndPayloadMessageTests(unittest.TestCase):
+    def test_mwse_edition_label_does_not_make_an_addon_a_standalone_utility(self):
+        for name in (
+            "Sheathe Your Weapon - MWSE-54117-1-1-1741539956.zip",
+            "Improved Global Map Markers MWSE 56554 1.7 2026-09-17T12-25Z OmEgmwZv.zip",
+        ):
+            with self.subTest(name=name):
+                self.assertIsNone(plugin_install._utility_archive_route(Path(name), {"title": Path(name).stem}))
+        self.assertIsNotNone(plugin_install._utility_archive_route(Path("MWSE-45468.zip"), {}))
+
     def test_breezify_matches_with_an_author_prefix(self):
         route = plugin_install._utility_archive_route(
             Path("Vurt's Breezify V1.0 60580 1.0 2026-10-20T05-50Z M4op4Ni1.zip"), {})

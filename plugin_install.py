@@ -36,7 +36,7 @@ from major_master_deploy import BSA_EXTENSIONS, BSA_FOLDERS, GAME_ROOT_FOLDERS
 WINDOWS_MAX_PATH = 260  # MAX_PATH includes the terminating NUL; paths must stay below this length.
 PLUGIN_RENAMES = {"anthologysolstheim.esp": "AnthologySolstheimPatched.esp"}
 MASTER_RENAMES = {"tr_data.esm": "Tamriel_Data.esm"}
-ARCHIVE_SCAN_CACHE_VERSION = 4
+ARCHIVE_SCAN_CACHE_VERSION = 5
 MAX_EXPANDED_ARCHIVE_BYTES = 8 * 1024 ** 3
 MAX_EXPANDED_MEMBER_BYTES = 2 * 1024 ** 3
 MAX_ARCHIVE_MEMBERS = 100_000
@@ -99,15 +99,15 @@ def _utility_title_candidates(text: str) -> list[str]:
 
 def _utility_archive_route(archive: Path, metadata: dict) -> tuple[str, str] | None:
     """Return a managed utility route based on the archive/metadata title."""
-    candidates = []
-    for value in (archive.stem, *(
+    titles = [archive.stem, *(
         _metadata_value(metadata, {key})
         for key in ("name", "modname", "mod_name", "title")
-    )):
-        if isinstance(value, str):
-            candidates.extend(_utility_title_candidates(value))
-    for _key, route, pattern, reason in UTILITY_ARCHIVES:
-        if any(pattern.fullmatch(candidate) for candidate in candidates):
+    )]
+    titles = [title.strip() for title in titles if isinstance(title, str)]
+    candidates = [candidate for title in titles for candidate in _utility_title_candidates(title)]
+    for key, route, pattern, reason in UTILITY_ARCHIVES:
+        # "MWSE" at the end of a mod title identifies its required runtime.
+        if any(pattern.fullmatch(candidate) for candidate in (titles if key == "mwse" else candidates)):
             return route, reason
     return None
 
