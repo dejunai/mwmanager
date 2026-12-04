@@ -18,6 +18,17 @@ import uuid
 from contextlib import closing
 
 
+def tidy_batch_dirs(staging):
+    """Existing package directories in the GUI's current batch, or None for a normal Tidy run."""
+    scope = os.environ.get("MWMANAGER_TIDY_BATCH")
+    if scope is None:
+        return None
+    names = set(scope.casefold().split(os.pathsep))
+    return sorted((path for path in Path(staging).iterdir()
+                   if path.name.casefold() in names and not path.name.startswith(".") and path.is_dir()),
+                  key=lambda path: path.name.casefold())
+
+
 def is_cross_device(exc: OSError) -> bool:
     """WinError 17 / EXDEV: a rename cannot move a file to another drive."""
     import errno

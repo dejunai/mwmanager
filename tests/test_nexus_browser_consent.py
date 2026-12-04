@@ -287,7 +287,7 @@ class GuiWaitingConsent(unittest.TestCase):
         self.assertNotIn("open_page", plan_text)
         self.assertNotIn("open_visible", plan_text)
         calls = [node for node in ast.walk(tree) if _is_call_named(node, "plan_needed_archives")]
-        self.assertGreaterEqual(len(calls), 3)
+        self.assertGreaterEqual(len(calls), 2)
         for node in calls:
             kws = {kw.arg: kw.value for kw in node.keywords}
             self.assertIn("search_missing", kws, "plan_needed_archives must pass search_missing=False")
@@ -295,7 +295,7 @@ class GuiWaitingConsent(unittest.TestCase):
             self.assertIs(kws["search_missing"].value, False)
         install = _function_named(tree, "_install_plugin_archives")
         install_calls = [node for node in ast.walk(install) if _is_call_named(node, "plan_needed_archives")]
-        self.assertEqual(len(install_calls), 2)
+        self.assertEqual(len(install_calls), 1)
         for node in install_calls:
             kws = {kw.arg: kw.value for kw in node.keywords}
             self.assertIn("missing", kws)

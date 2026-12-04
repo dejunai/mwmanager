@@ -640,6 +640,42 @@ class WorkflowGuiTests(unittest.TestCase):
         # B unpacked in the background while A's options were asked, and was used without a question
         self.assertEqual(unpacked["B.7z"], "MWManager unpack ahead")
 
+    def test_option_review_and_extraction_stop_at_fifteen_before_tidy(self):
+        self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
+        jobs = []
+        self.app._run_progress_job = lambda title, initial, worker, complete, **_kw: jobs.append(worker)
+        downloads = Path(self.tmp.name) / "downloads"
+        downloads.mkdir(exist_ok=True)
+        items = [{"archive": str(downloads / f"Package{index:02d}.zip"), "plugins": []}
+                 for index in range(1, 17)]
+        for item in items:
+            Path(item["archive"]).write_bytes(b"archive")
+        first_batch = [f"Package{index:02d}" for index in range(1, 16)]
+        extracted, asked = [], []
+
+        class StopAtTidy(Exception):
+            pass
+
+        def extract(item, destination, _manager):
+            extracted.append(Path(item["archive"]).stem)
+            destination.mkdir(parents=True)
+            return destination
+
+        def tidy(*args, **kw):
+            self.assertEqual(kw["env"]["MWMANAGER_TIDY_BATCH"].split(os.pathsep), first_batch)
+            if not kw.get("ask_only"):
+                raise StopAtTidy
+            asked.append(kw["only"])
+
+        with mock.patch("plugin_install.extract_archive", side_effect=extract), \
+                mock.patch.object(self.g, "run_tidy_steps", side_effect=tidy), \
+                mock.patch.object(self.g, "plan_needed_archives", return_value=[]):
+            self.app._install_plugin_archives(items)
+            with self.assertRaises(StopAtTidy):
+                jobs[0](lambda _line: None)
+        self.assertEqual(asked, first_batch)
+        self.assertCountEqual(extracted, first_batch)
+
     def test_plugin_deploy_reuses_this_sessions_preflight(self):
         """Deploying queued plugins right after the major masters ran the whole preflight (hashing every master
         and BSA) again, though nothing it checks had changed."""

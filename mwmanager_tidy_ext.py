@@ -25,10 +25,12 @@ import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
 from contextlib import contextmanager
+from itertools import chain
 from pathlib import Path
 
 import mwdialog_offlayout as OL
 import mwdialog_check as _scanner
+from workflow_safety import tidy_batch_dirs
 
 OUTPUT_DIR = _scanner.OUTPUT_DIR
 MANAGER_DIR = _scanner.MANAGER_DIR
@@ -1116,16 +1118,25 @@ def _tidy_backup_original(path, staging, original_bytes):
     return backup
 
 
+def _tidy_package_walk(staging):
+    batch = tidy_batch_dirs(staging)
+    if batch is None:
+        return os.walk(staging)
+    name = os.environ.get("MWMANAGER_TIDY_PACKAGE", "").casefold()
+    return chain.from_iterable(os.walk(path) for path in batch if not name or path.name.casefold() == name)
+
+
 def align_master_versions(staging, data_files, *, apply_changes):
     """Raise staged ESP headers to the newest HEDR version among their available masters."""
     lookup = {}
-    roots = [data_files, staging]
+    batch = tidy_batch_dirs(staging)
+    roots = [data_files, *(batch if batch is not None else [staging])]
     seen = set()
     for root in roots:
         if not root or not os.path.isdir(root):
             continue
         for base, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if d.casefold() != "off"]
+            dirs[:] = [] if batch is not None and root == data_files else [d for d in dirs if d.casefold() != "off"]
             for filename in files:
                 if os.path.splitext(filename)[1].casefold() in (".esp", ".esm", ".omwaddon"):
                     path = os.path.join(base, filename)
@@ -1150,7 +1161,7 @@ def align_master_versions(staging, data_files, *, apply_changes):
         return headers[path]
 
     changed = 0
-    for base, dirs, files in os.walk(staging):
+    for base, dirs, files in _tidy_package_walk(staging):
         dirs[:] = [d for d in dirs if d.casefold() != "off"]
         for filename in files:
             ext = os.path.splitext(filename)[1].casefold()
@@ -1196,7 +1207,7 @@ def update_omwaddon_masters(staging, *, apply_changes):
     if not mapping:
         return 0
     changed_count = 0
-    for base, dirs, files in os.walk(staging):
+    for base, dirs, files in _tidy_package_walk(staging):
         dirs[:] = [d for d in dirs if d.casefold() != "off"]
         for filename in files:
             if os.path.splitext(filename)[1].casefold() not in (".esp", ".esm", ".omwaddon"):
@@ -1936,7 +1947,13 @@ def resolve_missing_assets(staging, mods, data_dir, cache):
 def _prune_empty_directories(staging, journal):
     """Remove every empty directory under staged packages, deepest first."""
     removed = 0
-    for package in sorted((p for p in Path(staging).iterdir() if p.is_dir()), key=lambda p: p.name.casefold()):
+    packages = tidy_batch_dirs(staging)
+    if packages is None:
+        packages = sorted((p for p in Path(staging).iterdir() if p.is_dir()), key=lambda p: p.name.casefold())
+    else:
+        name = os.environ.get("MWMANAGER_TIDY_PACKAGE", "").casefold()
+        packages = [path for path in packages if not name or path.name.casefold() == name]
+    for package in packages:
         for base, _dirs, _files in os.walk(package, topdown=False):
             if os.path.normcase(os.path.abspath(base)) == os.path.normcase(os.path.abspath(package)):
                 continue
@@ -2586,6 +2603,13 @@ def mwmanager_staged_data(staging, game_dir=None, *args, **kwargs):
     mods; the remapped Data Files path is only for the documented read-only exceptions
     (core BSAs, path length).
     """
+    batch = tidy_batch_dirs(staging)
+    if batch is not None:
+        mods = kwargs.get("mods")
+        if mods is not None:
+            allowed = {Path(path).resolve() for path in mods}
+            batch = [path for path in batch if path.resolve() in allowed]
+        kwargs["mods"] = batch
     return MS.StagedData(staging, mwmanager_game_dir(game_dir), *args, **kwargs)
 
 
@@ -2610,6 +2634,12 @@ def _rebase_data_dir(name):
         new = new.replace(expr, "mwmanager_staged_data(")
     for expr in ('os.path.join(game_dir, "Data Files")', 'os.path.join(HERE, "Data Files")'):
         new = new.replace(f"data_dir = {expr}", f"data_dir = mwmanager_data_files({expr})")
+    if name == "texture_index":
+        new = new.replace("    for root in roots:\n",
+                          "    batch = tidy_batch_dirs(staging)\n"
+                          "    if batch is not None:\n"
+                          "        roots = batch\n"
+                          "    for root in roots:\n", 1)
     if new == code:
         print(f"(MWManager: vortex_tidy.{name} no longer reads Data Files the expected way; using it unchanged)",
               file=sys.stderr)

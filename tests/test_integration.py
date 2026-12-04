@@ -722,6 +722,23 @@ class TidySteps(unittest.TestCase):
         _issues, again = assets.check_folder(str(root), self.t._scanner, str(self.data), set())
         self.assertFalse([f for f in again if f[0] == "splash"])                     # nothing left to do
 
+    def test_plugin_batch_tidy_keeps_lookup_and_cleanup_in_the_current_batch(self):
+        previous = self.staging / "Previous"
+        active = self.staging / "Active"
+        companion = self.staging / "Companion"
+        for package in (previous, active, companion):
+            (package / "empty").mkdir(parents=True)
+        (self.manager / "outputs").mkdir()
+        with mock.patch.dict(os.environ, {
+                "MWMANAGER_TIDY_BATCH": os.pathsep.join(("Active", "Companion")),
+                "MWMANAGER_TIDY_PACKAGE": "Active"}):
+            data = self.t.mwmanager_staged_data(str(self.staging))
+            self.assertEqual([Path(root) for root in data.roots], [active, companion])
+            self.assertEqual(self.t.prune_empty_directories(str(self.staging)), 1)
+        self.assertFalse((active / "empty").exists())
+        self.assertTrue((previous / "empty").is_dir())
+        self.assertTrue((companion / "empty").is_dir())
+
     def test_master_version_planning_reads_only_unique_tes3_headers(self):
         import struct
 

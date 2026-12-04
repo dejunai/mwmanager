@@ -290,6 +290,8 @@ def run_tidy_steps(py, staging: Path, data_files: Path, progress, label: str, *,
     if only:
         base += ["--only", only]
     env = dict(os.environ if env is None else env, MWMANAGER_GUI="1")
+    if only and "MWMANAGER_TIDY_BATCH" in env:
+        env["MWMANAGER_TIDY_PACKAGE"] = only
     if ask_only:                       # a batch's first pass: the options are asked and saved, nothing is staged
         env["MWMANAGER_OPTIONS_ASK_ONLY"] = "1"
     if quiet is None and os.name == "nt":
@@ -3430,8 +3432,9 @@ class ManagerGUI(tk.Tk):
                 pending_items.clear()
                 return True
 
-            batch_names = []                 # packages Tidy staged so far in this install: they ship missing assets
-
+            batch_size = 15
+            archive_keys = {str(Path(item["archive"]).resolve()).casefold(): item for item in items}
+            reviewed = set()
             unpacking = {}                   # archive -> (thread, result, folder): the next one, unpacked early
             leftover_answer = []             # "reprocess" once the user chose it for every left-over folder
 
@@ -3470,7 +3473,7 @@ class ManagerGUI(tk.Tk):
                 thread.start()
                 unpacking[key] = (thread, result, destination)
 
-            def locate(index, item):
+            def locate(index, item, batch_start, batch_end):
                 """Phase A for one archive: its staging folder (unpacked now, or one from before), then its
                 options asked and saved. Returns (package, prepared, install plugins), or a result to stop with."""
                 prepared, install_plugins = False, None
@@ -3526,124 +3529,130 @@ class ManagerGUI(tk.Tk):
                     package = extract_archive(item, destination, APP_DIR)
                 progress(f"Options for {archive.name} ({index} of {len(items)}); staging waits until every "
                          "archive in the batch has its options…")
-                if index < len(items):
+                if index < min(batch_end, len(items)):
                     unpack_ahead(index + 1, items[index])
                 ask_env = os.environ.copy()
+                package_names = [package.name if candidate is item else destination_for(offset, candidate)[0].name
+                                 for offset, candidate in enumerate(items[batch_start:batch_end], batch_start + 1)]
+                ask_env["MWMANAGER_TIDY_BATCH"] = os.pathsep.join(package_names)
                 ask_env["MWMANAGER_SOURCE_ARCHIVE"] = str(archive.resolve())
                 ask_env["MWMANAGER_PLUGIN_NAME"] = short_package_name(archive)
                 run_tidy_steps(py, staging_root, data_dir, progress, f"Options for {archive.name}",
                                only=package.name, env=ask_env, quiet=quiet, log=log_install_phase, ask_only=True)
                 return package, prepared, install_plugins
 
-            if not accept_staged:
-                # Phase A: every archive's options first (answers saved); the long staging work comes after, in
-                # one stretch that needs no answers
-                index = 0
-                while index < len(items):
-                    item = items[index]
-                    index += 1
-                    if "_stage" not in item:
-                        found = locate(index, item)
-                        if isinstance(found, dict):
-                            return found
-                        item["_stage"] = found
-                    if not item.get("needs_checked"):
-                        # options held for a mod that isn't installed: that mod's archive goes first
-                        item["needs_checked"] = True
-                        queued = {str(Path(i["archive"]).resolve()).casefold() for i in items}
-                        first = plan_needed_archives(item["_stage"][0].name, APP_DIR / "outputs",
-                                                     self.settings.get("archive_downloads_dir"), APP_DIR, queued,
-                                                     self.major_masters, progress,
-                                                     search_missing=False, missing=missing_needs)
-                        if first:
-                            items[index - 1:index - 1] = first
-                            index -= 1
-                progress(f"Options chosen for {len(items):,} archive(s); staging them now.")
-
-            # Phase B: stage each archive with the answers saved above (no option windows)
-            for index, item in enumerate(items, 1):
-                prepared = False
+            index = 0
+            while index < len(items):
+                batch_start = index
+                batch_end = batch_start + batch_size
                 if accept_staged:
-                    archive = Path(item["archive"])
-                    package = Path(item["staging_package"]).resolve()
-                    try:
-                        package.relative_to(staging_root.resolve())
-                    except ValueError:
-                        raise RuntimeError(f"Staged package is outside the plugin staging folder: {package}")
-                    if not package.is_dir():
-                        raise RuntimeError(f"Completed staging folder is missing: {package}")
-                    install_plugins = item.get("selected_plugins", item.get("plugins", []))
-                    item["selected_plugins"] = install_plugins
-                    prepared = True
-                    progress(f"Accepting completed staged files for {archive.name} without reprocessing.")
-                else:                       # located, and its options asked, in phase A
-                    archive = Path(item["archive"])
-                    package, prepared, staged_plugins = item.pop("_stage")
-                    if prepared:
-                        install_plugins = staged_plugins
-                    if not prepared:
-                        progress(f"Staging {archive.name} with the options chosen ({index} of {len(items)})…")
-                        log_install_phase(f"BEGIN package {archive.name}")
-                        tidy_env = os.environ.copy()
-                        tidy_env["MWMANAGER_SOURCE_ARCHIVE"] = str(archive.resolve())
-                        tidy_env["MWMANAGER_REUSE_FOMOD"] = "1"        # the answers given in phase A
-                        tidy_env["MWMANAGER_PLUGIN_NAME"] = short_package_name(archive)
-                        batch_names.append(package.name)
-                        tidy_env["MWMANAGER_INSTALL_BATCH"] = os.pathsep.join(batch_names)
-                        tidy_mod_count = run_tidy_steps(py, staging_root, data_dir, progress,
-                                                        f"Tidy and options for {archive.name}",
-                                                        only=package.name, env=tidy_env, quiet=quiet,
-                                                        log=log_install_phase)
-                        if tidy_mod_count != 1:
-                            raise RuntimeError(f"Tidy did not process the staged package for {archive.name} "
-                                               f"(reported {tidy_mod_count!r} mod(s)); deployment is halted.")
-                        progress(f"Tidy and options finished for {archive.name}; applying plugin compatibility updates…")
-                        log_install_phase(f"TIDY-RETURNED {archive.name}: {tidy_mod_count} staged mod")
-                        remastered = apply_plugin_compatibility(package)
-                        if remastered:
-                            progress("Applied plugin compatibility updates: " + "; ".join(remastered))
+                    index = min(batch_end, len(items))
+                else:
+                    while index < min(batch_end, len(items)):
+                        item = items[index]
+                        if "_stage" not in item:
+                            found = locate(index + 1, item, batch_start, batch_end)
+                            if isinstance(found, dict):
+                                found["processed"] = processed
+                                return found
+                            item["_stage"] = found
+                        archive_key = str(Path(item["archive"]).resolve()).casefold()
+                        if archive_key not in reviewed:
+                            reviewed.add(archive_key)
+                            first = plan_needed_archives(
+                                item["_stage"][0].name, APP_DIR / "outputs",
+                                self.settings.get("archive_downloads_dir"), APP_DIR, set(reviewed),
+                                self.major_masters, progress, search_missing=False, missing=missing_needs)
+                            for dependency in first:
+                                key = str(Path(dependency["archive"]).resolve()).casefold()
+                                existing = archive_keys.get(key)
+                                if existing is not None:
+                                    items.remove(existing)
+                                    dependency = existing
+                                else:
+                                    archive_keys[key] = dependency
+                                items.insert(index, dependency)
+                                index += 1
+                            if first:
+                                index -= len(first)
+                                continue
+                        index += 1
+                    progress(f"Options chosen for {index - batch_start} archive(s) in this batch; staging them now.")
+
+                batch = items[batch_start:index]
+                scope = [item["_stage"][0].name for item in batch] if not accept_staged else []
+                batch_names = []
+                for item_index, item in enumerate(batch, batch_start + 1):
+                    prepared = False
+                    if accept_staged:
+                        archive = Path(item["archive"])
+                        package = Path(item["staging_package"]).resolve()
+                        try:
+                            package.relative_to(staging_root.resolve())
+                        except ValueError:
+                            raise RuntimeError(f"Staged package is outside the plugin staging folder: {package}")
+                        if not package.is_dir():
+                            raise RuntimeError(f"Completed staging folder is missing: {package}")
                         install_plugins = item.get("selected_plugins", item.get("plugins", []))
-                        omitted = remove_superseded_plugins(package, item)
-                        if omitted:
-                            progress(f"Omitted older duplicate plugin file(s): {', '.join(omitted)}")
-                        progress(f"Checking BSA eligibility and final staged contents for {archive.name}…")
-                        eligible = count_bsa_assets(package)
-                        bsa_offer = int(self.settings.get(BSA_OFFER_SETTING, DEFAULT_BSA_OFFER))
-                        if eligible >= bsa_offer and len(install_plugins) == 1:
-                            plugin_label = install_plugins[0]
-                            make_bsa = bool(self.settings.get(ALWAYS_BSA_SETTING)) or progress.ask_yes_no(
-                                "Build a BSA?",
-                                f"{plugin_label} has {eligible:,} BSA-compatible assets after Tidy.\n\n"
-                                "Build and register a BSA before deployment? BSAPack may split it into multiple archives.")
-                            if make_bsa:
-                                packed = pack_package_assets(package, plugin_label, APP_DIR, progress)
-                                progress(f"Built {len(packed)} BSA archive(s) for {plugin_label}.")
-                        elif eligible >= bsa_offer:
-                            progress(f"BSA packing skipped for {archive.name}: its assets cannot be attributed to exactly one plugin.")
                         item["selected_plugins"] = install_plugins
-                        mark_ready(item, package, install_plugins)
-                        log_install_phase(f"READY {archive.name}: {len(install_plugins)} plugin(s), "
-                                          f"{eligible} BSA-compatible assets")
-                if not item.get("needs_checked"):
-                    # options held for a mod that isn't installed: that mod's archive goes first, then this
-                    # package again (already staged; its held options go in once the mod is staged)
-                    item["needs_checked"] = True
-                    queued = {str(Path(i["archive"]).resolve()).casefold() for i in items}
-                    first = plan_needed_archives(package.name, APP_DIR / "outputs",
-                                                 self.settings.get("archive_downloads_dir"), APP_DIR, queued,
-                                                 self.major_masters, progress,
-                                                 search_missing=False, missing=missing_needs)
-                    if first:
-                        items[index:index] = first + [item]
-                        continue
-                install_label = (Path(install_plugins[0]).stem if install_plugins else archive.stem)
-                pending.append((package, install_label))
-                pending_items[str(package)] = item
-                processed += 1
-                if len(pending) >= 15:
-                    if not deploy_batch():
-                        return {"processed": processed, "stopped": True, "staging": str(staging_root)}
-            return {"processed": processed, "stopped": not deploy_batch(), "staging": str(staging_root)}
+                        prepared = True
+                        progress(f"Accepting completed staged files for {archive.name} without reprocessing.")
+                    else:                       # located, and its options asked, in phase A
+                        archive = Path(item["archive"])
+                        package, prepared, staged_plugins = item.pop("_stage")
+                        batch_names.append(package.name)
+                        if prepared:
+                            install_plugins = staged_plugins
+                        if not prepared:
+                            progress(f"Staging {archive.name} with the options chosen ({item_index} of {len(items)})…")
+                            log_install_phase(f"BEGIN package {archive.name}")
+                            tidy_env = os.environ.copy()
+                            tidy_env["MWMANAGER_SOURCE_ARCHIVE"] = str(archive.resolve())
+                            tidy_env["MWMANAGER_REUSE_FOMOD"] = "1"        # the answers given in phase A
+                            tidy_env["MWMANAGER_PLUGIN_NAME"] = short_package_name(archive)
+                            tidy_env["MWMANAGER_INSTALL_BATCH"] = os.pathsep.join(batch_names)
+                            tidy_env["MWMANAGER_TIDY_BATCH"] = os.pathsep.join(scope)
+                            tidy_mod_count = run_tidy_steps(py, staging_root, data_dir, progress,
+                                                            f"Tidy and options for {archive.name}",
+                                                            only=package.name, env=tidy_env, quiet=quiet,
+                                                            log=log_install_phase)
+                            if tidy_mod_count != 1:
+                                raise RuntimeError(f"Tidy did not process the staged package for {archive.name} "
+                                                   f"(reported {tidy_mod_count!r} mod(s)); deployment is halted.")
+                            progress(f"Tidy and options finished for {archive.name}; applying plugin compatibility updates…")
+                            log_install_phase(f"TIDY-RETURNED {archive.name}: {tidy_mod_count} staged mod")
+                            remastered = apply_plugin_compatibility(package)
+                            if remastered:
+                                progress("Applied plugin compatibility updates: " + "; ".join(remastered))
+                            install_plugins = item.get("selected_plugins", item.get("plugins", []))
+                            omitted = remove_superseded_plugins(package, item)
+                            if omitted:
+                                progress(f"Omitted older duplicate plugin file(s): {', '.join(omitted)}")
+                            progress(f"Checking BSA eligibility and final staged contents for {archive.name}…")
+                            eligible = count_bsa_assets(package)
+                            bsa_offer = int(self.settings.get(BSA_OFFER_SETTING, DEFAULT_BSA_OFFER))
+                            if eligible >= bsa_offer and len(install_plugins) == 1:
+                                plugin_label = install_plugins[0]
+                                make_bsa = bool(self.settings.get(ALWAYS_BSA_SETTING)) or progress.ask_yes_no(
+                                    "Build a BSA?",
+                                    f"{plugin_label} has {eligible:,} BSA-compatible assets after Tidy.\n\n"
+                                    "Build and register a BSA before deployment? BSAPack may split it into multiple archives.")
+                                if make_bsa:
+                                    packed = pack_package_assets(package, plugin_label, APP_DIR, progress)
+                                    progress(f"Built {len(packed)} BSA archive(s) for {plugin_label}.")
+                            elif eligible >= bsa_offer:
+                                progress(f"BSA packing skipped for {archive.name}: its assets cannot be attributed to exactly one plugin.")
+                            item["selected_plugins"] = install_plugins
+                            mark_ready(item, package, install_plugins)
+                            log_install_phase(f"READY {archive.name}: {len(install_plugins)} plugin(s), "
+                                              f"{eligible} BSA-compatible assets")
+                    install_label = (Path(install_plugins[0]).stem if install_plugins else archive.stem)
+                    pending.append((package, install_label))
+                    pending_items[str(package)] = item
+                    processed += 1
+                if not deploy_batch():
+                    return {"processed": processed, "stopped": True, "staging": str(staging_root)}
+            return {"processed": processed, "stopped": False, "staging": str(staging_root)}
 
         def sync_activation():
             if activated:

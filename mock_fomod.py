@@ -4477,16 +4477,19 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
                         if game_files is not None else installed)
     inactive = installed - active_names
     # Required staged masters may still be nested under Extras before activation.
-    for candidate in staging.iterdir():
+    from workflow_safety import tidy_batch_dirs
+    batch = tidy_batch_dirs(staging)
+    for candidate in staging.iterdir() if batch is None else batch:
         if candidate.is_dir() and candidate.name.casefold() not in STAGING_RESERVED:
             installed.update(_available_staged_plugins(candidate))
-    for entry in mods.values():
-        if entry.get("mod_dir"):
-            installed.update(_available_staged_plugins(Path(entry["mod_dir"])))
+    if batch is None:
+        for entry in mods.values():
+            if entry.get("mod_dir"):
+                installed.update(_available_staged_plugins(Path(entry["mod_dir"])))
     # Only the running, approved major-master batch can promise a master still to come.
     installed.update(_batch_selected_masters(output_dir) or ())
     eligible = []
-    for p in sorted(staging.iterdir(), key=lambda x: x.name.casefold()):
+    for p in (sorted(staging.iterdir(), key=lambda x: x.name.casefold()) if batch is None else batch):
         if p.name.startswith("."):
             continue
         if not p.is_dir() or p.name.casefold() in STAGING_RESERVED:
@@ -4506,7 +4509,7 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
 
     # A later-installed plugin can make a previously unselected compatibility option relevant.
     compatibility_reviewed = set()
-    for key, entry in list(mods.items()) if not _ask_only() else ():
+    for key, entry in list(mods.items()) if batch is None and not _ask_only() else ():
         targets = set(entry.get("targets", []))
         selected = set(entry.get("selected", []))
         reviewed = set(entry.get("reviewed_targets", []))
