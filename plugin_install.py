@@ -1898,10 +1898,8 @@ def _read_deployment_state(manager: Path) -> dict:
 
 
 def _write_deployment_state(manager: Path, state: dict) -> None:
-    path = _deployment_state_path(manager)
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp, path)
+    from workflow_safety import atomic_json
+    atomic_json(_deployment_state_path(manager), state)
 
 
 def deployment_label(item: dict, package: Path) -> str:

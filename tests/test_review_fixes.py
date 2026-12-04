@@ -138,6 +138,26 @@ class PluginPathSafetyTests(unittest.TestCase):
             self.assertEqual(operations[0]["source_relative"], "Test.esp")
             self.assertEqual(operations[0]["target_relative"], "Test.esp")
             self.assertIsNone(operations[0]["backup_relative"])
+    @unittest.skipUnless(os.name == "nt", "Windows manifest sharing behavior")
+    def test_deployment_manifest_retries_a_transient_windows_sharing_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = {"version": 1, "deployments": [{"label": "Test"}]}
+            real_replace = os.replace
+            attempts = []
+
+            def sharing_conflict(source, target):
+                attempts.append(target)
+                if len(attempts) == 1:
+                    raise PermissionError(5, "Access is denied")
+                real_replace(source, target)
+
+            with mock.patch("workflow_safety.os.replace", side_effect=sharing_conflict):
+                plugin_install._write_deployment_state(root, state)
+            self.assertEqual(plugin_install._read_deployment_state(root), state)
+            self.assertEqual(attempts, [root / "plugin_deployments.json"] * 2)
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
     def test_deploy_backs_up_an_existing_file_across_drives(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
