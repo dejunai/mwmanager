@@ -1170,6 +1170,37 @@ def scan_archives(downloads: Path, manager: Path, progress=None,
     return deduplicate_and_order(found, installed_plugins or set(), manager)
 
 
+def _missing_masters_are_in_optional_components(item: dict, missing_plugins: set[str]) -> bool:
+    """Allow option review when the main payload is viable and only separate add-ons lack masters."""
+    paths = {}
+    for member in item.get("archive_risk", {}).get("member_names", []):
+        parts = _member_parts(member)
+        if parts and Path(parts[-1]).suffix in {".esm", ".esp"}:
+            name = _canonical_plugin_name(parts[-1]).casefold()
+            paths.setdefault(name, []).append(parts[:-1])
+
+    def is_base(folders):
+        wrappers = set(folders) - {"data files"}
+        return not wrappers or all(
+            part == "base mod" or re.fullmatch(r"0{2,3}[ _.-]*core", part) for part in wrappers
+        )
+
+    def is_optional(folders):
+        return not is_base(folders) and any(
+            re.search(r"\b(?:add[ -]?ons?|patches|optional)\b", part)
+            or re.fullmatch(r"(?!00)\d{2}[a-z][a-z0-9_-]*", part)
+            for part in folders
+        )
+
+    selected = {name.casefold() for name in item["selected_plugins"]}
+    has_base = any(any(is_base(folders) for folders in paths.get(name, []))
+                   for name in selected - missing_plugins)
+    return has_base and all(
+        paths.get(name) and all(is_optional(folders) for folders in paths[name])
+        for name in missing_plugins
+    )
+
+
 def deduplicate_and_order(items: list[dict], installed_plugins: set[str], manager: Path) -> list[dict]:
     """Keep the newest Vortex file for each Nexus mod and plugin, then topologically order masters."""
     def as_tuple(value):
@@ -1217,7 +1248,7 @@ def deduplicate_and_order(items: list[dict], installed_plugins: set[str], manage
             provider[plugin.casefold()] = item
     installed = {name.casefold() for name in installed_plugins}
     deps = {id(item): set() for item in filtered}
-    missing = {id(item): [] for item in filtered}
+    missing = {id(item): {} for item in filtered}
     for item in filtered:
         for plugin, masters in item.get("plugin_masters", {}).items():
             if plugin not in item.get("selected_plugins", []):
@@ -1228,13 +1259,15 @@ def deduplicate_and_order(items: list[dict], installed_plugins: set[str], manage
                     continue
                 parent = provider.get(key)
                 if parent is None:
-                    missing[id(item)].append(master)
+                    missing[id(item)].setdefault(plugin.casefold(), set()).add(master)
                 elif parent is not item:
                     deps[id(item)].add(id(parent))
     for item in filtered:
-        if missing[id(item)]:
-            names = ", ".join(sorted(set(missing[id(item)]), key=str.casefold))
-            if item.get("has_fomod") or item.get("has_bain"):
+        missing_by_plugin = missing[id(item)]
+        if missing_by_plugin:
+            names = ", ".join(sorted(set().union(*missing_by_plugin.values()), key=str.casefold))
+            if (item.get("has_fomod") or item.get("has_bain")
+                    or _missing_masters_are_in_optional_components(item, set(missing_by_plugin))):
                 note = f"Master requirements are checked after options: {names}"
             else:
                 item["blocked"] = True

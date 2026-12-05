@@ -153,6 +153,39 @@ class NexusIdDedupTests(unittest.TestCase):
             self.assertEqual(kept, ["Cool Mod-12345-1-1.zip"])
 
 
+class OptionalMasterTests(unittest.TestCase):
+    def test_missing_masters_in_separate_addons_go_to_option_review(self):
+        configurations = [
+            ("Core.esm", r"Mod Addons\Extra.esp"),
+            (r"Base Mod\Core.esm", r"Patches and Addons\Extra.esp"),
+            (r"00Core\Data Files\Core.esm", r"03SMSOP\Extra.esp"),
+        ]
+        for core, addon in configurations:
+            with self.subTest(core=core, addon=addon), tempfile.TemporaryDirectory() as tmp:
+                candidate = _item("Mod.zip", None, ["Core.esm", "Extra.esp"],
+                                  plugin_masters={"Extra.esp": ["Unavailable.esm"]},
+                                  archive_risk={"member_names": [core, addon]})
+                (found,) = _dedup([candidate], Path(tmp))
+                self.assertFalse(found["blocked"])
+                self.assertIn("Master requirements are checked after options", found["problem"])
+
+    def test_missing_masters_in_base_content_still_block_the_archive(self):
+        configurations = [
+            ["Core.esm", "Extra.esp"],
+            [r"00 Core\Core.esm", r"00 Core\Data Files\Extra.esp"],
+            [r"Addons\Core.esm", r"Addons\Extra.esp"],
+            ["Core.esm", "Extra.esp", r"Optional\Extra.esp"],
+        ]
+        for members in configurations:
+            with self.subTest(members=members), tempfile.TemporaryDirectory() as tmp:
+                candidate = _item("Mod.zip", None, ["Core.esm", "Extra.esp"],
+                                  plugin_masters={"Extra.esp": ["Unavailable.esm"]},
+                                  archive_risk={"member_names": members})
+                (found,) = _dedup([candidate], Path(tmp))
+                self.assertTrue(found["blocked"])
+                self.assertIn("Missing required master(s): Unavailable.esm", found["problem"])
+
+
 class UtilityNameAndPayloadMessageTests(unittest.TestCase):
     def test_mwse_edition_label_does_not_make_an_addon_a_standalone_utility(self):
         for name in (
