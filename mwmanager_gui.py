@@ -3202,7 +3202,8 @@ class ManagerGUI(tk.Tk):
                    command=lambda: close_then_install([item for item in items if not item["blocked"]])).pack(side="right", padx=(0, 6))
         ttk.Button(footer, text="Skip", command=dialog.destroy).pack(side="right", padx=(0, 6))
 
-    def _install_plugin_archives(self, items, *, accept_staged=False, then=None, title=None, intro=None):
+    def _install_plugin_archives(self, items, *, accept_staged=False, then=None, title=None, intro=None,
+                                 review_cell_conflicts=True):
         """Deploy and enable each approved batch before running its checks."""
         from plugin_install import (annotate_exclusive_conflicts, annotate_lua_conflicts, apply_plugin_compatibility,
                                     blocked_deploy_notice, check_deploy_path_lengths, count_bsa_assets,
@@ -3267,6 +3268,9 @@ class ManagerGUI(tk.Tk):
             report_file = APP_DIR / "outputs" / "mwmanager_new_conflicts.txt"
             scan = [str(py), "-u", str(manager_script), str(data_dir), "--cell-conflicts", "--no-interactive"]
             run_logged(scan, progress, "Cell-conflict scan")
+            if not review_cell_conflicts:
+                progress("Cell-conflict choices deferred until the archive is deployed.")
+                return
             try:
                 unresolved = [line for line in report_file.read_text(encoding="utf-8").splitlines() if line.strip()]
             except OSError:

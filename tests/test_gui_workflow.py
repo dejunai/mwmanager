@@ -766,11 +766,16 @@ class WorkflowGuiTests(unittest.TestCase):
             self.assertFalse((data / "Chosen.esp").exists())
             self.assertTrue(self.g._read_ready_plugin_stages())
 
-            # The same completed staging folder can be retried after the write failure.
-            self.app._install_plugin_archives([dict(item)])
+            # Retry the completed stage with a conflict to review after all deployment is done.
+            report = self.g.APP_DIR / "outputs" / "mwmanager_new_conflicts.txt"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text("A Mod.esp|Chosen.esp", encoding="utf-8")
+            self.app._install_plugin_archives([dict(item)], review_cell_conflicts=False)
             worker, complete = jobs[1]
             result = worker(progress)
-            self.assertGreater(checks.call_count, 0)
+            flags = [call.args[0][4:] for call in checks.call_args_list]
+            self.assertEqual(flags, [["--sort", "--all", "--yes"],
+                                     ["--cell-conflicts", "--no-interactive"]])
 
         with mock.patch.object(self.g.messagebox, "showinfo"), \
                 mock.patch.object(self.g.messagebox, "showwarning"):
