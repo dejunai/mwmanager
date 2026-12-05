@@ -786,17 +786,24 @@ class TidySteps(unittest.TestCase):
         alpha = root / "Splash" / "alpha.tga"
         tall = root / "Splash" / "tall.tga"
         modest = root / "Splash" / "modest.tga"
+        weak_rle = root / "Splash" / "weak-rle.tga"
         varied = b"".join(bytes((i, i, i)) for i in range(100))
         header = lambda w, h, depth: struct.pack(
             "<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, w, h, depth, 8 if depth == 32 else 0
         )
         mk(alpha, header(100, 1, 32) + b"".join(varied[i:i+3] + b"\xff" for i in range(0, len(varied), 3)))
         mk(tall, header(1, 3000, 24) + b"\0" * 9000)
-        mk(modest, header(100, 1, 24) + varied[:270] + varied[270:273] * 10)
+        modest_pixels = varied[:270] + varied[270:273] * 10
+        raw_tga = header(100, 1, 24) + modest_pixels
+        mk(modest, raw_tga)
+        rle_header = bytearray(header(100, 1, 24))
+        rle_header[2] = 10
+        mk(weak_rle, bytes(rle_header) + bytes([89]) + varied[:270] + bytes([137]) + varied[270:273])
         assets = self.t._scanner.asset_health_module()
         _issues, fixes = assets.check_folder(str(root), self.t._scanner, str(self.data), set())
-        self.assertEqual({Path(full) for kind, full, _rel, _job in fixes if kind == "splash"}, {alpha, tall})
+        self.assertEqual({Path(full) for kind, full, _rel, _job in fixes if kind == "splash"}, {alpha, tall, weak_rle})
         self.assertEqual(assets.splash_tga(str(alpha), None, None)[16], 24)
+        self.assertEqual(assets.splash_tga(str(weak_rle), None, None), raw_tga)
         self.assertEqual(assets.splash_tga(str(modest), None, None)[2], 2)
         with mock.patch.object(assets, "_texconv_tga", side_effect=[
                 (1, 3000, 4, []), (1, 2048, 4, [b"\0" * 4] * 2048)]) as converter:

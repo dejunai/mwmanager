@@ -27,7 +27,7 @@ FEATURE_OF = {"snd": "converted sounds", "tex": "converted textures", "splash": 
               "keys": "fixed text keys", "abs": "fixed texture paths", "ascii": "ascii",
               "broken": "broken", "orphan": "orphaned animations", "unused": "unused assets"}
 DEFAULT_REASON = "repaired originals"
-SPLASH_RULE = 4
+SPLASH_RULE = 5
 if not _scanner.asset_limit("reduce_splash_2048"):
     SPLASH_MAX_WIDTH = None             # splashes keep their width; alpha and non-TGA repairs still apply
 
@@ -37,16 +37,19 @@ def _splash_header(path):
         with open(path, "rb") as stream:
             head = stream.read(18)
     except OSError:
-        return 0, 0, False
+        return 0, 0, False, 0
     if len(head) != 18:
-        return 0, 0, False
+        return 0, 0, False, 0
     width, height, depth = struct.unpack_from("<HHB", head, 12)
-    return width, height, depth == 32 or (head[1] == 1 and head[7] == 32)
+    alpha = depth == 32 or (head[1] == 1 and head[7] == 32)
+    return width, height, alpha, head[2]
 
 
 def splash_needs_texconv(path):
-    width, height, _alpha = _splash_header(path) if path.lower().endswith(".tga") else (0, 0, False)
-    return not path.lower().endswith(".tga") or splash_too_wide(max(width, height))
+    if not path.lower().endswith(".tga"):
+        return True
+    width, height, _alpha, _kind = _splash_header(path)
+    return splash_too_wide(max(width, height))
 
 
 def splash_target():
@@ -802,10 +805,15 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None, progress_c
                 full = os.path.join(dp, fn)
                 if not fn.lower().endswith(".tga") or os.path.normcase(full) in splash_fixes:
                     continue
-                width, height, alpha = _splash_header(full)
-                if width and height and (alpha or splash_too_wide(max(width, height))):
+                width, height, alpha, kind = _splash_header(full)
+                if not (width and height):
+                    continue
+                raw_size = 18 + width * height * 3
+                weak_rle = kind == 10 and os.path.getsize(full) >= raw_size * (1 - SPLASH_MIN_GAIN)
+                if alpha or splash_too_wide(max(width, height)) or weak_rle:
                     rel = os.path.relpath(full, root)
-                    issues.append(("WARN", rel, f"splash screen has alpha or exceeds the size limit -> {splash_target()}"))
+                    reason = ("RLE saves at most 10%" if weak_rle else "alpha channel or size above the limit")
+                    issues.append(("WARN", rel, f"splash screen with {reason} -> {splash_target()}"))
                     fixes.append(("splash", full, rel, None))
             continue
         dds_stems = {os.path.splitext(fn)[0].casefold() for fn in fs if fn.lower().endswith(".dds")}
