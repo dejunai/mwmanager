@@ -449,6 +449,36 @@ class PluginPathSafetyTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"old plugin")
             self.assertFalse((manager / "transactions" / "plugin-deploy").exists())
 
+    def test_long_voice_backup_paths_stay_distinct_and_restore_originals(self):
+        from workflow_safety import DurableTransaction
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data, package = root / "Data Files", root / "stage"
+            assets = [Path("Sound", "Voice", speaker, "guild" * 10, "line.mp3")
+                      for speaker in ("First Speaker" * 3, "Second Speaker" * 3)]
+            for index, asset in enumerate(assets):
+                for directory, contents in ((package, b"new voice"), (data, bytes([index]))):
+                    path = directory / asset
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(contents)
+            longest_source_or_target = max(len(str(directory / asset))
+                                          for directory in (data, package) for asset in assets)
+            limit = longest_source_or_target + 5
+            transaction = DurableTransaction(root / "transaction", [root]).begin()
+
+            with mock.patch.object(plugin_install, "WINDOWS_MAX_PATH", limit):
+                linked, skipped, operations = plugin_install.deploy_package(
+                    package, data, "Long Voice Archive", transaction=transaction)
+
+            self.assertEqual((linked, skipped), (2, 0))
+            backups = {Path(operation["backup"]) for operation in operations}
+            self.assertEqual(len(backups), 2)
+            self.assertTrue(all(len(str(path)) < limit and "Off" in path.parts for path in backups))
+            self.assertTrue(all((data / asset).read_bytes() == b"new voice" for asset in assets))
+            transaction.rollback()
+            self.assertEqual([(data / asset).read_bytes() for asset in assets], [b"\0", b"\1"])
+
     def test_fresh_asset_links_share_a_durable_batch_and_recover_partway_failure(self):
         from workflow_safety import DurableTransaction
 

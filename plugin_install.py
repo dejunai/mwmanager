@@ -1654,6 +1654,17 @@ def staged_deployment_plugin_files(package: Path) -> dict[str, Path]:
     return dict(sorted(plugins.values(), key=lambda item: item[0].casefold()))
 
 
+def _deployment_backup_path(off_root: Path, relative: Path) -> Path:
+    backup = off_root / relative
+    stamp_length = len(".YYYYMMDD-HHMMSS")
+    if len(os.path.abspath(backup)) + stamp_length < WINDOWS_MAX_PATH:
+        backup = stamped_backup_path(backup)
+        if len(os.path.abspath(backup)) < WINDOWS_MAX_PATH:
+            return backup
+    token = hashlib.sha256(relative.as_posix().casefold().encode("utf8")).hexdigest()[:20]
+    return stamped_backup_path(off_root / f"short-{token}{relative.suffix}")
+
+
 def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                    protected_texture_file: Path | None = None, *,
                    transaction=None) -> tuple[int, int, list[dict]]:
@@ -1779,11 +1790,11 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
             if target_exists:
                 if not target.is_file():
                     raise IsADirectoryError(f"A directory blocks deployment of {target}")
-                backup = stamped_backup_path(off_root / rel)
+                backup = _deployment_backup_path(off_root, rel)
                 if not transaction:
                     _move_file(target, backup)
             elif transaction:
-                backup = stamped_backup_path(off_root / rel)
+                backup = _deployment_backup_path(off_root, rel)
             copied = os.path.splitdrive(str(source.resolve()))[0].casefold() != \
                 os.path.splitdrive(str(data_dir.resolve()))[0].casefold()
             if transaction and not copied and not target_exists and not loading_splash:
@@ -1856,7 +1867,7 @@ def check_deploy_path_lengths(package: Path, data_dir: Path, plugin_label: str) 
                 target = splash_deploy_target(source, target)
             check(target)
             if target.exists() and source.suffix.casefold() != ".lua":
-                check(stamped_backup_path(off_root / rel))         # the name deploy_package will use
+                check(_deployment_backup_path(off_root, rel))
     if too_long:
         too_long.sort(reverse=True)
         shown = too_long[:12]
