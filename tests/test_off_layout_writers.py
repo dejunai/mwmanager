@@ -402,6 +402,23 @@ class TidyAndInstallWriters(unittest.TestCase):
                        "executables", "protected textures", "lua repairs"):
             self.assertTrue(OL.is_canonical(reason), reason)
 
+    def test_long_superseded_plugins_use_a_short_off_path(self):
+        import plugin_install
+
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "Pack"
+            source = put(package / ("wrapper" * 8) / "Old.esp", b"superseded")
+            target = package / "Off" / "Old" / "superseded plugins" / source.name
+            put(target, b"previous original")
+            too_long = target.parent / source.relative_to(package)
+            with mock.patch.object(plugin_install, "WINDOWS_MAX_PATH", len(str(too_long))):
+                moved = plugin_install.remove_superseded_plugins(package, {"superseded_plugins": ["Old.esp"]})
+                plugin_install.check_deploy_path_lengths(package, Path(tmp) / "Data Files", "Pack")
+            self.assertEqual(moved, ["Old.esp"])
+            self.assertFalse(source.exists())
+            self.assertEqual(target.read_bytes(), b"previous original")
+            self.assertEqual(target.with_name("Old_duplicate.esp").read_bytes(), b"superseded")
+
     def test_mwse_lint_writes_lua_repairs_and_still_reads_luarepairs(self):
         import mwse_lint
         tmp = tempfile.TemporaryDirectory()

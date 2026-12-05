@@ -1908,9 +1908,17 @@ def remove_superseded_plugins(package: Path, item: dict) -> list[str]:
             rel = source.relative_to(package)
             root = Path(OL.off_path(str(package), "superseded plugins", hint=_safe_name(Path(filename).stem)))
             target = root / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
+            if len(os.path.abspath(target)) >= WINDOWS_MAX_PATH:
+                # Archive wrapper folders do not need to be reproduced in Off.
+                target = root / filename
             if target.exists():
+                base_target = target
                 target = target.with_name(target.stem + "_duplicate" + target.suffix)
+                index = 2
+                while target.exists():
+                    target = base_target.with_name(f"{base_target.stem}_duplicate{index}{base_target.suffix}")
+                    index += 1
+            target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), str(target))
             moved.append(filename)
     return moved
