@@ -845,20 +845,29 @@ def _path_is_link(path: Path) -> bool:
 def _safe_child(root: Path, relative: Path, *, label: str) -> Path:
     """Return a contained path whose existing components below root are not links or junctions."""
     relative = Path(relative)
-    if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+    if not relative.parts or relative.anchor or ".." in relative.parts:
         raise ValueError(f"{label} is not a safe relative path: {relative}")
     root = Path(root).resolve()
     target = root / relative
     cursor = root
     for part in relative.parts:
         cursor = cursor / part
-        if _path_is_link(cursor):
+        try:
+            entry = cursor.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            break
+        tag = getattr(entry, "st_reparse_tag", 0)
+        if stat.S_ISLNK(entry.st_mode) or (tag and tag == stat.IO_REPARSE_TAG_MOUNT_POINT):
             raise ValueError(f"{label} crosses a symbolic link or junction: {cursor}")
-        if cursor.exists() or cursor.is_symlink():
+        if getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             try:
                 cursor.resolve().relative_to(root)
             except ValueError as exc:
                 raise ValueError(f"{label} escapes its root: {cursor}") from exc
+    try:
+        target.resolve().relative_to(root)
+    except ValueError as exc:
+        raise ValueError(f"{label} escapes its root: {target}") from exc
     return target
 
 

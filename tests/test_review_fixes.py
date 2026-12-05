@@ -1,6 +1,7 @@
 """Fixes from the MWManager review: atomic settings, a locked setup step file, Vortex detection outside the GUI."""
 import os
 import json
+import stat
 import sys
 import tempfile
 import threading
@@ -401,11 +402,11 @@ class PluginPathSafetyTests(unittest.TestCase):
             (package / "linked").mkdir(parents=True)
             (package / "linked" / "file.txt").write_bytes(b"payload")
             (data / "linked").mkdir(parents=True)
-            real_link = plugin_install._path_is_link
+            real_lstat = Path.lstat
+            symbolic_link = mock.Mock(st_mode=stat.S_IFLNK, st_reparse_tag=0)
             with mock.patch.object(
-                    plugin_install, "_path_is_link",
-                    side_effect=lambda path: Path(path).resolve() == (data / "linked").resolve()
-                    or real_link(Path(path))):
+                    Path, "lstat", autospec=True,
+                    side_effect=lambda path: symbolic_link if path == data / "linked" else real_lstat(path)):
                 with self.assertRaisesRegex(ValueError, "symbolic link or junction"):
                     plugin_install.deploy_package(package, data, "Test.esp")
             self.assertFalse((data / "linked" / "file.txt").exists())
@@ -507,11 +508,13 @@ class PluginPathSafetyTests(unittest.TestCase):
                 }],
             }]}
             (manager / "plugin_deployments.json").write_text(json.dumps(state), encoding="utf-8")
-            real_link = plugin_install._path_is_link
+            real_lstat = Path.lstat
+            mount_point = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+            junction = mock.Mock(st_mode=stat.S_IFDIR, st_reparse_tag=mount_point)
             with mock.patch.object(
-                    plugin_install, "_path_is_link",
-                    side_effect=lambda path: Path(path).resolve() == (data / "linked").resolve()
-                    or real_link(Path(path))):
+                    Path, "lstat", autospec=True,
+                    side_effect=lambda path: junction if path == data / "linked" else real_lstat(path)), mock.patch.object(
+                    stat, "IO_REPARSE_TAG_MOUNT_POINT", mount_point, create=True):
                 with self.assertRaisesRegex(ValueError, "symbolic link or junction"):
                     plugin_install.remove_deployments(manager, data, {"unsafe"})
             self.assertTrue(target.exists())
