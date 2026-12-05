@@ -3311,6 +3311,7 @@ class ManagerGUI(tk.Tk):
             pending = []
             pending_items = {}
             processed = 0
+            ready_items = _read_ready_plugin_stages()
 
             def mark_ready(item, package, selected_plugins):
                 ready_item = {key: item.get(key) for key in (
@@ -3318,10 +3319,9 @@ class ManagerGUI(tk.Tk):
                 ready_item["selected_plugins"] = selected_plugins
                 ready_item["staging_package"] = str(package.resolve())
                 ready_item["ready_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
-                ready_items = _read_ready_plugin_stages()
                 package_key = str(package.resolve()).casefold()
-                ready_items = [entry for entry in ready_items
-                               if str(Path(entry["staging_package"]).resolve()).casefold() != package_key]
+                ready_items[:] = [entry for entry in ready_items
+                                  if str(Path(entry["staging_package"]).resolve()).casefold() != package_key]
                 ready_items.append(ready_item)
                 _write_ready_plugin_stages(ready_items)
 
@@ -3403,14 +3403,18 @@ class ManagerGUI(tk.Tk):
                         item["selected_plugins"] = plugins
                         record_deployment(APP_DIR, item, package, operations, archives, registrations, data_dir)
                         catalog_entries.append((plugins, archives))
-                        _remove_ready_plugin_stage(package)
                         progress(deployed_files_line(label, linked, skipped))
                     enabled, skipped = enable_deployed_plugins(
                         data_dir, [name for plugins in package_plugins.values() for name in plugins],
                         SORT_FILE, DISABLED_RECORD, APP_DIR / "journal", merged=merged_now, ini=ini)
                     for plugins, archives in catalog_entries:
                         index_deployment(APP_DIR, data_dir, plugins, archives)
+                    deployed_folders = {str(package.resolve()).casefold() for package, _label in pending}
+                    remaining_ready = [entry for entry in ready_items
+                                       if str(Path(entry["staging_package"]).resolve()).casefold() not in deployed_folders]
+                    _write_ready_plugin_stages(remaining_ready)
                     transaction.commit()
+                    ready_items[:] = remaining_ready
                 except BaseException:
                     transaction.rollback()
                     raise
@@ -3449,7 +3453,7 @@ class ManagerGUI(tk.Tk):
                                        if path.is_dir() and path.name.casefold().startswith((old_name + " [").casefold())]
                     if len(matching_stages) == 1:
                         destination = matching_stages[0]
-                completed_stage = next((entry for entry in _read_ready_plugin_stages()
+                completed_stage = next((entry for entry in ready_items
                                         if str(Path(entry.get("archive", "")).resolve()).casefold()
                                         == str(archive.resolve()).casefold()), None)
                 return destination, completed_stage
@@ -3501,7 +3505,7 @@ class ManagerGUI(tk.Tk):
                     action = leftover_answer[0] if leftover_answer else None
                     if action is None:
                         others = 0
-                        for later_index, later in enumerate(items[index:], index + 1):
+                        for later_index, later in enumerate(items[index:batch_end], index + 1):
                             later_folder, later_stage = destination_for(later_index, later)
                             if later_folder.exists() and not (
                                     later_stage and Path(later_stage.get("staging_package", "")).is_dir()):
@@ -3545,6 +3549,7 @@ class ManagerGUI(tk.Tk):
             while index < len(items):
                 batch_start = index
                 batch_end = batch_start + batch_size
+                leftover_answer.clear()
                 if accept_staged:
                     index = min(batch_end, len(items))
                 else:
