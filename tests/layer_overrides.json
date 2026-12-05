@@ -2,6 +2,7 @@
  "mwmanager_assets_ext.py": [
   "FEATURE_OF",
   "OFF_MARKER_RE",
+  "SPLASH_RULE",
   "_backup_in_mod",
   "apply",
   "apply_folder",
@@ -12,7 +13,10 @@
   "find_ffmpeg",
   "nexus_id",
   "rename_ascii",
-  "restore_unused"
+  "restore_unused",
+  "splash_needs_texconv",
+  "splash_target",
+  "splash_tga"
  ],
  "mwmanager_init.py": [],
  "mwmanager_overrides.py": [
