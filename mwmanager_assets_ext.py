@@ -465,6 +465,16 @@ def apply_folder(root, fixes, m, game_dir, plugin_name, change_log=None, progres
                     res = run_tool(a + [full])
                     out = os.path.join(tmp, os.path.splitext(os.path.basename(full))[0] + job["convert"]
                                        if job.get("convert") else os.path.basename(full))
+                    if (res.returncode or not os.path.exists(out)) and full.lower().endswith(".tga"):
+                        # Normalize otherwise readable TGAs whose color-map fields texconv rejects.
+                        try:
+                            clean = os.path.join(tmp, "clean", os.path.basename(full))
+                            os.makedirs(os.path.dirname(clean), exist_ok=True)
+                            with open(clean, "wb") as f:
+                                f.write(_tga_write(*_tga_read(data)))
+                            res = run_tool(a + [clean])
+                        except (ValueError, IndexError, struct.error):
+                            pass
                     if res.returncode or not os.path.exists(out):
                         skipped.append(f"{rel} (texconv: {(res.stdout + res.stderr).strip()[-100:]})")
                         continue

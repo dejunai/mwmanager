@@ -677,6 +677,28 @@ class TidySteps(unittest.TestCase):
         self.assertTrue(any(op.get("restore") == str(sound) for op in operations))
         self.assertTrue(any(op.get("generated") == str(sound.with_suffix(".mp3")) for op in operations))
 
+    def test_staged_tga_with_unused_color_map_fields_retries_with_a_clean_tga(self):
+        import struct
+
+        if not (ROOT / "tools" / "texconv.exe").is_file():
+            self.skipTest("texconv.exe not available")
+        root = self.staging / "ModA-1-1-0"
+        path = root / "Textures" / "armor.tga"
+        original = (struct.pack("<BBBHHBHHHHBB", 1, 0, 10, 18988, 18, 24, 0, 0, 128, 128, 24, 32)
+                    + b"x" + bytes([255, 10, 20, 30]) * 128)
+        mk(path, original)
+        fixes = [("tex", str(path), r"Textures\armor.tga", {"convert": ".dds", "alpha": False})]
+        assets = self.t._scanner.asset_health_module()
+        operations = []
+        with mock.patch.object(assets, "TOOLS_DIR", str(ROOT / "tools")):
+            self.assertEqual(assets.apply_folder(str(root), fixes, self.t._scanner, str(self.data.parent), "ModA",
+                                                 journal_ops=operations), (1, []))
+        self.assertFalse(path.exists())
+        self.assertTrue(path.with_suffix(".dds").read_bytes().startswith(b"DDS "))
+        backup = Path(next(op["backup"] for op in operations if op.get("restore") == str(path)))
+        self.assertIn("Off", backup.parts)
+        self.assertEqual(backup.read_bytes(), original)
+
     def test_tga_beside_a_dds_of_the_same_name_is_moved_to_off(self):
         root = self.staging / "ModA-1-1-0"
         mk(root / "Textures" / "wall.dds", b"dds")
