@@ -676,6 +676,38 @@ class WorkflowGuiTests(unittest.TestCase):
         self.assertEqual(asked, first_batch)
         self.assertCountEqual(extracted, first_batch)
 
+    def test_plugin_deploy_extracts_separately_when_archive_stage_names_collide(self):
+        from hashlib import sha256
+
+        self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
+        jobs = []
+        self.app._run_progress_job = lambda title, initial, worker, complete, **_kw: jobs.append(worker)
+        older = self.g.APP_DIR / "Mod-12345-1-0.zip"
+        newer = self.g.APP_DIR / "Mod 1.4-12345-1-4.zip"
+        older.write_bytes(b"old archive")
+        newer.write_bytes(b"new archive")
+        stage = self.g.APP_DIR / "staging" / "plugins" / "Mod-12345"
+        stage.mkdir(parents=True)
+        marker = stage / ".mwmanager-stage.json"
+        marker.write_text(json.dumps({"archive_path": str(older)}), encoding="utf8")
+        payload = stage / "Mod 1.0.esp"
+        payload.write_bytes(b"old plugin")
+
+        class StopAtExtraction(Exception):
+            pass
+
+        choice = {"archive": str(newer), "plugins": ["Mod 1.4.esp"]}
+        with mock.patch.object(self.g, "staging_folder_name", return_value=stage.name), \
+                mock.patch("plugin_install.extract_archive", side_effect=StopAtExtraction) as extract, \
+                mock.patch.object(self.g, "plan_needed_archives", return_value=[]):
+            self.app._install_plugin_archives([choice])
+            with self.assertRaises(StopAtExtraction):
+                jobs[0](lambda _line: None)
+        digest = sha256(str(newer.resolve()).casefold().encode("utf8")).hexdigest()[:12]
+        extract.assert_called_once_with(choice, stage.with_name(f"Mod-12345 [{digest}]"), self.g.APP_DIR)
+        self.assertEqual(payload.read_bytes(), b"old plugin")
+        self.assertEqual(json.loads(marker.read_text(encoding="utf8"))["archive_path"], str(older))
+
     def test_plugin_deploy_reuses_this_sessions_preflight(self):
         """Deploying queued plugins right after the major masters ran the whole preflight (hashing every master
         and BSA) again, though nothing it checks had changed."""

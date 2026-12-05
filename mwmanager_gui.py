@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import configparser
@@ -274,6 +275,21 @@ def staging_folder_name(item: dict) -> str:
         mod_id = match.group(1) if match else ""
     name = short_package_name(archive)
     return f"{name}-{mod_id}" if mod_id else name
+
+
+def stage_matches_archive(package: Path, archive: Path) -> bool:
+    """A preserved stage with a different download's marker must never be reused."""
+    try:
+        marker = json.loads((package / ".mwmanager-stage.json").read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        return True                         # legacy stages still need the existing user review
+    if not isinstance(marker, dict):
+        return True
+    source = marker.get("archive_path")
+    if isinstance(source, str) and source:
+        return Path(source).resolve() == archive.resolve()
+    name = marker.get("archive")
+    return not isinstance(name, str) or not name or Path(name).name.casefold() == archive.name.casefold()
 
 
 def run_tidy_steps(py, staging: Path, data_files: Path, progress, label: str, *, only: str | None = None,
@@ -3451,15 +3467,24 @@ class ManagerGUI(tk.Tk):
                 download ("<download name> [n]") is still found."""
                 archive = Path(item["archive"])
                 destination = staging_root / staging_folder_name(item)
-                if not destination.is_dir():
+                if destination.is_dir() and not stage_matches_archive(destination, archive):
+                    archive_key = str(archive.resolve()).casefold().encode("utf8")
+                    suffix = hashlib.sha256(archive_key).hexdigest()[:12]
+                    destination = staging_root / f"{destination.name[:35].rstrip(' .')} [{suffix}]"
+                    if destination.is_dir() and not stage_matches_archive(destination, archive):
+                        raise FileExistsError(f"{archive.name}: staged folder belongs to another source: {destination}")
+                elif not destination.is_dir():
                     old_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", archive.stem).strip(" .")
+                    prefix = (old_name + " [").casefold()
                     matching_stages = [path for path in staging_root.iterdir()
-                                       if path.is_dir() and path.name.casefold().startswith((old_name + " [").casefold())]
+                                       if path.name.casefold().startswith(prefix) and path.is_dir()
+                                       and stage_matches_archive(path, archive)]
                     if len(matching_stages) == 1:
                         destination = matching_stages[0]
                 completed_stage = next((entry for entry in ready_items
                                         if str(Path(entry.get("archive", "")).resolve()).casefold()
-                                        == str(archive.resolve()).casefold()), None)
+                                        == str(archive.resolve()).casefold()
+                                        and stage_matches_archive(Path(entry["staging_package"]), archive)), None)
                 return destination, completed_stage
 
             def unpack_ahead(index, item):
