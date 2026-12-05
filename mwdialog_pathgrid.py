@@ -15,6 +15,7 @@ import os
 import struct
 import sys
 from collections import defaultdict
+from functools import lru_cache
 
 from mwdialog_footing import SUPPORT_TAGS, Surfaces, _state
 from mwdialog_tes3 import FormatError, iter_subs
@@ -338,7 +339,7 @@ def _feed_block(h, blk):
 
 
 def cell_key(world, g, pi, off, author, known, around, patched, tag_of, model_of, shapes,
-             nearby, moved):
+             nearby, moved, land_bytes):
     """Everything one cell's check reads: its pathgrid and whose it is, every version of every object in it and the
     eight around it (and the patch's own), what those objects are and their meshes, and the land."""
     h = hashlib.sha1()
@@ -367,7 +368,7 @@ def cell_key(world, g, pi, off, author, known, around, patched, tag_of, model_of
         if model:
             h.update(shapes.digest(model).encode())
     for c in around:
-        h.update(repr((c, world._land_of(c))).encode())
+        h.update(land_bytes(c))
     return h.hexdigest()
 
 
@@ -379,6 +380,13 @@ def repair_pathgrids(world, pathgrids, patched, tag_of, model_of, shapes, progre
     inputs are all unchanged is taken from it, the rest are worked out and added. The fourth thing given back
     is how many cells were taken from it."""
     records, fixed, left, reused = {}, [], [], 0
+
+    @lru_cache(maxsize=128)
+    def land_bytes(cell):
+        # Nearby grids share up to six neighbors. Keep the same bytes in the
+        # hash so the existing pathgrid cache can still be reused.
+        return repr((cell, world._land_of(cell))).encode()
+
     moved_to = defaultdict(dict)
     load_index = {name: i for i, name in enumerate(world.names)}
     for ck, refs in patched.items():
@@ -415,7 +423,7 @@ def repair_pathgrids(world, pathgrids, patched, tag_of, model_of, shapes, progre
                                    if (v[0], v[1], v[2]) not in seen]
             nearby[bk] = sorted(versions, key=lambda v: load_index[v[0]])
         key = cell_key(world, g, pi, off, author, known, around, patched, tag_of, model_of, shapes,
-                       nearby, moved) \
+                       nearby, moved, land_bytes) \
             if cache is not None else None
         hit = cache.get(key) if key else None
         if hit is not None:

@@ -1,12 +1,28 @@
 """--fix (Cell Fixes): a pathgrid path that a later mod's object stands across is sent round it, a path point inside
 it is moved out, and the pathgrid's own objects are left alone (a stall at one end of Seyda Neen)."""
+import hashlib
 import struct
 import types
 
 from conftest import m, plugin, rec, sub, z
-from mwdialog_pathgrid import parse_pgrd, repair_pathgrids
+from mwdialog_pathgrid import cell_key, parse_pgrd, repair_pathgrids
 from mwdialog_footing import Placements
 from nif_fixture import deck
+
+
+def test_neighboring_land_keeps_existing_pathgrid_cache_keys():
+    grid = (3, -2)
+    neighbors = [(2, -2), grid, (4, -2)]
+    record = b"pgrd"
+    heights = {(2, -2): [0., 1., 2.], grid: [-1., 1., 3.]}
+    world = types.SimpleNamespace(_record=lambda _plugin, _offset: record, _land_of=heights.get)
+    expected = hashlib.sha1(repr((grid, "Paths.esp", ["World.esm"])).encode())
+    expected.update(len(record).to_bytes(4, "little") + record)
+    for neighbor in neighbors:
+        expected.update(repr((neighbor, world._land_of(neighbor))).encode())
+    result = cell_key(world, grid, 0, 0, "Paths.esp", {"World.esm"}, neighbors,
+                      {}, {}, {}, None, {}, {}, lambda c: repr((c, heights.get(c))).encode())
+    assert result == expected.hexdigest()
 
 
 def moved_block(blk, x, y, z):
