@@ -752,6 +752,32 @@ class WorkflowGuiTests(unittest.TestCase):
         deploy.assert_not_called()
         self.assertTrue((stage / "Final.esp").is_file())
 
+    def test_asset_only_batch_commits_without_running_global_checks_when_deferred(self):
+        from mwmanager_journal import Journal
+
+        Journal(self.g.APP_DIR / "journal").capture_baseline(self.app.settings["game_dir"])
+        self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
+        jobs = []
+        self.app._run_progress_job = lambda _title, _initial, worker, complete, **_kw: jobs.append(worker)
+        stage = self.g.APP_DIR / "staging" / "plugins" / "ReadyAssets"
+        (stage / "Textures").mkdir(parents=True)
+        (stage / "Textures" / "fixture.dds").write_bytes(b"texture")
+        item = {"archive": "ReadyAssets.zip", "staging_package": str(stage), "plugins": []}
+        self.app._install_plugin_archives([item], accept_staged=True, defer_asset_only_checks=True)
+
+        progress = mock.Mock()
+        progress.ask_yes_no.return_value = True
+        with mock.patch.object(self.g.os, "startfile", create=True), \
+                mock.patch.object(self.g, "plan_needed_archives", return_value=[]), \
+                mock.patch("plugin_install.index_deployment"), \
+                mock.patch.object(self.g, "_popen") as checks:
+            jobs[0](progress)
+
+        checks.assert_not_called()
+        data = Path(self.app.settings["game_dir"]) / "Data Files"
+        self.assertEqual((data / "Textures" / "fixture.dds").read_bytes(), b"texture")
+        self.assertFalse((self.g.APP_DIR / "transactions" / "plugin-deploy" / "state.json").exists())
+
     def test_deployment_activates_staged_plugins_before_checks_and_rolls_back_if_ini_write_fails(self):
         from mwdialog_loadorder import ini_game_files
 
@@ -802,7 +828,8 @@ class WorkflowGuiTests(unittest.TestCase):
             report = self.g.APP_DIR / "outputs" / "mwmanager_new_conflicts.txt"
             report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text("A Mod.esp|Chosen.esp", encoding="utf-8")
-            self.app._install_plugin_archives([dict(item)], review_cell_conflicts=False, defer_pathgrids=True)
+            self.app._install_plugin_archives([dict(item)], review_cell_conflicts=False, defer_pathgrids=True,
+                                              defer_asset_only_checks=True)
             worker, complete = jobs[1]
             result = worker(progress)
             flags = [call.args[0][4:] for call in checks.call_args_list]

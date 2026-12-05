@@ -3219,7 +3219,8 @@ class ManagerGUI(tk.Tk):
         ttk.Button(footer, text="Skip", command=dialog.destroy).pack(side="right", padx=(0, 6))
 
     def _install_plugin_archives(self, items, *, accept_staged=False, then=None, title=None, intro=None,
-                                 review_cell_conflicts=True, defer_pathgrids=False):
+                                 review_cell_conflicts=True, defer_pathgrids=False,
+                                 defer_asset_only_checks=False):
         """Deploy and enable each approved batch before running its checks."""
         from plugin_install import (annotate_exclusive_conflicts, annotate_lua_conflicts, apply_plugin_compatibility,
                                     blocked_deploy_notice, check_deploy_path_lengths, count_bsa_assets,
@@ -3394,6 +3395,7 @@ class ManagerGUI(tk.Tk):
                     transaction_root, [APP_DIR, data_dir.parent, staging_root]).begin()
                 ini = game_dir / "Morrowind.ini"
                 catalog_entries = []
+                load_order_inputs_changed = any(manifests.values())
                 try:
                     for path in (
                             ini, SORT_FILE,
@@ -3420,6 +3422,14 @@ class ManagerGUI(tk.Tk):
                             package, data_dir, label, APP_DIR / "protected_replacer_textures.json",
                             transaction=transaction)
                         archives = sorted(package.glob("*.bsa"), key=lambda path: path.name.casefold())
+                        if defer_asset_only_checks:
+                            load_order_inputs_changed |= bool(archives) or any(
+                                operation["target_root"] != "data_files"
+                                or Path(operation["target_relative"]).suffix.casefold() in {
+                                    ".esp", ".esm", ".bsa", ".ini"
+                                }
+                                for operation in operations
+                            )
                         registrations = register_archives(data_dir.parent / "Morrowind.ini", archives, APP_DIR)
                         plugins = package_plugins[package]
                         item["selected_plugins"] = plugins
@@ -3451,9 +3461,13 @@ class ManagerGUI(tk.Tk):
                     if count:
                         progress(f"{'Restored' if choice == 'restore' else 'Deleted'} {count:,} altered "
                                  f"asset(s) of {deployed_label}.")
+                if defer_asset_only_checks and not load_order_inputs_changed and not altered_choices:
+                    progress("Asset-only batch committed. Global checks deferred until final review.")
+                    log_install_phase("DONE Asset-only batch validation: transaction committed")
+                else:
+                    progress("Running --all checks and resolving newly surfaced cell conflicts…")
+                    run_batch_check(progress)
                 altered_choices.clear()
-                progress("Running --all checks and resolving newly surfaced cell conflicts…")
-                run_batch_check(progress)
                 pending = []
                 pending_items.clear()
                 return True
