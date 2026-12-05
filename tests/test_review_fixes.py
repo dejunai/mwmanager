@@ -448,6 +448,36 @@ class PluginPathSafetyTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b"old plugin")
             self.assertFalse((manager / "transactions" / "plugin-deploy").exists())
 
+    def test_fresh_asset_links_share_a_durable_batch_and_recover_partway_failure(self):
+        from workflow_safety import DurableTransaction
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data, package = root / "game" / "Data Files", root / "staging"
+            data.mkdir(parents=True)
+            (package / "Sound").mkdir(parents=True)
+            for name in ("first.mp3", "second.mp3", "third.mp3"):
+                (package / "Sound" / name).write_bytes(name.encode())
+            transaction = DurableTransaction(root / "transaction", [root]).begin()
+            original_link = os.link
+
+            def fail_on_second_link(source, target):
+                if list((data / "Sound").glob("*.mp3")):
+                    raise OSError("simulated link failure")
+                original_link(source, target)
+
+            with mock.patch("workflow_safety.os.link", side_effect=fail_on_second_link), \
+                    mock.patch.object(transaction, "link_many", wraps=transaction.link_many) as link_batch:
+                with self.assertRaisesRegex(OSError, "simulated link failure"):
+                    plugin_install.deploy_package(package, data, "Voices", transaction=transaction)
+
+            link_batch.assert_called_once()
+            self.assertEqual(len(link_batch.call_args.args[0]), 3)
+            self.assertEqual(len(list((data / "Sound").glob("*.mp3"))), 1)
+            transaction.rollback()
+            self.assertFalse(list((data / "Sound").glob("*.mp3")))
+            self.assertEqual(len(list((package / "Sound").glob("*.mp3"))), 3)
+
     def test_seven_zip_link_entries_are_rejected_before_extraction(self):
         listing = mock.Mock(returncode=0, stderr="", stdout=(
             "Path = payload.txt\nSize = 7\n\n"

@@ -1652,6 +1652,38 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
     check_deploy_path_lengths(package, data_dir, plugin_label)
     linked = skipped = 0
     operations = []
+    pending_links = []
+    pending_targets = set()
+    data_root = data_dir.resolve()
+    game_root = data_dir.parent.resolve()
+    package_root = package.resolve()
+
+    def record_link(source, target, backup, root_kind):
+        nonlocal linked
+        linked += 1
+        deployed = target.stat()
+        target_root = game_root if root_kind == "game" else data_root
+        resolved_source, resolved_target = source.resolve(), target.resolve()
+        resolved_backup = backup.resolve() if backup is not None else None
+        operations.append({"source": str(resolved_source), "target": str(resolved_target),
+                           "backup": str(resolved_backup) if resolved_backup is not None else None,
+                           "source_relative": str(resolved_source.relative_to(package_root)),
+                           "target_relative": str(resolved_target.relative_to(target_root)),
+                           "target_root": root_kind,
+                           "backup_relative": (str(resolved_backup.relative_to(package_root))
+                                               if resolved_backup is not None else None),
+                           "size": deployed.st_size, "mtime_ns": deployed.st_mtime_ns, "sha256": None})
+
+    def flush_new_links():
+        if not pending_links:
+            return
+        transaction.link_many([(source, target, backup, None, None)
+                               for source, target, backup, _root_kind in pending_links])
+        for source, target, _backup, root_kind in pending_links:
+            record_link(source, target, None, root_kind)
+        pending_links.clear()
+        pending_targets.clear()
+
     off_root = Path(OL.off_path(str(package), "replaced files", hint=_safe_name(Path(plugin_label).stem)))
     texture_paths = set()
     meshes_present = False
@@ -1709,6 +1741,9 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
             target = _deployment_target(data_dir, rel, root_kind=root_kind)
             target.parent.mkdir(parents=True, exist_ok=True)
             loading_splash = is_loading_splash(rel)
+            target_key = str(target).casefold()
+            if loading_splash or target_key in pending_targets:
+                flush_new_links()
             target = splash_deploy_target(source, target) if loading_splash else _on_disk_name(target)
             rel_key = str(rel).replace("\\", "/").casefold()
             is_texture = source.suffix.casefold() in {".dds", ".tga", ".bmp", ".png", ".jpg", ".jpeg"}
@@ -1731,7 +1766,8 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                 except OSError:
                     pass
             backup = None
-            if target.exists():
+            target_exists = target.exists()
+            if target_exists:
                 if not target.is_file():
                     raise IsADirectoryError(f"A directory blocks deployment of {target}")
                 backup = stamped_backup_path(off_root / rel)
@@ -1741,6 +1777,13 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                 backup = stamped_backup_path(off_root / rel)
             copied = os.path.splitdrive(str(source.resolve()))[0].casefold() != \
                 os.path.splitdrive(str(data_dir.resolve()))[0].casefold()
+            if transaction and not copied and not target_exists and not loading_splash:
+                pending_links.append((source, target, backup, root_kind))
+                pending_targets.add(target_key)
+                if len(pending_links) >= 160:
+                    flush_new_links()
+                continue
+            flush_new_links()
             if transaction:
                 if copied:
                     tx_operation = transaction.copy(source, target, backup)
@@ -1753,17 +1796,8 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                 except OSError:
                     shutil.copy2(source, target)
                     copied = True
-            linked += 1
-            deployed = target.stat()        # as deployed: a later change shows as another size or time
-            target_root = data_dir.parent.resolve() if root_kind == "game" else data_dir.resolve()
-            operations.append({"source": str(source.resolve()), "target": str(target.resolve()),
-                               "backup": str(backup.resolve()) if backup is not None else None,
-                               "source_relative": str(source.resolve().relative_to(package.resolve())),
-                               "target_relative": str(target.resolve().relative_to(target_root)),
-                               "target_root": root_kind,
-                               "backup_relative": (str(backup.resolve().relative_to(package.resolve()))
-                                                   if backup is not None else None),
-                               "size": deployed.st_size, "mtime_ns": deployed.st_mtime_ns, "sha256": None})
+            record_link(source, target, backup, root_kind)
+    flush_new_links()
     if protect_this_package:
         protected.update(texture_paths)
     if protected_texture_file:
