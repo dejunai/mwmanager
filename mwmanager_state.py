@@ -409,8 +409,8 @@ ORIGINAL_INSTALL = "Found at Setup"
 LEGACY_ORIGINAL_INSTALL = "Original Install"     # its earlier name; files kept there are still found
 
 
-def backup_asset_original(data_dir, rel, plugin=None, feature="repaired originals"):
-    """Keep one pre-repair original under Off/<plugin>/<reason>/<original relative path>."""
+def backup_asset_original(data_dir, rel, plugin=None, feature="repaired originals", track_new=True):
+    """Keep the first original under Off and track newer originals when requested."""
     # the owner first: a file a staged mod deployed (a hard link) is that mod's, whatever folder it is in
     mod, owner_plugin = asset_owner_folder(data_dir, rel)
     shipped = shipped_game_file(data_dir, rel, mod)
@@ -424,14 +424,14 @@ def backup_asset_original(data_dir, rel, plugin=None, feature="repaired original
     kept = (OL.find_original(root, rel) if mod and not _looks_like_data_files(root)
             else _kept_original(off, owner, rel))
     if kept:
-        return keep_new_original(kept, current)
+        return keep_new_original(kept, current) if track_new else kept
     dest = off_dest(root, _off_reason(feature), owner, rel)
     if not os.path.exists(dest):
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copy2(current, dest)
         _ASSET_BACKUP_OF[os.path.normcase(os.path.abspath(current))] = dest
         return dest
-    return keep_new_original(dest, current)
+    return keep_new_original(dest, current) if track_new else dest
 
 
 def _kept_original(off, owner, rel):

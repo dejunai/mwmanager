@@ -324,6 +324,18 @@ class BackupsStayOutOfTheGame(unittest.TestCase):
         self.assertIn(("delete", "Data Files/Textures/missing.dds"),
                       {(step["op"], step["path"]) for step in steps})
 
+    def test_master_addition_keeps_the_first_plugin_backup(self):
+        plugin = self.data / "Patch.esp"
+        plugin.write_bytes(b"original patch")
+        first = self.m.backup_asset_original(str(self.data), plugin.name, plugin=plugin.name,
+                                             feature="plugin repairs", track_new=False)
+        plugin.write_bytes(b"patch after its first master was added")
+        again = self.m.backup_asset_original(str(self.data), plugin.name, plugin=plugin.name,
+                                             feature="plugin repairs", track_new=False)
+        self.assertEqual(again, first)
+        self.assertEqual(Path(first).read_bytes(), b"original patch")
+        self.assertEqual(list(Path(first).parent.iterdir()), [Path(first)])
+
     def test_repaired_asset_is_logged_and_restored_by_rollback(self):
         import mwmanager_journal
         asset = self.data / "textures" / "repaired.dds"
