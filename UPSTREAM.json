@@ -13,6 +13,10 @@
     "09d6dea9b7abd1927d6509d19c70a6a290dcea6a": [
       "mwdialog_pathgrid.py",
       "tests/test_pathgrid.py"
+    ],
+    "6e4939a4cb3e18db0b07d19142afbbea61dabf3d": [
+      "mwdialog_check.py",
+      "tests/test_full_pathgrids.py"
     ]
   }
 }

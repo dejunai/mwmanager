@@ -8093,7 +8093,8 @@ def fix_cell_winners(args, plugins, report=None):
     ext_pathgrids = {g: source for nm, g, source in all_pgrd if nm not in interiors}
     ext_pathgrids = {g: source for g, source in ext_pathgrids.items() if source is not None}
     new_pgrds, paths_fixed, paths_left, pg_reused = {}, [], [], 0
-    if not (IN_FULL and not FULL_FINAL_PASS and getattr(args, "fix", False)):
+    defer_pathgrids = getattr(args, "defer_pathgrids", False)
+    if not (defer_pathgrids or IN_FULL and not FULL_FINAL_PASS and getattr(args, "fix", False)):
         pg_t0 = time.time()
         if ext_pathgrids and not tag_of:
             print("  Pathgrids: reading what every plugin's objects are...", flush=True)
@@ -11408,6 +11409,8 @@ def check_parser():
                          "conflict by conflict: an [Order] rule, turn one off, or for an interior both rebuilt, "
                          "whose version of the place wins (" + CELL_WINNERS_FILE + "; --fix builds "
                          + CELL_WINNER_PATCH + ")")
+    tc.add_argument("--defer-pathgrids", action="store_true",
+                    help="with --fix or --all: keep the other checks, then rebuild pathgrids with a later --full")
     tc.add_argument("--only-incompatible", action="store_true",
                     help="with --cell-conflicts: ask only about incompatible plugins that require a choice")
     tc.add_argument("--only-new", action="store_true",

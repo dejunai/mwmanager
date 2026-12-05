@@ -802,11 +802,11 @@ class WorkflowGuiTests(unittest.TestCase):
             report = self.g.APP_DIR / "outputs" / "mwmanager_new_conflicts.txt"
             report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text("A Mod.esp|Chosen.esp", encoding="utf-8")
-            self.app._install_plugin_archives([dict(item)], review_cell_conflicts=False)
+            self.app._install_plugin_archives([dict(item)], review_cell_conflicts=False, defer_pathgrids=True)
             worker, complete = jobs[1]
             result = worker(progress)
             flags = [call.args[0][4:] for call in checks.call_args_list]
-            self.assertEqual(flags, [["--sort", "--all", "--yes"],
+            self.assertEqual(flags, [["--sort", "--all", "--yes", "--defer-pathgrids"],
                                      ["--cell-conflicts", "--no-interactive"]])
 
         with mock.patch.object(self.g.messagebox, "showinfo"), \

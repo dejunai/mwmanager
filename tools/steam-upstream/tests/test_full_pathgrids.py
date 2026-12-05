@@ -79,6 +79,22 @@ def test_deferred_fix_skips_pathgrids_and_does_not_drop_the_fixes_file(tmp_path,
     assert pg_file.read_text(encoding="utf-8") == "keep me\n"
 
 
+def test_explicit_pathgrid_deferral_keeps_prior_report(tmp_path, monkeypatch):
+    hits = _spy_repair(monkeypatch)
+    pg_file = tmp_path / m.PATHGRID_FIXES_FILE
+    pg_file.write_text("keep me\n", encoding="utf8")
+    previous = m.fix_cell_winners
+
+    def defer_only_pathgrids(args, *rest):
+        args.defer_pathgrids = True
+        return previous(args, *rest)
+
+    monkeypatch.setattr(m, "fix_cell_winners", defer_only_pathgrids)
+    pathgrid_run(tmp_path, *STALL, (2000, 2000), fix=True)
+    assert hits == []
+    assert pg_file.read_text(encoding="utf8") == "keep me\n"
+
+
 def test_full_final_pass_still_runs_pathgrids(tmp_path, monkeypatch):
     hits = _spy_repair(monkeypatch)
     m.IN_FULL = True

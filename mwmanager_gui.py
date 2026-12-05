@@ -3219,7 +3219,7 @@ class ManagerGUI(tk.Tk):
         ttk.Button(footer, text="Skip", command=dialog.destroy).pack(side="right", padx=(0, 6))
 
     def _install_plugin_archives(self, items, *, accept_staged=False, then=None, title=None, intro=None,
-                                 review_cell_conflicts=True):
+                                 review_cell_conflicts=True, defer_pathgrids=False):
         """Deploy and enable each approved batch before running its checks."""
         from plugin_install import (annotate_exclusive_conflicts, annotate_lua_conflicts, apply_plugin_compatibility,
                                     blocked_deploy_notice, check_deploy_path_lengths, count_bsa_assets,
@@ -3278,9 +3278,11 @@ class ManagerGUI(tk.Tk):
             log_install_phase(f"DONE {label}: exit code 0")
 
         def run_batch_check(progress):
-            command = [str(py), "-u", str(manager_script), str(data_dir), "--sort", "--all", "--yes"]
+            check_command = [str(py), "-u", str(manager_script), str(data_dir), "--sort", "--all", "--yes"]
+            if defer_pathgrids:
+                check_command.append("--defer-pathgrids")
             conflict_env = dict(os.environ, MWMANAGER_GUI="1", MWMANAGER_CONFLICT_GUI="1")
-            run_logged(command, progress, "Plugin checks and patch generation", env=conflict_env)
+            run_logged(check_command, progress, "Plugin checks and patch generation", env=conflict_env)
             report_file = APP_DIR / "outputs" / "mwmanager_new_conflicts.txt"
             scan = [str(py), "-u", str(manager_script), str(data_dir), "--cell-conflicts", "--no-interactive"]
             run_logged(scan, progress, "Cell-conflict scan")
@@ -3303,8 +3305,8 @@ class ManagerGUI(tk.Tk):
                     progress(_display_line(line))
                 if conflict.wait():
                     raise RuntimeError("The interactive cell-conflict review did not complete.")
-                run_logged([str(py), "-u", str(manager_script), str(data_dir), "--sort", "--all", "--yes"],
-                           progress, "Applying conflict choices and regenerating patches", env=conflict_env)
+                run_logged(check_command, progress, "Applying conflict choices and regenerating patches",
+                           env=conflict_env)
 
         altered_choices = []
 

@@ -1380,6 +1380,8 @@ def _main(argv=None):
     tc.add_argument("--only-new", action="store_true",
                     help="with --cell-conflicts: replay every remembered answer and ask only about the conflicts "
                          "that have none yet")
+    tc.add_argument("--defer-pathgrids", action="store_true",
+                    help="with --fix or --all: keep the other checks, then rebuild pathgrids with a later --full")
     tc.add_argument("--only-incompatible", action="store_true",
                     help="with --cell-conflicts: ask only about incompatible plugins that require a choice")
     tc.add_argument("--defer-follow-up", action="store_true",

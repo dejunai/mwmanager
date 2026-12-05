@@ -412,10 +412,10 @@
     },
     {
       "RelativePath": "mwdialog_check.py",
-      "Bytes": 679788,
-      "SHA256": "83697b8542d0dc618c2d6a89f2db099595f5679d5b14441327d1a7047c8ea5e6",
-      "Source": "<morrowind-conflict-tools>\\mwdialog_check.py",
-      "SourceModified": "2026-12-03T17:44:18"
+      "Bytes": 680046,
+      "SHA256": "9ea26f346fc544c587b9ae70bc74f9f6fc63b8cc1b35eae2c938974966bf041e",
+      "Source": "<morrowind-conflict-tools@6e4939a>\\mwdialog_check.py",
+      "SourceModified": "2026-12-05T07:44:26-08:00"
     },
     {
       "RelativePath": "mwdialog_console.py",
@@ -2273,10 +2273,10 @@
     },
     {
       "RelativePath": "tests\\test_full_pathgrids.py",
-      "Source": "<Steam Morrowind>\\tests\\test_full_pathgrids.py",
-      "Bytes": 3793,
-      "SHA256": "de2e8c4e2c3ac78f884177ac0fc2a9b2db963586bc9c84bbb979eb511f794477",
-      "SourceModified": "2026-11-27T00:31:04"
+      "Source": "<morrowind-conflict-tools@6e4939a>\\tests\\test_full_pathgrids.py",
+      "Bytes": 4373,
+      "SHA256": "b7e66a0c13c0e3cb7ad010ed97ad16fe3e6ff36a5d770164ac164d6abf6ea50d",
+      "SourceModified": "2026-12-05T07:44:26-08:00"
     },
     {
       "RelativePath": "tests\\test_master_sync.py",
