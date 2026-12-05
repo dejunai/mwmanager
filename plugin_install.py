@@ -1982,13 +1982,18 @@ def _deployment_state_path(manager: Path) -> Path:
     return manager / "plugin_deployments.json"
 
 
-def _read_deployment_state(manager: Path) -> dict:
+def _read_deployment_state(manager: Path, *, strict=False) -> dict:
+    path = _deployment_state_path(manager)
     try:
-        value = json.loads(_deployment_state_path(manager).read_text(encoding="utf-8"))
+        value = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(value, dict) and isinstance(value.get("deployments"), list):
             return value
-    except (OSError, ValueError, TypeError):
+        raise ValueError(f"Invalid deployment manifest: {path}")
+    except FileNotFoundError:
         pass
+    except (OSError, ValueError, TypeError):
+        if strict:
+            raise
     return {"version": 1, "deployments": []}
 
 
@@ -2102,8 +2107,12 @@ def _merge_redeployment(deployments: list[dict], entry: dict) -> dict:
 
 
 def record_deployment(manager: Path, item: dict, package: Path, operations: list[dict],
-                      archives: list[Path], registrations: list[str], data_dir: Path | None = None) -> dict:
-    state = _read_deployment_state(manager)
+                      archives: list[Path], registrations: list[str], data_dir: Path | None = None,
+                      *, state: dict | None = None) -> dict:
+    """Record the package, using the caller's deployment state during a batch transaction if supplied."""
+    save_now = state is None
+    if save_now:
+        state = _read_deployment_state(manager, strict=True)
     source_archive = item.get("archive")
     _apply_nexus_id_fallback(item, Path(source_archive), manager) if source_archive else None
     label = deployment_label(item, package)
@@ -2116,12 +2125,13 @@ def record_deployment(manager: Path, item: dict, package: Path, operations: list
              "archives": [path.name for path in archives],
              "registered_archives": registrations, "operations": operations}
     entry = _merge_redeployment(state["deployments"], entry)
-    _write_deployment_state(manager, state)
     if data_dir is not None:
         import mwmanager_journal
         journal = mwmanager_journal.Journal(manager / "journal")
         entry["mod"] = journal.mod_key(package, source_archive)
+    if save_now:
         _write_deployment_state(manager, state)
+    if data_dir is not None:
         journal.record_deployment(
             Path(data_dir).parent, operations, tool="plugin_install.py", tag="plugin-deployment",
             inputs={"archive": source_archive or label, "plugins": entry["plugins"]}, mod=entry["mod"],

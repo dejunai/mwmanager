@@ -3358,7 +3358,8 @@ class ManagerGUI(tk.Tk):
                 except (AttributeError, OSError):
                     pass
                 from major_master_deploy import esm_master_names
-                from plugin_install import staged_deployment_plugin_files
+                from plugin_install import (_read_deployment_state, _write_deployment_state,
+                                            staged_deployment_plugin_files)
                 installed = {name.casefold() for name in plugins_in_data(data_dir)}
                 manifests = {package: staged_deployment_plugin_files(package) for package, _label in pending}
                 package_plugins = {package: [name for name in plugins if "/" not in name]
@@ -3406,6 +3407,7 @@ class ManagerGUI(tk.Tk):
                             APP_DIR / "game_catalog.sqlite3",
                             PLUGIN_STAGE_MANIFEST):
                         transaction.snapshot(path, database=path.name == "game_catalog.sqlite3")
+                    deployment_state = _read_deployment_state(APP_DIR, strict=True)
                     for package, label in pending:
                         progress(f"Deploying {label}…")
                         item = pending_items[str(package)]
@@ -3433,7 +3435,8 @@ class ManagerGUI(tk.Tk):
                         registrations = register_archives(data_dir.parent / "Morrowind.ini", archives, APP_DIR)
                         plugins = package_plugins[package]
                         item["selected_plugins"] = plugins
-                        record_deployment(APP_DIR, item, package, operations, archives, registrations, data_dir)
+                        record_deployment(APP_DIR, item, package, operations, archives, registrations, data_dir,
+                                          state=deployment_state)
                         catalog_entries.append((plugins, archives))
                         progress(deployed_files_line(label, linked, skipped))
                     enabled, skipped = enable_deployed_plugins(
@@ -3445,6 +3448,7 @@ class ManagerGUI(tk.Tk):
                     remaining_ready = [entry for entry in ready_items
                                        if str(Path(entry["staging_package"]).resolve()).casefold() not in deployed_folders]
                     _write_ready_plugin_stages(remaining_ready)
+                    _write_deployment_state(APP_DIR, deployment_state)
                     transaction.commit()
                     ready_items[:] = remaining_ready
                 except BaseException:

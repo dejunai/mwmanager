@@ -754,28 +754,37 @@ class WorkflowGuiTests(unittest.TestCase):
 
     def test_asset_only_batch_commits_without_running_global_checks_when_deferred(self):
         from mwmanager_journal import Journal
+        import plugin_install
 
         Journal(self.g.APP_DIR / "journal").capture_baseline(self.app.settings["game_dir"])
         self.app._preflight_signature = preflight_signature(self.app.settings["game_dir"])
         jobs = []
         self.app._run_progress_job = lambda _title, _initial, worker, complete, **_kw: jobs.append(worker)
-        stage = self.g.APP_DIR / "staging" / "plugins" / "ReadyAssets"
-        (stage / "Textures").mkdir(parents=True)
-        (stage / "Textures" / "fixture.dds").write_bytes(b"texture")
-        item = {"archive": "ReadyAssets.zip", "staging_package": str(stage), "plugins": []}
-        self.app._install_plugin_archives([item], accept_staged=True, defer_asset_only_checks=True)
+        items = []
+        for name in ("first", "second"):
+            stage = self.g.APP_DIR / "staging" / "plugins" / name
+            (stage / "Textures").mkdir(parents=True)
+            (stage / "Textures" / f"{name}.dds").write_bytes(b"texture")
+            items.append({"archive": f"{name}.zip", "staging_package": str(stage), "plugins": []})
+        self.app._install_plugin_archives(items, accept_staged=True, defer_asset_only_checks=True)
 
         progress = mock.Mock()
         progress.ask_yes_no.return_value = True
         with mock.patch.object(self.g.os, "startfile", create=True), \
                 mock.patch.object(self.g, "plan_needed_archives", return_value=[]), \
                 mock.patch("plugin_install.index_deployment"), \
+                mock.patch.object(plugin_install, "_write_deployment_state",
+                                  wraps=plugin_install._write_deployment_state) as save, \
                 mock.patch.object(self.g, "_popen") as checks:
             jobs[0](progress)
 
         checks.assert_not_called()
+        save.assert_called_once()
+        deployments = plugin_install.list_deployments(self.g.APP_DIR)
+        self.assertEqual({Path(record["archive"]).name for record in deployments}, {"first.zip", "second.zip"})
         data = Path(self.app.settings["game_dir"]) / "Data Files"
-        self.assertEqual((data / "Textures" / "fixture.dds").read_bytes(), b"texture")
+        for name in ("first", "second"):
+            self.assertEqual((data / "Textures" / f"{name}.dds").read_bytes(), b"texture")
         self.assertFalse((self.g.APP_DIR / "transactions" / "plugin-deploy" / "state.json").exists())
 
     def test_deployment_activates_staged_plugins_before_checks_and_rolls_back_if_ini_write_fails(self):
