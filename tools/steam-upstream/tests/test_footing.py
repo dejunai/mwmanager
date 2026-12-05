@@ -7,7 +7,7 @@ import types
 import pytest
 
 from conftest import m, plugin, rec, sub, z
-from mwdialog_footing import nif_triangles, RESCUE_DATA
+from mwdialog_footing import ModelShapes, nif_triangles, RESCUE_DATA, Surfaces
 from nif_fixture import deck
 
 X, Y = 2000.0, 2000.0
@@ -180,6 +180,20 @@ def test_dry_run_does_not_replace_moved_pieces_report(tmp_path, capsys):
     assert "Moved pieces: 1 object(s)" in capsys.readouterr().out
     assert report.read_text(encoding="utf-8") == "existing report"
     assert not (data / m.CELL_WINNER_PATCH).exists()
+
+
+def test_floor_keeps_surfaces_across_bucket_boundaries_in_the_same_order(tmp_path):
+    meshes = tmp_path / "Meshes"
+    meshes.mkdir()
+    (meshes / "deck.nif").write_bytes(deck(64, 32))
+    shapes = ModelShapes(tmp_path, [])
+    surfaces = Surfaces([
+        ((2050, 0, 0, 0, 0, 0), 1, "deck.nif", "right", "STAT"),
+        ((2047, 0, 0, 0, 0, 0), 1, "deck.nif", "left", "STAT"),
+    ], lambda _x, _y: 0, shapes)
+    assert surfaces.floor(2047, 0, 40) == (32, "left", "STAT")
+    assert surfaces.floor(2048, 0, 40) == (32, "left", "STAT")
+    assert surfaces.floor(2048, 0, 20) == (0, "land", "LAND")
 
 
 def test_the_model_reader_follows_the_games_collision_rules():

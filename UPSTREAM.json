@@ -4,5 +4,11 @@
   "commit_subject": "--update-saves: write the undo manifest (atomically) before replacing a save",
   "vendored_copy": "tools/steam-upstream/ (file list and SHA-256: tools/steam-upstream/COPY_MANIFEST.json)",
   "run_from_root": "every mwdialog_*.py and vortex_tidy.py in the repository root is a byte-identical copy of the same file in tools/steam-upstream/ (tests/test_game_writes.py checks the hashes)",
-  "rule": "never edit the upstream files here; MWManager behaviour lives in the mwmanager_* extension modules"
+  "rule": "never edit the upstream files here; MWManager behaviour lives in the mwmanager_* extension modules",
+  "local_upstream_imports": {
+    "673d2888aa864f02c6851f041d6e37375a1189a8": [
+      "mwdialog_footing.py",
+      "tests/test_footing.py"
+    ]
+  }
 }

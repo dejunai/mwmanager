@@ -874,10 +874,10 @@
     },
     {
       "RelativePath": "mwdialog_footing.py",
-      "Source": "<Steam Morrowind>\\mwdialog_footing.py",
-      "Bytes": 45660,
-      "SHA256": "9e2be541140fbc8e4d30115b761ec8032e5dd0ae307a807bdc73f831d6ab84fe",
-      "SourceModified": "2026-12-02T17:09:46"
+      "Source": "<morrowind-conflict-tools@673d288>\\mwdialog_footing.py",
+      "Bytes": 46503,
+      "SHA256": "ea8c35d5ef82db157b5ff11c2721ac8c67c82b114370060d978e01caae5f7f92",
+      "SourceModified": "2026-12-04T22:14:21"
     },
     {
       "RelativePath": "mwdialog_soundcache.py",
@@ -1104,10 +1104,10 @@
     },
     {
       "RelativePath": "tests\\test_footing.py",
-      "Source": "<Steam Morrowind>\\tests\\test_footing.py",
-      "Bytes": 9685,
-      "SHA256": "70c8172d8dd99830cefca1cd254ab661ea38bbbb519a4c59b25ef09f34981aba",
-      "SourceModified": "2026-11-23T01:39:36"
+      "Source": "<morrowind-conflict-tools@673d288>\\tests\\test_footing.py",
+      "Bytes": 10313,
+      "SHA256": "06376958fe76524ed695a54d75856b86e159b6c8cb33f9362c62003a6c64281d",
+      "SourceModified": "2026-12-04T22:14:48"
     },
     {
       "RelativePath": "tests\\test_floatfix_rescue.py",

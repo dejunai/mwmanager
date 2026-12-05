@@ -226,6 +226,7 @@ class Surfaces:
     def __init__(self, placed, land, shapes):
         self.land, self.shapes = land, shapes
         self.grid = defaultdict(list)
+        self._floor_candidates = {}
         for p in placed:                         # (position and rotation, scale, model, object, record type)
             self.grid[(int(p[0][0] // 2048), int(p[0][1] // 2048))].append(p)
 
@@ -239,12 +240,29 @@ class Surfaces:
         return next((p[3] for p in self.near(x, y) if math.dist(p[0][:2], (x, y)) <= UNREADABLE_NEAR
                      and self.shapes.triangles(p[2]) is None), None)
 
+    def _floor_placements(self, x, y):
+        key = int(x // 2048), int(y // 2048)
+        if key not in self._floor_candidates:
+            xmin, ymin = key[0] * 2048, key[1] * 2048
+            xmax, ymax = xmin + 2048, ymin + 2048
+            candidates = []
+            for placement in self.near(x, y):
+                px, py, pz = placement[0][:3]
+                reach = self.shapes.radius(placement[2]) * abs(placement[1])
+                dx = max(xmin - px, px - xmax, 0)
+                dy = max(ymin - py, py - ymax, 0)
+                # Exclude only models too far from every point in this bucket.
+                if dx ** 2 + dy ** 2 > reach * reach:
+                    continue
+                candidates.append((placement, px, py, pz, reach))
+            self._floor_candidates[key] = candidates
+        return self._floor_candidates[key]
+
     def floor(self, x, y, top):
         """(height, object, record type) of the highest surface at (x, y) not above top."""
         h = self.land(x, y)
         best = (h, "land", "LAND") if h <= top else (-math.inf, "", "")
-        for p in self.near(x, y):
-            (px, py, pz), reach = p[0][:3], self.shapes.radius(p[2]) * abs(p[1])
+        for p, px, py, pz, reach in self._floor_placements(x, y):
             if (px - x) ** 2 + (py - y) ** 2 > reach * reach or pz - reach > top or pz + reach < best[0]:
                 continue                         # too far to matter: not worth placing its triangles
             built = self.shapes.placed(*p[:3])
