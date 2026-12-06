@@ -1054,6 +1054,25 @@ def _remove_deployed(staging: Path, data_dir: Path, manager_dir: Path, progress=
                             for item in pending_deployments),
             "order_warnings": order_warnings}
 
+
+def _finalize_deployment_backup(backup_root, operations, data_dir):
+    """Write SHA256SUMS.txt and a relative ROLLBACK.ps1 for replaced live files."""
+    from mwmanager_backup_manifest import write_manifest_if_present
+    root = Path(backup_root)
+    game = Path(data_dir).parent
+    pairs = []
+    if root.is_dir():
+        for operation in operations:
+            backup = operation.get("backup")
+            target = operation.get("target")
+            if not backup or not target:
+                continue
+            backup = Path(backup)
+            if backup.is_file() and backup.resolve().is_relative_to(root.resolve()):
+                pairs.append((backup, Path(target).resolve().relative_to(game.resolve()).as_posix()))
+    return write_manifest_if_present(root, pairs or None, game_dir=game)
+
+
 def replace_deployed_master(staging: Path, data_dir: Path, manager_dir: Path, configured: list[str],
                             master: str, *, include_assets: bool = True, progress=None) -> dict:
     """Replace one already-deployed major master with the staged package now selected for it.
@@ -1276,6 +1295,7 @@ def _replace_deployed_master(staging, data_dir, manager_dir, configured, master,
                 "moves": [],
             })
         _write_deployment_state(manager_dir, {"version": state.get("version", 1), "deployments": new_deployments})
+        _finalize_deployment_backup(backup_root, operations, data_dir)
         tx.commit()
     except Exception:
         tx.rollback()
@@ -1595,6 +1615,7 @@ def _deploy(staging: Path, data_dir: Path, manager_dir: Path, configured: list[s
         _write_deployment_state(manager_dir, deployment_state)
         if progress:
             progress("Deployment ownership recorded; finishing transaction…")
+        _finalize_deployment_backup(backup_root, operations, data_dir)
         tx.commit()
     except Exception:
         tx.rollback()
