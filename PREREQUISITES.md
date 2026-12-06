@@ -77,8 +77,10 @@ mlox rules (from the mlox project on GitHub)** or **Keep using my own mlox rules
 or offline download leaves what you already have and does not stop preflight. Later deploy preflights keep using the rules already in MWManager and do not ask again; `--init`/`--sort` still offer to download them if they are missing.
 
 After preflight passes, the first run offers to record a snapshot of the install as it is (a fresh install
-or an existing playthrough with mods) in `journal\baseline`. Rollback returns the game folder to that
-snapshot. From the command line: `mwmanager.py "<game>\Data Files" --capture-baseline`, `--verify`,
+or an existing playthrough with mods) in `journal\baseline`. After MWSE, MCP, and MGE XE are in place, a
+second snapshot in `journal\prerequisites` becomes the default rollback target. `--rollback` returns the
+game folder to that checkpoint; `--rollback --gog-only` continues to the store baseline. From the command
+line: `mwmanager.py "<game>\Data Files" --capture-baseline`, `--capture-prerequisites`, `--verify`,
 `--rollback --dry-run`.
 
 The baseline is bound to a store-install marker (the GOG hash database when present, otherwise a stable
@@ -90,7 +92,16 @@ Every GUI deployment also joins `journal\install.jsonl`: regular mod files, majo
 Morrowind.ini archive registrations, generated/repaired ESPs, generated assets, official-file moves, and the
 pre-`--full` MWSE Lua suite. Originals are copied into the journal's content-addressed `originals` folder before
 they are changed. The component-specific deployment manifests remain for uninstall/redeploy, but are not used as
-a substitute for the install rollback ledger.
+a substitute for the install rollback ledger. Files a scanner run writes into the game folder without a journal
+entry of its own (short mesh copies, plugin-repair backups under `Data Files\Off`) are recorded at the end of
+the run so rollback can remove them.
+
+If prerequisite files later change outside the journal, rollback decides by rule: a proven, complete update of
+one component is re-hashed (the current files become the new checkpoint copies; the old copies stay recoverable
+under `journal\prerequisites\files`), otherwise the current files are backed up and the snapshot copies are
+restored. A dry run says which way each file goes; the rule detail goes to the logs. After a successful official
+MWSE update and a successful luafix pass, the changed MWSE prerequisite hashes are refreshed the same way. If
+the update or luafix is skipped or fails, the hashes are left alone.
 
 
 **Update rules.** After first-run preflight, Tools > Update rules (and `--update-rules`) check the mlox-rules project and download `mlox_base.txt` and `mlox_user.txt` only when they are newer, then comment out conflicting downstream rules in those new files (or the current files, if nothing was fetched). If `mwmanager_rules.txt` already exists, the same pass comments out rules there that are duplicates or mention only uninstalled plugins (it never creates that file, and does not disable override rules, the `[Context]` section, or the `--cell-conflicts` block). Then it saves a small metadata file in MWManager's `mlox` folder. `--sort` reads the live `mlox_base.txt`, `mlox_user.txt`, and `mlox_my_rules.txt`. Personal rules go in `mlox_my_rules.txt` (highest mlox priority; never overwritten by a download). The cleanup comments out user or personal rules that duplicate or conflict with `mlox_base.txt`, and rules that only mention uninstalled plugins, leaving one `;; MWManager: disabled` comment just above each disabled block. Community files are not backed up. `mlox_my_rules.txt` keeps at most one rolling backup (`mlox_my_rules.txt.bak`), overwritten only when the file actually changes.

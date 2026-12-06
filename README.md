@@ -125,6 +125,10 @@ setup** after a pause; optional community masters can also be explicitly skipped
   not exhaustive: variable-driven scripts and Lua dependencies may need separate review.
 - **Archive trust checks:** scanned ZIP/7-Zip/RAR payloads are classified before extraction; unsafe paths,
   reparse/link entries, encryption, excessive expansion, high compression ratios and blocked payloads stop install.
+  Standalone tools (named utilities, the Tidy blacklist, or a payload of programs with no Data Files content)
+  are refused on every install and deploy path. The user-facing line says to install or run the tool yourself;
+  the matched rule goes to the detail log. There is not yet a journaled installer for tools that belong in the
+  game root.
 - **Recovery center:** interrupted regular and major-master deployment state, ready plugin stages and journal
   problems are listed in one place; only a selected, validated recovery item is changed.
 - **Profiles and review tools:** the Tools menu can capture manager-state profiles, inspect deployment integrity
@@ -142,8 +146,11 @@ setup** after a pause; optional community masters can also be explicitly skipped
 
 **Tools > Update MWSE…** (and the same official updater during `--init` and `--full`; preflight has its own prompts) compares `mwse-version.txt`
 with the official build-automatic release, runs `MWSE-Update.exe` if you confirm, then re-applies KnownBug
-patches on MWSE core Lua files (today KB3 and KB4 in `exclusionspage.lua`). `--play` does a quick local check
-and re-applies if the MWSE build or a patched core file has changed. If a patch no longer matches or cannot
+patches on MWSE core Lua files (today KB3 and KB4 in `exclusionspage.lua`). When that official update and the
+luafix pass both finish successfully, the stored prerequisite hashes for the MWSE files that changed are
+refreshed, so a later rollback keeps the updated build. If the update or luafix is skipped or fails, the
+hashes are left alone. `--play` does a quick local check
+and re-applies if the MWSE build or a patched core file has changed; it does not refresh those hashes. If a patch no longer matches or cannot
 be applied, Play stops the same way it does for a missing master; `--play-anyway` still starts the game.
 These are controlled in `mwmanager.ini` under `[MWSE]` (all default true; there is no Options-window toggle):
 
