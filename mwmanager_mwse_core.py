@@ -619,6 +619,58 @@ def _ask_user(title, message, *, yes=False, ask=None, progress=None):
             return False
 
 
+
+REHASH_REASON = "MWSE update + luafix"
+
+
+def luafix_finished_successfully(patches) -> bool:
+    """True when a luafix pass completed with no refused or partial files (already current counts)."""
+    if not patches:
+        return False
+    if patches.get("refused") or patches.get("partial"):
+        return False
+    return patches.get("status") in {"applied", "current", "unchanged"}
+
+
+def _version_matches_latest(installed, latest) -> bool:
+    if not installed:
+        return False
+    if not latest:
+        return True
+    return latest.startswith(installed) or installed == latest
+
+
+def rehash_prerequisites_after_mwse_update(game_dir, manager_dir, *, updated, patches,
+                                           latest=None, installed=None, progress=None):
+    """After a successful official MWSE update and a successful luafix pass, take the changed
+    prereq:mwse files as the new checkpoint copies. Otherwise leave the hashes alone."""
+    if not updated or not luafix_finished_successfully(patches):
+        emit(None, ["prerequisite hashes left unchanged: the MWSE update or the luafix pass did not "
+                    "finish successfully"], progress, manager_dir)
+        return []
+    installed = installed or read_mwse_version(game_dir)
+    if not _version_matches_latest(installed, latest):
+        emit(None, ["prerequisite hashes left unchanged: mwse-version.txt does not show the expected build"],
+             progress, manager_dir)
+        return []
+    import mwmanager_journal as mj
+    journal = mj.Journal(Path(_manager_dir(manager_dir)) / "journal")
+    try:
+        changed = journal.rehash_changed_prerequisites(
+            game_dir, layers=("prereq:mwse",), reason=REHASH_REASON,
+            detail=["MWSE update + luafix finished successfully"])
+    except (OSError, RuntimeError, ValueError, KeyError) as exc:
+        emit("Could not update the stored prerequisite hashes.", [repr(exc)], progress, manager_dir)
+        return []
+    if changed:
+        emit(f"Updated the stored prerequisite hashes for {len(changed)} MWSE file(s).",
+             [REHASH_REASON + ": " + ", ".join(changed)], progress, manager_dir)
+    else:
+        emit(None, ["no prerequisite MWSE files had a new hash after the update and luafix"],
+             progress, manager_dir)
+    return changed
+
+
 def run_official_updater(game_dir, *, latest=None, latest_error=None, dry_run=False, yes=False,
                          force=False, progress=None, ask=None, runner=None, manager_dir=None,
                          checker=None, reapply=True, require_offer_flag=False):
@@ -743,8 +795,13 @@ def run_official_updater(game_dir, *, latest=None, latest_error=None, dry_run=Fa
     if reapply and ini_flag("apply_core_patches", manager_dir):
         patches = reapply_core_patches(game_dir, manager_dir=manager_dir, checker=checker,
                                        progress=progress, require_closed=True)
+    matched = _version_matches_latest(after, latest)
+    rehashed = rehash_prerequisites_after_mwse_update(
+        game_dir, manager_dir, updated=matched, patches=patches,
+        latest=latest, installed=after, progress=progress)
     return {"state": "updated", "updated": True, "status": status, "installed": after,
-            "message": "MWSE updater finished.", "patches": patches, "returncode": 0}
+            "message": "MWSE updater finished.", "patches": patches, "returncode": 0,
+            "rehashed": rehashed}
 
 
 def offer_mwse_update(game_dir, *, dry_run=False, yes=False, force=False, progress=None,
@@ -783,7 +840,12 @@ def run_updater_then_reapply(game_dir, latest=None, progress=None, runner=None, 
         emit("Preflight: MWSE-Update.exe finished, but mwse-version.txt does not show the latest build yet.",
              [f"installed={build} latest={latest}"], progress, manager_dir)
         ok = False
+    patches = None
     if ini_flag("apply_core_patches", manager_dir):
-        reapply_core_patches(game_dir, manager_dir=manager_dir, checker=checker,
-                             progress=progress, require_closed=True)
+        patches = reapply_core_patches(game_dir, manager_dir=manager_dir, checker=checker,
+                                       progress=progress, require_closed=True)
+    if ok:
+        rehash_prerequisites_after_mwse_update(
+            game_dir, manager_dir, updated=True, patches=patches,
+            latest=latest, installed=build, progress=progress)
     return ok

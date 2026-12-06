@@ -488,5 +488,147 @@ class ProcessCheck(unittest.TestCase):
             self.assertFalse(core.morrowind_process_running())
 
 
+
+
+class PrerequisiteRehashAfterUpdate(Repo):
+    """After a successful updater run and a successful luafix, the changed prereq:mwse hashes are updated."""
+
+    def capture(self):
+        import mwmanager_journal as mj
+        self.journal = mj.Journal(self.manager / "journal")
+        patcher = mock.patch.object(mj, "MANAGER_DIR", self.manager)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.journal.capture_baseline(self.game)
+        self.journal.capture_prerequisites(self.game)
+        return {rel: info["sha256"] for rel, info in self.journal.prerequisites()["files"].items()}
+
+    def run_update(self, *, write_dll=True, version=LATEST, returncode=0, yes=True,
+                   reapply_after=True, checker=None, **kwargs):
+        checker = AcceptChecker() if checker is None else checker
+
+        def runner(cmd, cwd, check):
+            if write_dll:
+                write(self.game / "MWSE.dll", b"MZ-new")
+            write(self.game / "mwse-version.txt", version)
+            return mock.Mock(returncode=returncode)
+
+        progress = kwargs.pop("progress", None) or FakeProgress()
+        with mock.patch("mwmanager_prereqs.latest_mwse_build", return_value=(LATEST, None)):
+            result = core.offer_mwse_update(
+                self.game, yes=yes, manager_dir=self.md(), runner=runner,
+                checker=checker, progress=progress, reapply_after=reapply_after, **kwargs)
+        return result, progress
+
+    def start_outdated(self):
+        self.write_stock()
+        write(self.game / "mwse-version.txt", OLD_BUILD)
+        return self.capture()
+
+    def test_successful_update_and_luafix_rehashes_changed_mwse_files(self):
+        before = self.start_outdated()
+        old_dll = before["MWSE.dll"]
+        old_copy = self.manager / "journal" / "prerequisites" / "files" / old_dll
+        result, progress = self.run_update()
+        self.assertTrue(result["updated"])
+        self.assertEqual(result["patches"]["status"], "applied")
+        self.assertIn("MWSE.dll", result["rehashed"])
+        self.assertIn("mwse-version.txt", result["rehashed"])
+        self.assertTrue(any(rel.replace("\\", "/").lower().endswith("exclusionspage.lua")
+                            for rel in result["rehashed"]))
+        record = self.journal.prerequisites()
+        self.assertNotEqual(record["files"]["MWSE.dll"]["sha256"], old_dll)
+        self.assertEqual(record["files"]["MWSE.dll"]["sha256"],
+                         __import__("hashlib").sha256((self.game / "MWSE.dll").read_bytes()).hexdigest())
+        self.assertTrue(old_copy.is_file())
+        self.assertEqual(old_copy.read_bytes(), b"MZ")
+        self.assertTrue(all(entry.get("reason") == core.REHASH_REASON for entry in record["rehashed"]))
+        self.assertTrue(any("Updated the stored prerequisite hashes" in line for line in progress.shown()))
+        self.assertTrue(any(core.REHASH_REASON in line for line in progress.details()))
+        self.assertFalse(any(core.REHASH_REASON in line for line in progress.shown()))
+        report = self.journal.verify(self.game, against="prerequisites", full_hash=True)
+        self.assertEqual(report["changed"], [])
+        plan = self.journal.plan_rollback(self.game)
+        touched = {s["path"] for s in plan["steps"] if s.get("path") in result["rehashed"]}
+        self.assertEqual(touched, set())
+        self.assertEqual(plan["unexplained"], [])
+
+    def test_skipped_update_does_not_rehash(self):
+        before = self.start_outdated()
+        result, _progress = self.run_update(yes=False, write_dll=False)
+        self.assertTrue(result.get("skipped"))
+        self.assertIsNone(result.get("rehashed"))
+        self.assertEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
+        self.assertNotIn("rehashed", self.journal.prerequisites())
+
+    def test_failed_updater_does_not_rehash(self):
+        before = self.start_outdated()
+        result, _progress = self.run_update(returncode=1, write_dll=False)
+        self.assertFalse(result["updated"])
+        self.assertEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
+        self.assertNotIn("rehashed", self.journal.prerequisites())
+
+    def test_failed_luafix_does_not_rehash(self):
+        # no core Lua: the updater can succeed, but luafix refuses the missing file
+        write(self.game / "mwse-version.txt", OLD_BUILD)
+        before = self.capture()
+        result, _progress = self.run_update()
+        self.assertTrue(result["updated"])
+        self.assertTrue(result["patches"]["refused"] or result["patches"]["status"] in {"refused", "partial"})
+        self.assertEqual(result.get("rehashed") or [], [])
+        self.assertEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
+        self.assertNotIn("rehashed", self.journal.prerequisites())
+
+    def test_skipped_luafix_does_not_rehash(self):
+        before = self.start_outdated()
+        core.write_ini_flags({"apply_core_patches": False}, self.md())
+        result, _progress = self.run_update()
+        self.assertTrue(result["updated"])
+        self.assertIsNone(result["patches"])
+        self.assertEqual(result.get("rehashed") or [], [])
+        self.assertEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
+
+    def test_force_reapply_without_an_updater_run_does_not_rehash(self):
+        self.write_stock()
+        before = self.capture()
+        runner = mock.Mock()
+        with mock.patch("mwmanager_prereqs.latest_mwse_build", return_value=(LATEST, None)):
+            result = core.offer_mwse_update(
+                self.game, force=True, manager_dir=self.md(), runner=runner,
+                checker=AcceptChecker(), reapply_after=True)
+        runner.assert_not_called()
+        self.assertEqual(result["state"], "current")
+        self.assertFalse(result["updated"])
+        self.assertIsNone(result.get("rehashed"))
+        self.assertEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
+
+    def test_preflight_path_rehashes_after_a_successful_update_and_luafix(self):
+        self.write_stock()
+        before = self.capture()
+
+        def runner(cmd, cwd, check):
+            write(self.game / "MWSE.dll", b"MZ-new")
+            write(self.game / "mwse-version.txt", LATEST)
+            return mock.Mock(returncode=0)
+
+        progress = FakeProgress()
+        write(self.game / "mwse-version.txt", OLD_BUILD)
+        ok = core.run_updater_then_reapply(
+            self.game, latest=LATEST, progress=progress, runner=runner,
+            manager_dir=self.md(), checker=AcceptChecker())
+        self.assertTrue(ok)
+        record = self.journal.prerequisites()
+        self.assertNotEqual(record["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
+        self.assertTrue(all(entry.get("reason") == core.REHASH_REASON for entry in record["rehashed"]))
+        self.assertEqual(self.journal.verify(self.game, against="prerequisites", full_hash=True)["changed"], [])
+
+    def test_mismatched_version_after_the_updater_does_not_rehash(self):
+        before = self.start_outdated()
+        result, _progress = self.run_update(version="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        self.assertTrue(result["updated"])
+        self.assertEqual(result.get("rehashed") or [], [])
+        self.assertEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1684,15 +1684,45 @@ class Journal:
             if sha256_file(kept) != digest:
                 raise RuntimeError(f"journal copy is corrupt: {kept}")
             stat = path.stat()
-            record.setdefault("rehashed", []).append({
+            entry = {
                 "ts": stamp, "path": rel, "from_sha256": info["sha256"], "from_backup": info["backup"],
-                "to_sha256": digest, "layer": step.get("layer"), "detail": step.get("detail")})
+                "to_sha256": digest, "layer": step.get("layer"), "detail": step.get("detail")}
+            if step.get("reason"):
+                entry["reason"] = step["reason"]
+            record.setdefault("rehashed", []).append(entry)
             info.update(size=stat.st_size, mtime_ns=stat.st_mtime_ns, sha256=digest,
                         backup=f"journal:prerequisites/files/{digest}")
         temporary = self.prerequisites_file.with_suffix(".tmp")
         temporary.write_text(json.dumps(record, indent=0, sort_keys=True), encoding="utf-8")
         os.replace(temporary, self.prerequisites_file)
-        _MERGED.pop(_ledger_key(self.root), None)
+
+    def rehash_changed_prerequisites(self, game_dir, *, layers=None, reason=None, detail=None) -> list[str]:
+        """Take the current bytes of recorded prerequisite files that have changed as the new checkpoint
+        copies. The previous copies stay in journal\\prerequisites\\files (named by hash). layers, if given,
+        limits the update to those checkpoint layers (for example ("prereq:mwse",)). Returns the relative
+        paths that were re-hashed."""
+        game_dir = Path(game_dir).resolve()
+        if not self.has_baseline() or not self.prerequisites_file.is_file():
+            return []
+        note = list(detail or [])
+        if reason and reason not in note:
+            note.append(reason)
+        steps = []
+        for rel, info in self.prerequisites()["files"].items():
+            if layers is not None and info.get("layer") not in layers:
+                continue
+            path = game_dir / rel
+            if not path.is_file():
+                continue
+            if sha256_file(path) == info["sha256"]:
+                continue
+            steps.append({"op": "rehash", "path": rel, "layer": info.get("layer"),
+                          "reason": reason, "detail": note})
+        if not steps:
+            return []
+        self._apply_rehash(game_dir, steps)
+        self._log_drift(steps, None)
+        return [step["path"] for step in steps]
 
     def _backup_before_restore(self, game_dir, steps: list[dict]) -> Path | None:
         """Copy the files a drift restore will replace into backups\\prerequisite-drift-<stamp> (beside the
