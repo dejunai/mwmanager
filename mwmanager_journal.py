@@ -42,6 +42,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import textwrap
 import time
@@ -263,6 +264,51 @@ def classify(rel: str) -> str:
         if any(fnmatch.fnmatchcase(k, pat) for pat in patterns):
             return layer
     return DEFAULT_LAYER
+
+
+# ------------------------------------------------------------------------ prerequisite files changed outside the journal
+# A prerequisite component (MWSE, MGE XE, ...) can be updated by its own updater after the checkpoint was taken.
+# Rollback then finds checkpoint files that differ with no journal entry. Each such file goes one of two ways,
+# decided by the rules below (never by a list of names): re-hashed (the changed files are a proper, complete
+# update, so the checkpoint takes them as its new copy) or restored from the checkpoint copy (the current file
+# is backed up first). When the rules cannot show a proper update, the files are restored.
+PE_SUFFIXES = (".dll", ".exe")
+DRIFT_BUILD_WINDOW = 24 * 3600        # the changed binaries were built within one day of each other
+DRIFT_SIBLING_WINDOW = 2 * 3600       # binaries of the same old build session must all have been replaced
+MARKER_MAX_BYTES = 128
+MARKER_TEXT = re.compile(r"[0-9a-fA-F]{7,40}|v?\d+(?:\.\d+){1,3}(?:[-+][\w.]+)?")
+LOCAL_EDIT_MARKERS = (b"MWManager:", b"localpatch")     # text MWManager's own Lua repairs leave in a file
+
+
+def pe_build_stamp(path) -> int | None:
+    """The link time in a Windows binary's PE header (seconds since 1970), or None when it is not a usable one."""
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(4096)
+            if head[:2] != b"MZ" or len(head) < 64:
+                return None
+            offset = struct.unpack_from("<I", head, 0x3C)[0]
+            if offset + 12 > len(head):
+                stream.seek(offset)
+                head, offset = stream.read(12), 0
+            if head[offset:offset + 4] != b"PE\0\0":
+                return None
+            stamp = struct.unpack_from("<I", head, offset + 8)[0]
+    except (OSError, struct.error):
+        return None
+    # reproducible builds store a hash here: only a date between 2000 and tomorrow is a build time
+    return stamp if 946684800 <= stamp <= time.time() + 86400 else None
+
+
+def marker_value(path) -> str | None:
+    """The version a small text file holds (a commit id or a dotted version), else None."""
+    try:
+        if Path(path).stat().st_size > MARKER_MAX_BYTES:
+            return None
+        text = Path(path).read_bytes().decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text.lower() if MARKER_TEXT.fullmatch(text) else None
 
 
 # ------------------------------------------------------------------------------------- GOG's own hash list
@@ -1445,7 +1491,8 @@ class Journal:
         planned_paths = {key(step["path"]) for step in steps + prerequisite_steps}
         against = "prerequisites" if preserve_prerequisites else "baseline"
         unexplained = []
-        for rel in self.verify(game_dir, against=against)["unexplained"]:
+        report = self.verify(game_dir, against=against)
+        for rel in report["unexplained"]:
             k = key(rel)
             if k in journaled or k in prereq_paths or k in planned_paths:
                 continue
@@ -1454,9 +1501,229 @@ class Journal:
                 planned_paths.add(k)
             else:
                 unexplained.append(rel)
+        drift_detail = []
+        if preserve_prerequisites:
+            # checkpoint files that changed with no journal entry (a component's own updater): re-hash or restore
+            drifted = [rel for rel in report["changed"]
+                       if key(rel) in prereq_paths and key(rel) not in journaled and key(rel) not in planned_paths
+                       and not mge_regenerated(key(rel)) and not generated_runtime(key(rel))]
+            if drifted:
+                drift_steps, drift_detail = self._plan_prerequisite_drift(game_dir, drifted)
+                steps += drift_steps
         return {"steps": steps, "prerequisite_steps": prerequisite_steps, "refuse": refuse,
-                "unexplained": unexplained,
+                "unexplained": unexplained, "drift_detail": drift_detail,
                 "cleanup_after_verify": sorted(set(used_backups))}
+
+    # ------------------------------------------------------------------ prerequisite files changed outside the journal
+    def _snapshot_copy(self, game_dir, info) -> Path | None:
+        try:
+            path = self._resolve(game_dir, info["backup"])
+        except (KeyError, ValueError):
+            return None
+        return path if path.is_file() else None
+
+    def assess_prerequisite_drift(self, game_dir, current: dict[str, Path]) -> list[dict]:
+        """For files of the prerequisite checkpoint that changed outside the journal (current: {rel: the path of
+        the changed file}), decide per component whether the changed set is a proper update: "rehash", or
+        "restore" when that cannot be shown. Every rule must hold for a rehash:
+          1 one component: the changed files all belong to the same checkpoint layer;
+          2 binaries: at least one changed binary, each with a link time newer than its checkpoint copy's, all
+            built within one day of each other;
+          3 nothing left behind: every binary of that layer from the same old build session (within two hours
+            of a replaced one) was replaced too, so no part of the old build is mixed in;
+          4 a version record: exactly one small version file changed, well formed, written after the newest
+            binary was built;
+          5 other changed files carry no sign of a local edit (MWManager's own Lua repairs), so they are release
+            files, not changes someone made;
+          6 no leftover of an interrupted update (a .tmp of a component file newer than the version record).
+        Returns [{"path", "verdict", "layer", "rules": {n: bool}, "detail": [...]}]."""
+        game_dir = Path(game_dir).resolve()
+        files = self.prerequisites()["files"]
+        groups: dict[str, list[str]] = {}
+        for rel in current:
+            groups.setdefault(files[rel].get("layer") or "?", []).append(rel)
+        results = []
+        for layer, rels in sorted(groups.items()):
+            detail, rules = [], {}
+            old_stamp = {}
+            for rel, info in files.items():
+                if info.get("layer") == layer and rel.lower().endswith(PE_SUFFIXES):
+                    copy = self._snapshot_copy(game_dir, info)
+                    old_stamp[rel] = pe_build_stamp(copy) if copy else None
+            changed_pe = [rel for rel in rels if rel.lower().endswith(PE_SUFFIXES)]
+            markers = [rel for rel in rels if not rel.lower().endswith(PE_SUFFIXES)
+                       and marker_value(current[rel]) is not None]
+            others = [rel for rel in rels if rel not in changed_pe and rel not in markers]
+            rules[1] = bool(layer.startswith("prereq:"))
+            detail.append(f"{len(rels)} changed file(s) in {layer}: {len(changed_pe)} binar{'y' if len(changed_pe) == 1 else 'ies'},"
+                          f" {len(markers)} version file(s), {len(others)} other")
+            # 2 binaries
+            new_stamp = {rel: pe_build_stamp(current[rel]) for rel in changed_pe}
+            usable = bool(changed_pe) and all(new_stamp[r] and old_stamp.get(r) and new_stamp[r] > old_stamp[r]
+                                              for r in changed_pe)
+            built = sorted(s for s in new_stamp.values() if s)
+            rules[2] = usable and built[-1] - built[0] <= DRIFT_BUILD_WINDOW
+            for rel in changed_pe:
+                detail.append(f"binary {rel}: link time {old_stamp.get(rel)} -> {new_stamp[rel]}")
+            # 3 nothing of the old build left behind
+            left = []
+            for rel, stamp in old_stamp.items():
+                if rel in changed_pe or not stamp:
+                    continue
+                if any(old_stamp.get(c) and abs(stamp - old_stamp[c]) <= DRIFT_SIBLING_WINDOW for c in changed_pe):
+                    left.append(rel)
+            rules[3] = bool(changed_pe) and not left
+            for rel in left:
+                detail.append(f"not replaced, though built in the same session as a replaced binary: {rel}")
+            # 4 one well-formed version record, written after the newest binary
+            ok4 = False
+            if len(markers) == 1 and built:
+                marker = markers[0]
+                copy = self._snapshot_copy(game_dir, files[marker])
+                before = marker_value(copy) if copy else None
+                after = marker_value(current[marker])
+                try:
+                    written = Path(current[marker]).stat().st_mtime
+                except OSError:
+                    written = 0
+                ok4 = bool(after) and after != before and written >= built[-1]
+                detail.append(f"version file {marker}: {before} -> {after}, written "
+                              f"{'after' if written >= built[-1] else 'before'} the newest binary was built")
+            else:
+                detail.append(f"{len(markers)} version file(s) changed (exactly one is needed)")
+            rules[4] = ok4
+            # 5 no sign of a local edit in the other files
+            local = []
+            for rel in others:
+                try:
+                    data = Path(current[rel]).read_bytes()
+                except OSError:
+                    local.append(rel)
+                    continue
+                if any(tag in data for tag in LOCAL_EDIT_MARKERS) or self._known_repair_present(game_dir, rel, files[rel], data):
+                    local.append(rel)
+            rules[5] = not local
+            for rel in local:
+                detail.append(f"carries MWManager's own edit, not release content: {rel}")
+            # 6 no interrupted-update leftover
+            written = 0
+            if len(markers) == 1:
+                try:
+                    written = Path(current[markers[0]]).stat().st_mtime
+                except OSError:
+                    written = 0
+            stray = []
+            for rel in old_stamp:
+                temp = game_dir / (rel + ".tmp")
+                try:
+                    if temp.is_file() and temp.stat().st_mtime > written:
+                        stray.append(rel + ".tmp")
+                except OSError:
+                    continue
+            rules[6] = not stray
+            for rel in stray:
+                detail.append(f"leftover of an interrupted update: {rel}")
+            verdict = "rehash" if all(rules.values()) else "restore"
+            detail.append("rules " + ", ".join(f"{n}={'yes' if ok else 'NO'}" for n, ok in sorted(rules.items()))
+                          + f" -> {verdict}")
+            for rel in sorted(rels, key=str.casefold):
+                results.append({"path": rel, "verdict": verdict, "layer": layer, "rules": dict(rules),
+                                "detail": detail})
+        return results
+
+    @staticmethod
+    def _known_repair_present(game_dir, rel, info, data: bytes) -> bool:
+        """Whether a changed Lua file holds the text of a Known Bugs repair (the fixed text is there and the
+        buggy text is not): MWManager's own change to it."""
+        try:
+            import mwdialog_luafix as lf
+        except ImportError:
+            return False
+        low = rel.replace("\\", "/").lower()
+        text = data.decode("utf-8", "replace")
+        for _rule, _plugin, path, old, new, _what in lf.KNOWN_BUGS:
+            if low.endswith("mwse/" + path) and new and new in text and old not in text:
+                return True
+        return False
+
+    def _plan_prerequisite_drift(self, game_dir, candidates: list[str]) -> tuple[list[dict], list[str]]:
+        files = self.prerequisites()["files"]
+        current = {}
+        for rel in candidates:
+            path = game_dir / rel
+            if rel in files and path.is_file() and sha256_file(path) != files[rel]["sha256"]:
+                current[rel] = path
+        steps, lines = [], []
+        for item in self.assess_prerequisite_drift(game_dir, current):
+            rel = item["path"]
+            if item["verdict"] == "rehash":
+                steps.append({"op": "rehash", "path": rel, "layer": item["layer"], "detail": item["detail"],
+                              "note": "proper update: kept as the new prerequisite copy"})
+            else:
+                steps.append({"op": "restore", "path": rel, "from": files[rel]["backup"], "backup_current": True,
+                              "layer": item["layer"], "detail": item["detail"],
+                              "note": "changed outside the journal: current copy backed up, prerequisite copy restored"})
+        for entry in {tuple(s["detail"]): s for s in steps}.values():
+            lines += [f"{entry['layer']}: {text}" for text in entry["detail"]]
+        return steps, lines
+
+    def _apply_rehash(self, game_dir, steps: list[dict]) -> None:
+        """Take the current files as the checkpoint's copies. The old copies stay in journal\\prerequisites\\files
+        (named by hash) and the record keeps where each came from."""
+        record = self.prerequisites()
+        stamp = now()
+        for step in steps:
+            rel = step["path"]
+            path = Path(game_dir) / rel
+            info = record["files"][rel]
+            digest = sha256_file(path)
+            kept = self.root / "prerequisites" / "files" / digest
+            if not kept.exists():
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, kept)
+            if sha256_file(kept) != digest:
+                raise RuntimeError(f"journal copy is corrupt: {kept}")
+            stat = path.stat()
+            record.setdefault("rehashed", []).append({
+                "ts": stamp, "path": rel, "from_sha256": info["sha256"], "from_backup": info["backup"],
+                "to_sha256": digest, "layer": step.get("layer"), "detail": step.get("detail")})
+            info.update(size=stat.st_size, mtime_ns=stat.st_mtime_ns, sha256=digest,
+                        backup=f"journal:prerequisites/files/{digest}")
+        temporary = self.prerequisites_file.with_suffix(".tmp")
+        temporary.write_text(json.dumps(record, indent=0, sort_keys=True), encoding="utf-8")
+        os.replace(temporary, self.prerequisites_file)
+        _MERGED.pop(_ledger_key(self.root), None)
+
+    def _backup_before_restore(self, game_dir, steps: list[dict]) -> Path | None:
+        """Copy the files a drift restore will replace into backups\\prerequisite-drift-<stamp> (beside the
+        journal's folder, outside the game), with SHA256SUMS.txt and a relative ROLLBACK.ps1, and hash-check it."""
+        pairs_for = [s["path"] for s in steps if s["op"] == "restore" and s.get("backup_current")]
+        if not pairs_for:
+            return None
+        import mwmanager_backup_manifest as manifest
+        root = self.root.parent / "backups" / f"prerequisite-drift-{_dt.datetime.now():%Y%m%d-%H%M%S}"
+        pairs = []
+        for rel in pairs_for:
+            source = Path(game_dir) / rel
+            if not source.is_file():
+                continue
+            target = root / "files" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            if sha256_file(target) != sha256_file(source):
+                raise RuntimeError(f"backup copy does not match: {rel}")
+            pairs.append((target, rel))
+        manifest.write_backup_manifest(root, pairs, game_dir=game_dir)
+        return root
+
+    def _log_drift(self, steps: list[dict], backup: Path | None) -> None:
+        lines = [f"{now()} {s['op']} {s['path']} [{s.get('layer')}]" for s in steps]
+        for detail in {tuple(s["detail"]): s["detail"] for s in steps}.values():
+            lines += ["    " + text for text in detail]
+        if backup:
+            lines.append(f"    current copies backed up in {backup}")
+        with open(self.root / "prerequisite_drift.log", "a", encoding="utf-8", newline="\n") as stream:
+            stream.write("\n".join(lines) + "\n")
 
     def execute_rollback(self, game_dir, plan: dict) -> None:
         """Carry out a plan. Restores are copies; backups stay until cleanup. Folders a delete empties go too."""
@@ -1467,6 +1734,10 @@ class Journal:
         for step in steps:                          # a damaged ledger line must not reach outside the install
             if not (game_dir / step["path"]).resolve().is_relative_to(game_dir):
                 raise ValueError(f"rollback refused: {step['path']} is outside the game folder")
+        rehashes = [s for s in steps if s["op"] == "rehash"]
+        drift_backup = self._backup_before_restore(game_dir, steps)
+        if rehashes or drift_backup:
+            self._log_drift([s for s in steps if s["op"] == "rehash" or s.get("backup_current")], drift_backup)
         for step in steps:
             target = game_dir / step["path"]
             if step["op"] == "delete":
@@ -1481,6 +1752,8 @@ class Journal:
                 shutil.copy2(self._resolve(game_dir, step["from"]), target)
             elif step["op"] == "restore-ini":
                 shutil.copy2(self.baseline_ini, target)
+        if rehashes:
+            self._apply_rehash(game_dir, rehashes)
         keep = {game_dir, game_dir / "Data Files"}
         for step in steps:
             if step["op"] == "delete":
@@ -1581,7 +1854,10 @@ def run_cli(game_dir: Path, args, journal: Journal) -> int:
             f"{counts['files_removed']} file(s) removed, {counts['originals_restored']} original(s) put back."])
     if args.rollback:
         plan = journal.plan_rollback(game_dir, preserve_prerequisites=not args.gog_only)
-        lines = [f"{s['op']}: {s['path']}" + (f" (from {s['from']})" if s.get("from") else "") for s in plan["steps"]]
+        lines = [f"{s['op']}: {s['path']}" + (f" (from {s['from']})" if s.get("from") else "") +
+                 (f" ({s['note']})" if s.get("note") else "") for s in plan["steps"]]
+        for text in plan.get("drift_detail") or []:       # which rule decided, for the logs
+            print("MWMANAGER-DETAIL: " + text, file=sys.stderr)
         lines += [f"GOG-only second stage: {s['op']}: {s['path']}" +
                   (f" (from {s['from']})" if s.get("from") else "")
                   for s in plan["prerequisite_steps"]]
