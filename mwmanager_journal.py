@@ -987,6 +987,68 @@ class Journal:
         return {"run": _dt.datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6], "tool": tool,
                 "tool_version": version, "inputs": stored, "first_seq": (entries[-1]["seq"] + 1) if entries else 1}
 
+    def journal_untracked_writes(self, game_dir, since: float, *, tool: str, operation: str,
+                                 exclude=()) -> list[str]:
+        """Journal the files a run created in the game folder that nothing journaled: copies and backups a
+        tool wrote there itself (short mesh names, plugin-repair backups under Data Files\\Off). A file is
+        taken when it was created or written at or after `since`, is not a baseline or prerequisite file, has
+        no journal entry and is no journaled original's location. Each is recorded as created (its original
+        absent), so rollback removes it. A changed game original is left for verify to report."""
+        game_dir = Path(game_dir).resolve()
+        if not self.has_baseline() or not game_dir.is_dir():
+            return []
+        checkpoint = self.checkpoint_state(True)
+        entries, _problems = self.entries()
+        known = {key(entry["path"]) for entry in entries}
+        for entry in entries:
+            location = str((entry.get("original") or {}).get("location") or "")
+            if location.startswith("game:"):
+                known.add(key(location[len("game:"):]))
+        skipped = set()
+        for path in exclude or ():
+            try:
+                skipped.add(key(rel_of(game_dir, Path(path).resolve())))
+            except ValueError:
+                continue                               # outside the game folder
+        found = []
+        stack = [game_dir]
+        while stack:
+            folder = stack.pop()
+            try:
+                listing = os.scandir(folder)
+            except OSError:
+                continue
+            with listing:
+                for item in listing:
+                    try:
+                        if item.is_dir(follow_symlinks=False):
+                            if key(rel_of(game_dir, Path(item.path))) not in skipped:
+                                stack.append(Path(item.path))
+                            continue
+                        stat = item.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    born = getattr(stat, "st_birthtime", None)
+                    if max(stat.st_ctime if born is None else born, stat.st_mtime) < since:
+                        continue
+                    rel = rel_of(game_dir, Path(item.path))
+                    k = key(rel)
+                    if k == "morrowind.ini" or k in checkpoint or k in known or is_altered_asset(k) \
+                            or classify(rel) in IGNORED_DIFF_LAYERS:
+                        continue
+                    found.append((rel, stat_marker(stat)))
+        if not found:
+            return []
+        found.sort(key=lambda pair: key(pair[0]))
+        run = self.start_run(tool, {"operation": operation})
+        try:
+            self.record_many([{"run": run["run"], "path": rel, "action": "create", "after_sha256": marker,
+                               "original": {"kind": "absent"}, "tag": "untracked-write"}
+                              for rel, marker in found], batch_min=1)
+        finally:
+            self.finish_run(run)
+        return [rel for rel, _marker in found]
+
     def finish_run(self, run: dict) -> dict:
         mine = [e for path in self._ledger_files() for e in self._read_jsonl(path)[0] if e["run"] == run["run"]]
         span = "".join(e["hash"] for e in mine)

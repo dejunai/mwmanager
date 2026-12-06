@@ -1,6 +1,7 @@
 """Archive discovery, ordering, extraction, and regular-plugin deployment helpers."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import hashlib
 import os
@@ -37,7 +38,7 @@ from major_master_deploy import (BSA_EXTENSIONS, BSA_FOLDERS, GAME_ROOT_FOLDERS,
 WINDOWS_MAX_PATH = 260  # MAX_PATH includes the terminating NUL; paths must stay below this length.
 PLUGIN_RENAMES = {"anthologysolstheim.esp": "AnthologySolstheimPatched.esp"}
 MASTER_RENAMES = {"tr_data.esm": "Tamriel_Data.esm"}
-ARCHIVE_SCAN_CACHE_VERSION = 7
+ARCHIVE_SCAN_CACHE_VERSION = 8
 MAX_EXPANDED_ARCHIVE_BYTES = 8 * 1024 ** 3
 MAX_EXPANDED_MEMBER_BYTES = 2 * 1024 ** 3
 MAX_ARCHIVE_MEMBERS = 100_000
@@ -111,6 +112,129 @@ def _utility_archive_route(archive: Path, metadata: dict) -> tuple[str, str] | N
         if any(pattern.fullmatch(candidate) for candidate in (titles if key == "mwse" else candidates)):
             return route, reason
     return None
+
+
+# One classifier for "this archive is a standalone tool, not a mod": the named utilities above, the Tidy
+# blacklist (its built-in patterns plus mwmanager_vortex_tidy_blacklist.txt) and a layout rule. Every install
+# and deploy path asks it, so a tool never reaches Data Files or the game root through a side door.
+TOOL_ACTION = "Install or run this standalone tool yourself; MWManager does not deploy it."
+TIDY_BLACKLIST_FILE = "mwmanager_vortex_tidy_blacklist.txt"     # vortex_tidy's BLACKLIST_FILE under MWManager
+TOOL_PROGRAM_SUFFIXES = frozenset({".exe", ".dll"})
+# Folders and file types that only exist inside Data Files: an archive with any of them is game content.
+DATA_FILES_FOLDERS = frozenset({
+    "data files", "meshes", "textures", "icons", "sound", "music", "splash", "bookart", "fonts", "mwse",
+    "video", "shaders", "distantland", "sounds",
+})
+DATA_FILES_SUFFIXES = frozenset({
+    ".esp", ".esm", ".bsa", ".omwaddon", ".omwscripts", ".nif", ".kf", ".dds", ".tga", ".bmp", ".wav",
+    ".mp3",
+})
+_TIDY_BUILTINS: dict[str, tuple] = {}
+
+
+def _tidy_builtin_patterns() -> tuple[list[str], list[str]]:
+    """vortex_tidy's BLACKLIST and BLACKLIST_EXTRA, read from its source (not imported: importing Tidy has
+    side effects, and its file is never edited here)."""
+    import ast
+    source = Path(__file__).with_name("vortex_tidy.py")
+    try:
+        stamp = source.stat().st_mtime_ns
+    except OSError:
+        return [], []
+    cached = _TIDY_BUILTINS.get(str(source))
+    if cached and cached[0] == stamp:
+        return list(cached[1]), list(cached[2])
+    found = {"BLACKLIST": [], "BLACKLIST_EXTRA": []}
+    try:
+        tree = ast.parse(source.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError):
+        return [], []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                and node.targets[0].id in found:
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError:
+                continue
+            found[node.targets[0].id] = [str(v) for v in value if isinstance(v, str)]
+    _TIDY_BUILTINS[str(source)] = (stamp, found["BLACKLIST"], found["BLACKLIST_EXTRA"])
+    return list(found["BLACKLIST"]), list(found["BLACKLIST_EXTRA"])
+
+
+def tool_blacklist_patterns(manager: Path | None) -> list[str]:
+    """The Tidy blacklist as Tidy reads it: its built-in patterns, then the lines of MWManager's blacklist file
+    (or Tidy's starter patterns while that file does not exist)."""
+    builtin, extra = _tidy_builtin_patterns()
+    patterns = list(builtin)
+    path = Path(manager) / TIDY_BLACKLIST_FILE if manager else None
+    if path is None or not path.is_file():
+        return patterns + extra
+    try:
+        lines = path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    except OSError:
+        return patterns + extra
+    patterns += [line.strip() for line in lines if line.strip() and not line.strip().startswith((";", "#"))]
+    return patterns
+
+
+def tool_layout_detail(names) -> str | None:
+    """Why a payload is a tool by its layout: it sits entirely above Data Files (no plugin, no archive, no
+    Data Files folder or asset) and includes programs (.exe/.dll). None when it is not."""
+    files = [str(n).replace("\\", "/").strip("/") for n in names or ()
+             if n and not str(n).endswith(("/", "\\"))]
+    programs = [f for f in files if Path(f).suffix.casefold() in TOOL_PROGRAM_SUFFIXES]
+    if not programs:
+        return None
+    for name in files:
+        parts = [part.casefold() for part in name.split("/")]
+        if any(part in DATA_FILES_FOLDERS for part in parts[:-1]) or \
+                Path(name).suffix.casefold() in DATA_FILES_SUFFIXES:
+            return None
+    shown = ", ".join(sorted(programs, key=str.casefold)[:3]) + (", ..." if len(programs) > 3 else "")
+    return f"payload sits outside Data Files and includes programs ({shown})"
+
+
+def classify_tool_archive(archive, metadata: dict | None, names, manager: Path | None,
+                          titles=()) -> dict | None:
+    """{"route", "reason", "detail"} when an archive (or a staged package) is a standalone tool, else None.
+    reason is the user-facing line; detail (which rule matched) is for the logs."""
+    archive = Path(archive)
+    metadata = metadata or {}
+    utility = _utility_archive_route(archive, metadata)
+    if utility:
+        return {"route": utility[0], "reason": utility[1],
+                "detail": f"{archive.name}: named standalone utility (route {utility[0]})"}
+    names = list(names or ())
+    candidates = [archive.stem, archive.name, *[str(t) for t in titles if t]]
+    candidates += [_metadata_value(metadata, {k}) for k in ("name", "modname", "mod_name", "title")]
+    candidates += sorted({str(n).replace("\\", "/").strip("/").split("/")[0] for n in names if str(n).strip("/\\")})
+    folded = {c.strip().casefold() for title in candidates if isinstance(title, str)
+              for c in _utility_title_candidates(title) if c.strip()}
+    for pattern in tool_blacklist_patterns(manager):
+        hit = next((c for c in sorted(folded) if fnmatch.fnmatchcase(c, pattern.casefold())), None)
+        if hit:
+            return {"route": "tool", "reason": TOOL_ACTION,
+                    "detail": f"{archive.name}: '{hit}' matches the Tidy blacklist pattern '{pattern}'"}
+    layout = tool_layout_detail(names)
+    if layout:
+        return {"route": "tool", "reason": TOOL_ACTION, "detail": f"{archive.name}: {layout}"}
+    return None
+
+
+def _log_tool_detail(tool: dict) -> None:
+    print("MWMANAGER-DETAIL: standalone tool skipped: " + str(tool.get("detail") or ""), flush=True)
+
+
+def staged_tool_detail(package: Path, plugin_label: str, manager: Path | None) -> dict | None:
+    """classify_tool_archive for a staged package: the files deploy_package would place."""
+    package = Path(package)
+    names = []
+    for base, dirs, files in os.walk(package):
+        dirs[:] = [d for d in dirs if d.casefold() not in SKIP_DIRS]
+        for name in files:
+            names.append((Path(base) / name).relative_to(package).as_posix())
+    return classify_tool_archive(Path(str(plugin_label or package.name)), None, names, manager,
+                                 titles=(package.name,))
 
 
 def _compression_ratio_is_anomaly(path: str, expanded: int, packed: int) -> bool:
@@ -593,7 +717,8 @@ def apply_payload_override_to_item(item: dict, manager: Path | None = None) -> d
         item["blocked"] = True
         if not (item.get("problem") and (
                 "not deployed as a plugin" in item["problem"]
-                or "root utility deployment is not available" in item["problem"])):
+                or "root utility deployment is not available" in item["problem"]
+                or TOOL_ACTION in item["problem"])):
             item["problem"] = _scan_problem_text(risk, None) or item.get("problem") or payload_line
         return item
     still_high = bool(other)
@@ -1138,7 +1263,9 @@ def scan_archives(downloads: Path, manager: Path, progress=None,
         except OSError:
             mtime, size = 0, 0
         metadata = _archive_metadata(archive)
-        utility = _utility_archive_route(archive, metadata)
+        utility = classify_tool_archive(archive, metadata, names, manager)
+        if utility:
+            _log_tool_detail(utility)
         item = {"archive": str(archive), "archive_plugins": archive_plugins,
                 "plugins": plugins, "plugin_masters": plugin_masters,
                 "asset_count": len(assets), "asset_bytes": size, "download_time": mtime,
@@ -1147,7 +1274,8 @@ def scan_archives(downloads: Path, manager: Path, progress=None,
                 "nexus_file_id": _metadata_value(metadata, {"fileid", "file_id", "nexusfileid"}),
                 "has_mwse": has_mwse,
                 "has_fomod": has_fomod, "has_bain": bool(bain_dirs), "replacer": replacer,
-                "utility_route": utility[0] if utility else None,
+                "utility_route": utility["route"] if utility else None,
+                "utility_detail": utility["detail"] if utility else None,
                 "blocked_payloads": blocked_payloads, "allowed_payloads": allowed,
                 "payload_candidates": payload_candidates,
                 "payload_kind": payload_prompt_kind(names),
@@ -1155,7 +1283,7 @@ def scan_archives(downloads: Path, manager: Path, progress=None,
                 "dropped_payloads": [],
                 "archive_risk": risk,
                 "blocked": bool(risk["blocked"] or utility),
-                "problem": _scan_problem_text(risk, utility[1] if utility else None),
+                "problem": _scan_problem_text(risk, utility["reason"] if utility else None),
                 "vortex_metadata": metadata}
         item["download_time"] = _download_timestamp(metadata, mtime)
         _apply_nexus_id_fallback(item, archive, manager, search=nexus_search, cache=id_cache)
@@ -1543,9 +1671,19 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
     approved.update(allowed_payloads(Path(manager)).get(archive.name.casefold(), []))
     item = {**item, "allowed_payloads": sorted(approved, key=str.casefold)}
     risk = analyze_archive(item, manager)
-    if risk["blocked"] or item.get("blocked") or item.get("utility_route"):
-        utility = _utility_archive_route(archive, item.get("vortex_metadata") or {})
-        reasons = _scan_problem_text(risk, utility[1] if utility else None)
+    # every caller, including the ones that pass only {"archive": ...}: a tool is never unpacked for deployment
+    # (the prerequisite installer's MWSE/MGE XE archives are the one trusted exception)
+    utility = None
+    if not item.get("trusted_prerequisite"):
+        names = risk.get("member_names")
+        if names is None:
+            names = _members(archive, _seven_zip(manager))[0]
+        utility = classify_tool_archive(archive, item.get("vortex_metadata") or _archive_metadata(archive),
+                                        names, manager)
+    if utility:
+        _log_tool_detail(utility)
+    if risk["blocked"] or item.get("blocked") or item.get("utility_route") or utility:
+        reasons = _scan_problem_text(risk, utility["reason"] if utility else None)
         raise ValueError(
             f"Archive needs review: {archive.name}: "
             f"{reasons or item.get('problem') or 'unsafe archive'}"
@@ -1678,8 +1816,12 @@ def _deployment_backup_path(off_root: Path, relative: Path) -> Path:
 
 def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                    protected_texture_file: Path | None = None, *,
-                   transaction=None) -> tuple[int, int, list[dict]]:
+                   transaction=None, manager: Path | None = None) -> tuple[int, int, list[dict]]:
     """Deploy tidied files, retaining replacer textures against later unrelated overrides."""
+    tool = staged_tool_detail(package, plugin_label, manager)
+    if tool:
+        _log_tool_detail(tool)
+        raise ValueError(f"{plugin_label}: {tool['reason']}")
     check_deploy_path_lengths(package, data_dir, plugin_label)
     linked = skipped = 0
     operations = []

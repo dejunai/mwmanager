@@ -2173,6 +2173,11 @@ def _stage_core_master_archives(plan, selected_masters, manager_dir, game_dir, *
         unsafe, collisions = _member_preflight(names)
         if unsafe or collisions:
             raise ValueError(f"Archive now contains unsafe or colliding paths: {archive.name}")
+        from plugin_install import _log_tool_detail, classify_tool_archive
+        tool = classify_tool_archive(source_archive, item.get("vortex_metadata"), names, manager)
+        if tool:                                   # the same tool rule as every other install path
+            _log_tool_detail(tool)
+            raise ValueError(f"{source_archive.name}: {tool['reason']}")
 
         safe_stem = re.sub(r"[^A-Za-z0-9._ -]+", "_", source_archive.stem).strip(" .") or "major-master"
         destination = staging / safe_stem

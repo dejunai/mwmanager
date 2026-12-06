@@ -3422,7 +3422,7 @@ class ManagerGUI(tk.Tk):
                                  ("Skip (leave them in Off)", "skip")], "skip")))
                         linked, skipped, operations = deploy_package(
                             package, data_dir, label, APP_DIR / "protected_replacer_textures.json",
-                            transaction=transaction)
+                            transaction=transaction, manager=APP_DIR)
                         archives = sorted(package.glob("*.bsa"), key=lambda path: path.name.casefold())
                         if defer_asset_only_checks:
                             load_order_inputs_changed |= bool(archives) or any(

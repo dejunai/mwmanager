@@ -155,8 +155,11 @@ class InjectorReshadeTests(unittest.TestCase):
                 item["payload_candidates"], kind="programs", injector=True)
             item = _scan(root, archive)
             dest = root / "staging" / "enb"
-            plugin_install.extract_archive(item, dest, root)
-            plugin_install.deploy_package(dest, data, "ENB-test")
+            # by its layout (a dll and no Data Files content) it is a standalone tool: an approval never
+            # unpacks it for deployment
+            with self.assertRaisesRegex(ValueError, "standalone tool"):
+                plugin_install.extract_archive(item, dest, root)
+            self.assertFalse(dest.exists())
             self.assertFalse((game / "d3d9.dll").exists())
             self.assertFalse((game / "enbseries.ini").exists())
             self.assertFalse((game / "ReShade.ini").exists())

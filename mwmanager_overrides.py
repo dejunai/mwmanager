@@ -2017,10 +2017,40 @@ def write_bug_reports(args, plugins, report, world):
     return _upstream_write_bug_reports(args, plugins, report, world, section="mwmanager")
 
 
+def _journal_untracked_game_writes(args, started):
+    """After a run: journal what it wrote into the game folder without a journal entry of its own (the
+    upstream scanner's short mesh copies, its plugin-repair backups under Data Files\\Off, ...), so verify
+    explains them and rollback removes them."""
+    if args is None or started is None or getattr(args, "dry_run", False) or not getattr(args, "data_dir", None):
+        return
+    if any(getattr(args, name, False) for name in ("capture_baseline", "verify", "rollback", "mod_rollback")):
+        return
+    journal_writes = getattr(_install_ledger(), "journal_untracked_writes", None)
+    if not callable(journal_writes):
+        return                                     # no baseline yet (or a stand-in ledger)
+    game_dir = Path(os.path.abspath(args.data_dir)).parent
+    try:
+        written = journal_writes(game_dir, started, tool="mwmanager.py",
+                                operation="journal untracked game-folder writes", exclude=(MANAGER_DIR,))
+    except (OSError, ValueError) as exc:
+        print(f"MWMANAGER-DETAIL: could not journal this run's game-folder writes: {exc!r}", file=sys.stderr)
+        return
+    if written:
+        shown = ", ".join(written[:20]) + (", ..." if len(written) > 20 else "")
+        print(f"MWMANAGER-DETAIL: journaled {len(written)} game-folder file(s) written without a journal "
+              f"entry: {shown}")
+
+
+RUN_STARTED = None
+
+
 def main(argv=None):
     MT.install()
-    global MAIN_DEPTH
+    global MAIN_DEPTH, RUN_STARTED
     MAIN_DEPTH += 1
+    if MAIN_DEPTH == 1:
+        import time as _time
+        RUN_STARTED = _time.time()
     finished = False
     try:
         rc = _main(argv)
@@ -2040,6 +2070,8 @@ def main(argv=None):
                 print(f"\nThe run stopped early: Morrowind.ini's [Game Files] was NOT updated from "
                       f"{LOAD_ORDER_FILE}.", file=sys.stderr)
             LOAD_ORDER_WRITTEN.clear()
+            _journal_untracked_game_writes(TOP_ARGS, RUN_STARTED)
+            RUN_STARTED = None
 
 
 def _archive_downloads_setting():

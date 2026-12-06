@@ -353,7 +353,8 @@ class PluginPathSafetyTests(unittest.TestCase):
                 zf.writestr("setup.exe", b"payload")
             destination = root / "staging"
 
-            with self.assertRaisesRegex(ValueError, "suspicious|setup.exe"):
+            # a lone program is also a standalone tool by its layout: either reason refuses it
+            with self.assertRaisesRegex(ValueError, "suspicious|setup.exe|standalone tool"):
                 plugin_install.extract_archive({"archive": str(archive)}, destination, root)
             self.assertFalse(destination.exists())
 
