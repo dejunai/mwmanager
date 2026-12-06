@@ -765,7 +765,8 @@ class Journal:
                 merged["signature"] = self._signature(self._ledger_files())
                 if merged["originals"] is not None:
                     merged["originals"].update(key(e["path"]) for e in prepared if e.get("original"))
-                merged["owners"] = None
+                if any(e.get("owner") for e in prepared):
+                    merged["owners"] = None
         return prepared
 
     def _owners(self, merged: dict) -> dict[str, str]:

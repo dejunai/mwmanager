@@ -43,6 +43,21 @@ class LedgerCache(unittest.TestCase):
         _entries, problems = self.journal.entries()
         self.assertTrue(problems)                                      # read again, not the cached copy
 
+    def test_asset_repairs_keep_the_owner_cache_until_deployment_ownership_changes(self):
+        rel = "Data Files/mesh.nif"
+        self.journal.record_many([{"run": "deploy", "path": rel, "action": "create",
+                                   "owner": "first", "after_sha256": "a" * 64}])
+        self.journal.record("fix", rel, "modify", "b" * 64)
+        merged = J._MERGED[J._ledger_key(self.journal.root)]
+        owners = merged["owners"]
+        self.assertEqual(owners[J.key(rel)], "first")
+        self.journal.record("fix", rel, "modify", "c" * 64)
+        self.assertIs(merged["owners"], owners)
+        self.journal.record_many([{"run": "redeploy", "path": rel, "action": "replace",
+                                   "owner": "second", "after_sha256": "d" * 64}])
+        next_repair = self.journal.record("fix", rel, "modify", "e" * 64)
+        self.assertEqual(next_repair["mod"], "second")
+
     def test_only_the_first_original_of_a_path_counts_with_the_cache(self):
         orig = {"kind": "gog", "location": "game:Data Files/a.esp", "sha256": "cd" * 32}
         self.journal.record("r", "Data Files/a.esp", "modify", "ef" * 32, orig)
