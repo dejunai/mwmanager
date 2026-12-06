@@ -1636,6 +1636,16 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
     return destination
 
 
+def _staged_deployment_relative(relative: Path) -> Path:
+    folder = relative.parts[0].casefold()
+    suffix = relative.suffix.casefold()
+    if suffix == ".esp" and folder == "grass":
+        return Path("Grass") / relative.name
+    if suffix in {".esp", ".esm", ".bsa"} and folder not in GAME_ROOT_FOLDERS:
+        return Path(relative.name)
+    return relative
+
+
 def staged_deployment_plugin_files(package: Path) -> dict[str, Path]:
     """Map plugin destinations to their sources using the deployment path rules."""
     plugins = {}
@@ -1648,8 +1658,9 @@ def staged_deployment_plugin_files(package: Path) -> dict[str, Path]:
             source = Path(base) / name
             if _path_is_link(source):
                 continue
-            rel = source.relative_to(package)
-            rel = Path("..") / rel if _operation_root_kind(rel) == "game" else Path(name)
+            rel = _staged_deployment_relative(source.relative_to(package))
+            if _operation_root_kind(rel) == "game":
+                rel = Path("..") / rel
             plugins[rel.as_posix().casefold()] = (rel.as_posix(), source)
     return dict(sorted(plugins.values(), key=lambda item: item[0].casefold()))
 
@@ -1754,9 +1765,7 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                 raise ValueError(f"Staged package file escapes its package: {rel}") from exc
             if not rel.parts or name.startswith("."):
                 continue
-            if source.suffix.casefold() in {".esp", ".esm", ".bsa"} and not (
-                    rel.parts and rel.parts[0].casefold() in GAME_ROOT_FOLDERS):
-                rel = Path(name)
+            rel = _staged_deployment_relative(rel)
             root_kind = _operation_root_kind(rel)
             target = _deployment_target(data_dir, rel, root_kind=root_kind)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -1859,9 +1868,7 @@ def check_deploy_path_lengths(package: Path, data_dir: Path, plugin_label: str) 
             rel = source.relative_to(package)
             if any(part.casefold() in SKIP_DIRS for part in rel.parts) or name.startswith("."):
                 continue
-            if source.suffix.casefold() in {".esp", ".esm", ".bsa"} and not (
-                    rel.parts and rel.parts[0].casefold() in GAME_ROOT_FOLDERS):
-                rel = Path(name)
+            rel = _staged_deployment_relative(rel)
             target = _deployment_target(data_dir, rel)
             if is_loading_splash(rel):
                 target = splash_deploy_target(source, target)

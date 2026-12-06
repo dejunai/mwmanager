@@ -95,6 +95,24 @@ class OptionsInstallCheckTests(unittest.TestCase):
 
 
 class PluginPathSafetyTests(unittest.TestCase):
+    def test_archive_groundcover_stays_out_of_the_game_plugin_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package, data = root / "package", root / "Data Files"
+            grass = package / "Grass" / "Variant" / "Cover.esp"
+            grass.parent.mkdir(parents=True)
+            grass.write_bytes(b"groundcover")
+            game_plugin = package / "Nested" / "Quest.esp"
+            game_plugin.parent.mkdir()
+            game_plugin.write_bytes(b"quest")
+
+            manifest = plugin_install.staged_deployment_plugin_files(package)
+            self.assertEqual(manifest, {"Grass/Cover.esp": grass, "Quest.esp": game_plugin})
+            plugin_install.deploy_package(package, data, "Groundcover and Quest")
+            self.assertEqual((data / "Grass" / "Cover.esp").read_bytes(), b"groundcover")
+            self.assertFalse((data / "Cover.esp").exists())
+            self.assertEqual((data / "Quest.esp").read_bytes(), b"quest")
+
     def test_splash_deployment_keeps_custom_collisions_and_reuses_numbered_targets(self):
         import major_master_deploy
         with tempfile.TemporaryDirectory() as tmp:

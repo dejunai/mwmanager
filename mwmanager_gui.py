@@ -3396,7 +3396,7 @@ class ManagerGUI(tk.Tk):
                     transaction_root, [APP_DIR, data_dir.parent, staging_root]).begin()
                 ini = game_dir / "Morrowind.ini"
                 catalog_entries = []
-                load_order_inputs_changed = any(manifests.values())
+                load_order_inputs_changed = any(package_plugins.values())
                 try:
                     for path in (
                             ini, SORT_FILE,
@@ -3427,10 +3427,10 @@ class ManagerGUI(tk.Tk):
                         if defer_asset_only_checks:
                             load_order_inputs_changed |= bool(archives) or any(
                                 operation["target_root"] != "data_files"
-                                or Path(operation["target_relative"]).suffix.casefold() in {
-                                    ".esp", ".esm", ".bsa", ".ini"
-                                }
+                                or target.suffix.casefold() in {".bsa", ".ini"}
+                                or (target.parent == Path(".") and target.suffix.casefold() in {".esp", ".esm"})
                                 for operation in operations
+                                for target in (Path(operation["target_relative"]),)
                             )
                         registrations = register_archives(data_dir.parent / "Morrowind.ini", archives, APP_DIR)
                         plugins = package_plugins[package]
