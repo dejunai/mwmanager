@@ -900,9 +900,11 @@ def legacy_disabled_plugin_path(data_dir, name):
     return os.path.join(os.path.abspath(data_dir), "Off", "Disabled Plugins", os.path.basename(name))
 
 
-def find_disabled_plugin(data_dir, name):
-    replaced_addon = os.path.join(os.path.abspath(data_dir), "Off", "Official Add-Ons", os.path.basename(name))
-    for path in (disabled_plugin_path(data_dir, name), legacy_disabled_plugin_path(data_dir, name), replaced_addon):
+def find_disabled_plugin(data_dir, name, *, include_shipped_backup=True):
+    paths = [disabled_plugin_path(data_dir, name), legacy_disabled_plugin_path(data_dir, name)]
+    if include_shipped_backup:
+        paths.append(os.path.join(os.path.abspath(data_dir), "Off", "Official Add-Ons", os.path.basename(name)))
+    for path in paths:
         if os.path.isfile(path):
             return path
     return None
@@ -956,7 +958,7 @@ def move_plugins_to_disabled(data_dir, names):
             if not os.path.isfile(source):
                 continue
             target = disabled_plugin_path(data_dir, filename)
-            earlier = find_disabled_plugin(data_dir, filename)
+            earlier = find_disabled_plugin(data_dir, filename, include_shipped_backup=False)
             if earlier:
                 raise FileExistsError(f"A disabled copy already exists: {earlier}")
             os.makedirs(os.path.dirname(target), exist_ok=True)

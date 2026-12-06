@@ -403,11 +403,15 @@ class BackupsStayOutOfTheGame(unittest.TestCase):
         self.assertIn(str(old), self.m.backup_candidates(str(esp)))
 
     def test_shipped_and_other_plugins_are_disabled_into_mwmanager(self):
+        shipped = self.data / "Off" / "Official Add-Ons" / "Siege at Firemoth.esp"
+        shipped.parent.mkdir(parents=True)
+        shipped.write_bytes(b"TES3 original")
         (self.data / "Siege at Firemoth.esp").write_bytes(b"TES3s")
         moved = self.m.move_plugins_to_disabled(str(self.data), ["Siege at Firemoth.esp"])
         self.assertNotInGame(moved[0][1])
         self.m.restore_disabled_plugins(str(self.data), ["Siege at Firemoth.esp"])
-        self.assertTrue((self.data / "Siege at Firemoth.esp").is_file())
+        self.assertEqual((self.data / "Siege at Firemoth.esp").read_bytes(), b"TES3s")
+        self.assertEqual(shipped.read_bytes(), b"TES3 original")
 
     def test_disabled_plugins_move_to_mwmanager_and_back(self):
         (self.data / "A.esp").write_bytes(b"TES3a")
