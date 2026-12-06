@@ -1,6 +1,7 @@
 """deploy.py ships exactly what deploy_manifest.txt names (git-tracked files only), never tests, .git/CI, dev
 files, audits or backups; it saves the target in deploy.ini, backs up what it overwrites (SHA256SUMS.txt,
-NEW_FILES.txt, a relative ROLLBACK.ps1), hash-checks, never puts an older "lua tools" file over a newer one, and an
+NEW_FILES.txt, a relative ROLLBACK.ps1), hash-checks, deploys any tracked file that differs from or is missing
+in the target (a restored file included), and an
 unknown switch does nothing. Temporary folders only. Python 3.9+."""
 import importlib.util
 import os
@@ -16,7 +17,8 @@ DEPLOY = os.path.join(SRC, "deploy.py")
 pytestmark = pytest.mark.skipif(not os.path.isfile(DEPLOY) or shutil.which("git") is None,
                                 reason="deploy.py is not vendored here (MWManager), or git is missing")
 DEV = ("tests/", "diag/", ".git", ".github/", "deploy.py", "deploy.ini", "deploy_manifest.txt", "doc_scan.py", "sync.py",
-       "tes3diff.py", "generated/", "dummy", "agents.md", "_backup/", "backups/", "docs/changes.md")
+       "tes3diff.py", "generated/", "dummy", "agents.md", "_backup/", "backups/", "docs/changes.md",
+       "docs/dev/no-pack/")
 
 
 def load():
@@ -50,7 +52,8 @@ def proj(tmp_path):
     for rel, data in {"vortex_tidy.py": "print(1)\n", "mwdialog_x.py": "x = 1\n", "tidy.bat": "@echo off\n",
                       "Play Morrowind.bat": "@echo off\n", "README.md": "# readme\n", "LICENSE": "mit\n", "docs/MORE_INFO.md": "more\n",
                       "docs/CHANGES.md": "c\n", "docs/dev/LUA_MOD_BUGS.md": "bugs\n", "LUA_EDIT_AUDIT.md": "audit\n", "AGENTS.md": "a\n", "sync.py": "s\n",
-                      "docs/dev/OFF-LAYOUT.md": "off\n", "tests/test_a.py": "def test(): pass\n",
+                      "docs/dev/OFF-LAYOUT.md": "off\n", "docs/dev/No-Pack/SEAMS_PLAN.md": "plan\n",
+                      "tests/test_a.py": "def test(): pass\n",
                       "tests/fixtures/f.lua": "--\n", "diag/d.py": "d\n", ".gitignore": "deploy.ini\n",
                       ".github/workflows/ci.yml": "on: push\n",
                       "lua tools/MWSE/mods/mwsuite/mwguard/main.lua": "return 1\n",
@@ -92,6 +95,7 @@ def test_the_real_manifest_ships_no_test_or_dev_file():
     assert not any(d.lower().startswith("gui/tests/") for d in dests)
     assert "docs/CHANGES.md" not in dests and "docs/OFF-LAYOUT.md" not in dests and "docs/LUA-DEBUGGING.md" not in dests
     assert {"docs/dev/OFF-LAYOUT.md", "docs/dev/LUA-DEBUGGING.md", "docs/dev/LUA_MOD_BUGS.md"} <= dests
+    assert not any(d.replace("\\", "/").lower().startswith("docs/dev/no-pack/") for d in dests)
     assert "vortex_tidy_blacklist.txt" not in dests
     assert "mwdialog_auto-merge.blacklist.txt" not in dests
 
@@ -107,13 +111,17 @@ def test_release_zip_excludes_the_untested_gui():
     assert files and "mwdialog_check.py" in files
     assert not any(f.replace("\\", "/").startswith("gui/") for f in files)
     assert "gui/**" in release.RELEASE_EXCLUDE
+    assert "docs/dev/No-Pack/**" in release.RELEASE_EXCLUDE
+    assert not any("docs/dev/No-Pack/" in f.replace("\\", "/") for f in files)
+    assert not any(d.replace("\\", "/").lower().startswith("docs/dev/no-pack/") for d in dests)
 
 
 def test_rules_in_the_manifest_cannot_ship_a_never_file(tmp_path):
     dep = load()
     rules = [("include", "**", None)]
     tracked = ["tests/test_x.py", "a/tests/b.py", ".gitignore", ".github/x.yml", "deploy.py", "sync.py",
-               "CODEX_AUDIT-1.MD", "_backup/n.txt", "backups/b.zip", "docs/CHANGES.md", "mwdialog_x.py",
+               "CODEX_AUDIT-1.MD", "_backup/n.txt", "backups/b.zip", "docs/CHANGES.md",
+               "docs/dev/No-Pack/SEAMS_PLAN.md", "mwdialog_x.py",
                "tes3diff.py", "dummy assets/mwdialog_dummy.nif", "generated/dummy/mwdialog_dummy.nif", "x/dummy/y.nif",
                "generated/mwdialog_play_hashes.json", "release.py", "dist/conflict-tools-v1.zip"]
     assert [d for _r, d in dep.ship_list(tracked, rules)] == ["mwdialog_x.py"]
@@ -208,6 +216,43 @@ def test_a_file_the_project_renamed_away_is_retired_from_the_target(proj, capsys
     assert f"  t/{old}" in sums and (backups / b / "t" / old).read_text() == "return 1\n"     # ROLLBACK restores it
 
 
+def test_a_case_only_rename_then_removal_is_retired_not_a_collision(proj, capsys):
+    """A lowercase-to-caps rename, then a move out of the ship set, leaves two deleted names that would go
+    to the same dest. That is one retire, not a copy collision."""
+    p, dep, tmp = proj
+    target, backups = tmp / "t", tmp / "bk"
+    lower, upper = "docs/dev/lua_fingerprint.md", "docs/dev/LUA_FINGERPRINT.md"
+    put(p / lower, "fp\n")
+    git(p, "add", lower)
+    git(p, "commit", "-q", "-m", "add fingerprint")
+    assert run(dep, p, str(target), "--backups", str(backups)) == 0
+    assert (target / lower).is_file() or (target / upper).is_file()
+    # two-step mv so a case-only rename works on a case-insensitive filesystem
+    git(p, "mv", lower, "docs/dev/lua_fingerprint_tmp.md")
+    git(p, "mv", "docs/dev/lua_fingerprint_tmp.md", upper)
+    git(p, "commit", "-q", "-m", "case rename")
+    git(p, "mv", upper, "docs/dev/No-Pack/LUA_FINGERPRINT.md")
+    git(p, "commit", "-q", "-m", "move to No-Pack")
+    capsys.readouterr()
+    assert run(dep, p, str(target), "--dry-run") == 0
+    dry = capsys.readouterr()
+    assert "two files would go to" not in dry.err and "two files would go to" not in dry.out
+    assert "lua_fingerprint.md" in dry.out.lower()
+    assert run(dep, p) == 0
+    assert not (target / lower).exists() and not (target / upper).exists()
+    (b,) = [x for x in sorted(os.listdir(str(backups))) if x.startswith("conflict-tools-deploy-")][-1:]
+    sums = (backups / b / "SHA256SUMS.txt").read_text().lower()
+    assert "lua_fingerprint.md" in sums
+
+
+def test_two_current_files_to_the_same_dest_are_still_a_collision():
+    """The retire fold must not weaken the check for files a deploy would actually copy."""
+    dep = load()
+    rules = [("include", "docs/one.md", "docs/same.md"), ("include", "docs/two.md", "docs/same.md")]
+    with pytest.raises(dep.DeployError, match="two files would go to"):
+        dep.ship_list(["docs/one.md", "docs/two.md"], rules)
+
+
 def test_backups_inside_the_target_or_its_game_are_refused(proj, capsys):
     p, dep, tmp = proj
     game = tmp / "Morrowind"
@@ -219,10 +264,11 @@ def test_backups_inside_the_target_or_its_game_are_refused(proj, capsys):
     assert not target.exists()
 
 
-def test_a_newer_lua_tools_file_in_the_target_is_not_downgraded(proj, capsys):
+def test_a_changed_lua_tools_file_in_the_target_is_replaced(proj, capsys):
     p, dep, tmp = proj
     target = tmp / "t"
-    assert run(dep, p, str(target), "--backups", str(tmp / "bk")) == 0
+    backups = tmp / "bk"
+    assert run(dep, p, str(target), "--backups", str(backups)) == 0
     lua = target / "lua tools" / "MWSE" / "mods" / "mwsuite" / "mwguard" / "main.lua"
     lua.write_text("return 2 -- edited in the target\n")
     later = os.path.getmtime(str(p / "lua tools" / "MWSE" / "mods" / "mwsuite" / "mwguard" / "main.lua")) + 100
@@ -231,9 +277,12 @@ def test_a_newer_lua_tools_file_in_the_target_is_not_downgraded(proj, capsys):
     capsys.readouterr()
     assert run(dep, p) == 0
     out = capsys.readouterr().out
-    assert "WARNING: kept lua tools/MWSE/mods/mwsuite/mwguard/main.lua" in out
-    assert lua.read_text() == "return 2 -- edited in the target\n"
+    assert "WARNING: kept lua tools/MWSE/mods/mwsuite/mwguard/main.lua" not in out
+    assert lua.read_text() == "return 1\n"
     assert (target / "vortex_tidy.py").read_text() == "print(2)\n"        # the rest goes on
+    (b,) = [x for x in sorted(os.listdir(str(backups))) if x.startswith("conflict-tools-deploy-")][-1:]
+    rel = "lua tools/MWSE/mods/mwsuite/mwguard/main.lua"
+    assert (backups / b / "t" / rel).read_text() == "return 2 -- edited in the target\n"
 
 
 def test_an_older_committed_lua_tools_file_in_the_target_is_replaced(proj):
@@ -247,6 +296,24 @@ def test_an_older_committed_lua_tools_file_in_the_target_is_replaced(proj):
     os.utime(str(dst), (os.path.getmtime(str(src)) + 100,) * 2)          # newer mtime, but a known older version
     assert run(dep, p) == 0
     assert dst.read_text() == "return 3\n"
+
+
+def test_a_restored_lua_tools_file_is_deployed(proj):
+    """An uncommitted restore of an earlier version used to be skipped: git still ranked the target's later
+    committed copy as newer. It now deploys because the hashes differ, whatever the file dates."""
+    p, dep, tmp = proj
+    target = tmp / "t"
+    src = p / "lua tools" / "MWSE" / "mods" / "mwsuite" / "mwguard" / "main.lua"
+    assert run(dep, p, str(target), "--backups", str(tmp / "bk")) == 0
+    src.write_text("return 2\n")
+    git(p, "commit", "-q", "-am", "newer lua")
+    assert run(dep, p) == 0
+    dst = target / "lua tools" / "MWSE" / "mods" / "mwsuite" / "mwguard" / "main.lua"
+    assert dst.read_text() == "return 2\n"
+    src.write_text("return 1\n")                                    # uncommitted restore of the earlier content
+    os.utime(str(dst), (os.path.getmtime(str(src)) + 100,) * 2)
+    assert run(dep, p) == 0
+    assert dst.read_text() == "return 1\n"
 
 # Relative destinations of markdown links and images, ignoring fenced/inline code and URL schemes.
 _INLINE = re.compile(

@@ -6,7 +6,7 @@ local logInfo = require("suitelog").info
 -- length and ignore list) gets the first answer's reference instead of a new cast. Those callers only read
 -- .reference; MWSE reuses one result object per rayTest, so the reference is kept, not the result. Any other
 -- rayTest (other options, or outside that handler) goes through untouched, tes3.rayTest is put back when the
--- handler returns (or fails), and the mod's files are not edited. By dej (dejunai).
+-- handler returns (or fails), and the mod's files are not edited. By MW Conflict Tools Team.
 --
 -- Stays loaded: the handler runs every frame for the whole session. Stands down when actions.lua already has the
 -- old luafix edit ("-- local fix (KP1)"), which does the same thing inside the file, so the two never stack.

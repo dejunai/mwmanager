@@ -117,8 +117,10 @@ check(#plays == 1 and plays[1].soundPath ~= nil and plays[1].sound == nil, "play
 check(plays[1].soundPath == patch.playPath(found[1]) or plays[1].soundPath == patch.playPath(found[2]), "gulp is one of the CSO files")
 check(plays[1].soundPath:sub(1, 6):lower() ~= "sound\\", "soundPath starts in Data Files/Sound: no Sound prefix")
 check(plays[1].soundPath:find("^CSO\\items\\potions\\us\\%d%.wav$") ~= nil, "soundPath keeps the folder and the .wav")
-local dbl = fire("addSound", { sound = { id = "Drink" } })
-check(dbl.block == true, "addSound Drink object-id is blocked after a gulp")
+local snd = newproxy(true)   -- the game passes a tes3sound userdata, not a table
+getmetatable(snd).__index = { id = "Drink" }
+local dbl = fire("addSound", { sound = snd })
+check(dbl.block == true, "addSound Drink tes3sound is blocked after a gulp")
 if frame then frame() end
 
 -- Impact Sounds only

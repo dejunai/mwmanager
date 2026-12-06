@@ -121,3 +121,29 @@ globals.MCA_MoreEnemies.value = 3
 startup.applyStartupConfig()
 assert(globals.MCA_MoreEnemies.value == 3 and logs == 1)
 ''')
+
+
+def test_plugin_defaults_are_checked_again_once_the_game_data_is_loaded():
+    run(r'''
+package.path = [[MODS\?.lua;]] .. package.path
+local saved, handlers, loaded = nil, {}, false
+mwse = {
+    loadConfig = function(name) if name == "mwpluginpatches" then return { doorLockedNotification = true } end end,
+    saveConfig = function(_, value) saved = value end,
+    log = function() end,
+  Logger = { new = function() return { outputFile = true, info = function() end } end },
+}
+event = { register = function(name, fn) handlers[name] = fn end }
+tes3 = setmetatable({ event = { initialized = "initialized" },
+    isModActive = function(name) return loaded and name == "MCA.esm" end },
+    { __index = function() return function() return nil end end })
+lfs = { fileexists = function() return false end }
+local config = require("mwpluginpatches.config")
+assert(saved and saved.mcaEnabled == nil, "a save before the data is loaded leaves the plugin default out")
+assert(config.mcaEnabled == false)
+loaded = true
+handlers.initialized()
+assert(config.mcaEnabled == true, "MCA is seen once the game data is loaded")
+config.save()
+assert(saved.mcaEnabled == true, "from then on it is saved")
+''')

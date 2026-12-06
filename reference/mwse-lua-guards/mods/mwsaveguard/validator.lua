@@ -28,7 +28,7 @@ function validator.resolveSavePath(filename)
 	end
 
 	-- 2. Saves\ prefix check
-	local inSaves = "saves\\" .. clean:gsub("^saves\\\\", "")
+	local inSaves = "saves\\" .. (clean:gsub("^[Ss][Aa][Vv][Ee][Ss]\\", ""))
 	if lfs.fileexists(inSaves) then
 		return inSaves
 	end

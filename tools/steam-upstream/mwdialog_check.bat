@@ -4,6 +4,7 @@ rem  mwdialog_check.bat - run the Morrowind dialogue checker
 rem
 rem  Double-click: scans "Data Files" using Morrowind.ini's load order,
 rem                saves the report to mwdialog_report.txt and opens it.
+rem                It runs with --dry-run, so nothing in the game changes.
 rem
 rem  From a command prompt, any arguments are passed straight through:
 rem    mwdialog_check.bat --only MyMod.esp
@@ -171,7 +172,7 @@ exit /b %RC%
 title mwdialog_check (scan, report to mwdialog_report.txt)
 echo Scanning Data Files for dialogue errors...
 if not exist "%~dp0generated" mkdir "%~dp0generated"
-%PY% "%~dp0mwdialog_check.py" "%GAME%Data Files" > "%~dp0generated\mwdialog_report.txt"
+%PY% "%~dp0mwdialog_check.py" "%GAME%Data Files" --dry-run > "%~dp0generated\mwdialog_report.txt"
 set "RC=%ERRORLEVEL%"
 title mwdialog_check (scan) - finished (exit code %RC%)
 echo.

@@ -282,7 +282,7 @@ def test_H1_named_reregister_on_load_is_guarded_anonymous_reported():
            "  event.register(tes3.event.activate, onAct, { priority = 5 })\n"
            "  event.register(tes3.event.simulate, function() end)\nend\nevent.register('loaded', onLoaded)\n")
     a = analyse(src)
-    assert sorted(f["conf"] for f in a.findings if f["rule"] == "H1") == ["high", "report-high"]
+    assert sorted(f["conf"] for f in a.findings if f["rule"] == "H1") == ["high", "report-serious"]
     new = patch(src)
     assert ("  if not event.isRegistered(tes3.event.activate, onAct, { priority = 5 }) then "
             "event.register(tes3.event.activate, onAct, { priority = 5 }) end\n") in new
@@ -312,7 +312,7 @@ def test_report_only_rules():
     assert all(f["edits"] and f["conf"] == "high" for f in a.findings if f["rule"] == "A2")   # now a nil guard
     assert "H4" not in rules(analyse(src, "testmod/util.lua"))     # required later: top level is fine there
     g5 = next(f for f in a.findings if f["rule"] == "G5")
-    assert g5["conf"] == "report-high" and "mwse.saveConfig" in g5["what"]
+    assert g5["conf"] == "report-serious" and "mwse.saveConfig" in g5["what"]
 
 
 def test_S1_sound_query_on_a_non_actor_is_reported_never_patched():
@@ -2422,7 +2422,7 @@ def test_G7_unrooted_or_unbounded_raytest():
            "end)\nevent.register('activate', function() tes3.rayTest{ position = p, direction = d, maxDistance = 9 } end)\n"
            "event.register('loaded', function() tes3.rayTest{ position = p, direction = d } end)\n")
     g7 = sorted((f["line"], f["conf"]) for f in analyse(src).findings if f["rule"] == "G7")
-    assert g7 == [(2, "report-high"), (4, "report"), (6, "report")]
+    assert g7 == [(2, "report-serious"), (4, "report"), (6, "report")]
     assert "no root" in next(f for f in analyse(src).findings if f["rule"] == "G7" and f["line"] == 6)["what"]
 
 

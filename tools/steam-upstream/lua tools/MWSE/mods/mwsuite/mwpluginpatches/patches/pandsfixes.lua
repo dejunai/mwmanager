@@ -170,10 +170,25 @@ local function check()
     end
 end
 
-local function onInfoFilter(e)
+-- "scout's services" is P&S's workaround for scout travel leaving companions behind; while mwcompanions (or Attend
+-- Me) warps them to the player they arrive anyway, so the topic is hidden then
+local SCOUT_TOPIC = "scout's services"
+
+function pandsfixes.companionsWarp()
+    local ok, cc = pcall(require, "mwcompanions.config")
+    if ok and type(cc) == "table" and cc.enabled and cc.warp then return true end
+    local okCore, core = pcall(require, "mwcompanions.core")
+    return okCore and type(core) == "table" and core.attendMeHandlesWarping() or false
+end
+
+function pandsfixes.onInfoFilter(e)
     if not e.passes then return end          -- first: infoFilter runs for every response tried
     if e.dialogue and e.dialogue.id then
         local id = e.dialogue.id:lower()
+        if id == SCOUT_TOPIC and pandsfixes.companionsWarp() then
+            e.passes = false
+            return false
+        end
         if id:find("%(target%)") then
             local topicVal = tes3.getGlobal("ABM_Topic") or 0
             local targetVal = tes3.getGlobal("ABM_TargetGlobal") or 0
@@ -220,7 +235,7 @@ function pandsfixes.init()
         startCheck()
     end)
 
-    event.register(tes3.event.infoFilter, onInfoFilter)
+    event.register(tes3.event.infoFilter, pandsfixes.onInfoFilter)
 
     logInfo("[mwpluginpatches] Privileges & Services guard call, fade, and target-topic filter active.")
 end

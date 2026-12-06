@@ -221,7 +221,8 @@ local function answerKnock(door)
         placeOpener(who, dest, marker)
     end
     core.unlock(door)
-    if door.data then door.data.mwcriminalKnockOpened = true end
+    core.knockPass = { key = core.blacklistKey(door), cells = { [door.cell.id] = true } }
+    if dest and dest.cell then core.knockPass.cells[dest.cell.id] = true end
     core.invitedCell = dest and dest.cell and dest.cell.id   -- a guest: Intruder stays quiet in there
     enterDoor(door)
     -- the interior is loaded now: snap to a clear floor if a ray can see one, and face the player
@@ -249,20 +250,24 @@ end
 
 local function onDoor(door)
     if core.isExit(door) then
-        if config.interiorExit and tes3.getLocked({ reference = door }) then
+        -- a lock with a key, or a door with its own script (a jail, a quest), is the story's: only mwcriminal's own
+        -- evening lock and plain locks are opened
+        local storyLock = (door.lockNode and door.lockNode.key) or door.object.script
+        if config.interiorExit and tes3.getLocked({ reference = door })
+            and ((door.data and door.data.mwcriminalLocked) or not storyLock) then
             core.unlock(door)
         end
         return
     end
     -- a knock that just opened this door must stay unlocked so a standing use can go in; sneaking may lock again
-    local knockOpened = door.data and door.data.mwcriminalKnockOpened
+    local knockOpened = core.isKnockOpened(door)
     if config.eveningLocks and not (knockOpened and not core.isSneaking()) then
         core.applyEveningDoor(door, tes3.worldController.hour.value)
-        if door.data and tes3.getLocked({ reference = door }) then door.data.mwcriminalKnockOpened = nil end
+        if knockOpened and tes3.getLocked({ reference = door }) then core.knockPass = nil end
     end
     if not tes3.getLocked({ reference = door }) or core.hasKey(door) or core.isSneaking() then
-        if knockOpened and door.data and not tes3.getLocked({ reference = door }) then
-            door.data.mwcriminalKnockOpened = nil
+        if knockOpened and not tes3.getLocked({ reference = door }) then
+            core.knockPass = nil
         end
         return
     end
@@ -276,23 +281,6 @@ local function onDoor(door)
     end
 end
 
-local function takeSheet(ref, book)
-    local owned = core.isOwned(ref)
-    if owned and (config.plainPaperRequireSneak or config.sneakToSteal) and not core.meansToSteal() then return false end
-    local count = math.max(ref.stackSize or 1, 1)
-    local owner = owned and tes3.getOwner({ reference = ref }) or nil
-    -- the item data goes with the item: a world object left holding it is written twice by a save, which can crash it
-    local itemData = ref.itemData
-    ref.itemData = nil
-    tes3.addItem({ reference = tes3.player, item = book, count = count, itemData = itemData })
-    ref:delete()
-    if owner then
-        tes3.setItemIsStolen({ item = book, from = owner, stolen = true })
-        tes3.triggerCrime({ type = tes3.crimeType.theft, victim = owner, value = book.value * count })
-    end
-    return false
-end
-
 local function addToBlacklist(ref)
     if not core.lockable(ref.object) then return end      -- only what locks: anything else activates as usual
     local key = core.blacklistKey(ref)
@@ -303,6 +291,10 @@ local function addToBlacklist(ref)
     config.blacklist[key] = string.format("%s (%s)", ref.object.name ~= "" and ref.object.name or ref.object.id,
         ref.cell.displayName or ref.cell.id)
     save()
+    -- take off a night lock we placed; an ESP or script lock is left alone
+    if tes3.worldController then
+        core.applyEveningDoor(ref, tes3.worldController.hour.value)
+    end
     tes3.messageBox("%s added to the mwcriminal blacklist (remove it in the mod's settings).", config.blacklist[key])
 end
 
@@ -311,11 +303,6 @@ local function onActivate(e)
     if not config.enabled or e.activator ~= tes3.player then return end
     local ref = e.target
     if config.factionOwnership then core.fixFactionRank(ref) end
-    if tes3.worldController.inputController:isShiftDown() and core.lockable(ref.object) then
-        addToBlacklist(ref)
-        return false
-    end
-    if core.isBlacklisted(ref) then return end
     local obj = ref.object
     local t = obj.objectType
     if t == tes3.objectType.door then return onDoor(ref) end
@@ -328,7 +315,7 @@ local function onActivate(e)
         end
     end
     if t == tes3.objectType.book then
-        if config.plainPaper and core.isBlankSheet(obj) then return takeSheet(ref, obj) end
+        if config.plainPaper and core.isBlankSheet(obj) then core.takeAsPaper(ref, obj) return false end
         if config.readStanding and not sneaking and core.isOwned(ref) then
             ownedBookOpen = true
             return
@@ -337,6 +324,7 @@ local function onActivate(e)
     if config.sneakToSteal and not core.meansToSteal() and core.isOwned(ref) then return false end
 end
 
+-- Take tint restored as before 0.97.1 (acea1de).
 local function onBookMenu(e)
     if not ownedBookOpen then return end
     ownedBookOpen = false
@@ -399,6 +387,14 @@ local function applyEveningLocks()
     core.applyCellLocks(tes3.player.cell, hour)
 end
 
+-- a death in a loaded cell can leave a door we locked (the owner just died); refresh those cells
+local function onDeath(e)
+    if not config.enabled or not config.eveningLocks then return end
+    local ref = e and (e.reference or (e.mobile and e.mobile.reference))
+    if not ref or not ref.object or ref.object.objectType ~= tes3.objectType.npc then return end
+    core.refreshLoadedCellLocks()
+end
+
 -- when opening hours start or end while the player is standing in a street or hall
 local function onEveningTick()
     if not config.enabled or not config.eveningLocks or not tes3.worldController then return end
@@ -422,13 +418,37 @@ local function onCompanionSweep()
     end
 end
 
+-- the key with exactly its modifiers: K and Shift+K are different binds
+local function pressed(bind, e)
+    return bind ~= nil and bind.keyCode ~= nil and e.keyCode == bind.keyCode
+        and (bind.isShiftDown == true) == (e.isShiftDown == true)
+        and (bind.isAltDown == true) == (e.isAltDown == true)
+        and (bind.isControlDown == true) == (e.isControlDown == true)
+end
+
+-- Shift+K (by default) on the door or container under the crosshair puts it on the Blacklist; Shift alone is
+-- the run key, so Shift+activate blacklisted things the player only ran up to and opened
+local function onBlacklistKeyDown(e)
+    if not config.enabled or tes3ui.menuMode() or not pressed(config.blacklistKey, e) then return end
+    local ref = tes3.getPlayerTarget()
+    if ref and ref.object and core.lockable(ref.object) then addToBlacklist(ref) end
+end
+
+-- the steal-standing key, pressed while standing: take or open the owned thing under the crosshair
+local function onStealKeyDown(e)
+    if not (config.enabled and config.sneakToSteal) or not pressed(config.standingStealKey, e) then return end
+    if tes3ui.menuMode() or core.isSneaking() then return end
+    local ref = tes3.getPlayerTarget()
+    if not (ref and core.isOwned(ref)) then return end
+    core.stealing = true
+    local ok, err = pcall(tes3.player.activate, tes3.player, ref)
+    core.stealing = false
+    if not ok then logInfo("[mwcriminal] steal standing failed: %s", tostring(err)) end
+end
+
 local function onInspectorKeyDown(e)
     if not config.enabled then return end
-    local bind = config.inspectorKey
-    if not bind or not bind.keyCode or e.keyCode ~= bind.keyCode then return end
-    if bind.isShiftDown and not e.isShiftDown then return end
-    if bind.isAltDown and not e.isAltDown then return end
-    if bind.isControlDown and not e.isControlDown then return end
+    if not pressed(config.inspectorKey, e) then return end
 
     local inspectorId = tes3ui.registerID("mwcriminal:DetectionInspector")
     local blacklistId = tes3ui.registerID("mwcriminal:BlacklistMenu")
@@ -448,7 +468,7 @@ local function onTargetChanged(e)
     local ref = e.current
     local t = ref and ref.object.objectType
     if config.enabled and config.lockedCrosshair and (t == tes3.objectType.door or t == tes3.objectType.container)
-        and tes3.getLocked({ reference = ref }) and not core.hasKey(ref) and not core.isBlacklisted(ref) then
+        and tes3.getLocked({ reference = ref }) and not core.hasKey(ref) then
         ei.registerColorOverride(1.0, 0.55, 0.1, 1.0, NAME, 900)
     else
         ei.deregisterColorOverride(NAME)
@@ -462,6 +482,7 @@ end
 
 local function onCellChanged(e)
     if core.invitedCell and not (e.cell and e.cell.id == core.invitedCell) then core.invitedCell = nil end
+    if core.knockPass and not (e.cell and core.knockPass.cells[e.cell.id]) then core.knockPass = nil end
     cancelPendingKnock()
     if opener and e.previousCell == opener.cell then restoreOpener() end
     applyEveningLocks()
@@ -508,6 +529,7 @@ event.register(tes3.event.initialized, function()
     event.register(tes3.event.uiActivated, onBookMenu, { filter = "MenuScroll" })
     event.register(tes3.event.detectSneak, onDetectSneak, { priority = 2000 })
     event.register(tes3.event.cellChanged, onCellChanged)
+    event.register(tes3.event.death, onDeath)
     event.register(tes3.event.activationTargetChanged, onFactionTarget, { priority = 1000 })
     core.wrapIntruder()                       -- an answered knock makes the player a guest Intruder leaves alone
     local ok, interop = pcall(require, "Essential Indicators.interop")
@@ -535,10 +557,15 @@ event.register(tes3.event.initialized, function()
     core.rebuildDetectionPlugins()
     if config.enabled then warnOverlaps() end
 end)
-event.register("keyDown", onInspectorKeyDown)
+event.register("keyDown", function(e)
+    onStealKeyDown(e)
+    onInspectorKeyDown(e)
+    onBlacklistKeyDown(e)
+end)
 event.register(tes3.event.loaded, function()
     opener = nil
     core.invitedCell = nil
+    core.knockPass = nil
     cancelPendingKnock()
     lastEvening = nil
     applyEveningLocks()

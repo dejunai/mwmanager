@@ -1,6 +1,6 @@
 --[[
     mwwarnsuppression
-    Author: dej (dejunai)
+    Author: MW Conflict Tools Team
 
     Combines and manages engine warning suppression features:
       1. Body Part Warnings: Suppresses repetitive "Not able to find <BodyPart> part in <Item>"

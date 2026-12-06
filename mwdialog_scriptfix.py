@@ -1,6 +1,11 @@
 """mwdialog_scriptfix.py - --scriptfix (was --soundfix, still accepted): scripts rewritten and recompiled with
 MWRecompile into 'mwdialog_check - MWScriptFix.esp' (was MWSoundFix.esp; the old file is removed on the next build).
-Two rules: sound loops (below), and AddItem/RemoveItem lines that name the script's own object (self_target).
+Three rules: sound loops (below); AddItem/RemoveItem lines that name the script's own object (self_target); and a
+conditional chain that opens with elseif, which becomes if (elseif_open: only an elseif that OPENS the conditional,
+never one that follows an endif that broke it; mwconditionals_data.json lists the fixed, the reported-only
+and the left cases for mwsuite's MCM). The
+Construction Set and MWRecompile compile an unmatched elseif as a statement that still uses the elseif opcode, so
+the first branch never runs.
 The MWSF_Epoch global and the mwsf* locals keep their names: saved games hold their values.
 
 Scripts that only start a sound while GetSoundPlaying says it isn't playing restart it every frame wherever the
@@ -373,6 +378,60 @@ def self_target(text, own):
     return nl.join(out), n
 
 
+ELSEIF_RE = re.compile(r"^(\s*)elseif\b", re.I)
+
+
+def _kw(code):
+    """The leading keyword of a script line (letters only: 'elseif(' and 'ElseIf' are 'elseif'), or ''."""
+    w = (code or "").strip().split(None, 1)
+    return re.match(r"[a-z]*", w[0].lower()).group(0) if w else ""
+
+
+def elseif_scan(text):
+    """(new text, fixed, left): the narrowed elseif_open rule. An 'elseif' becomes 'if' only when it OPENS a
+    conditional: no 'if' is open at its nesting level and no conditional has been closed at that level before it
+    (first conditional of the script, of a while body or of an if body). An 'elseif' that follows an 'endif' which
+    closed a chain (or a stray 'endif') is a dangling one: the 'endif' broke the conditional, and fixing the
+    'elseif' would make branches run that never ran, so it is left alone. fixed / left: [(1-based line, reason)]
+    with reason "opens" (fixed), "after_endif" or "unclosed" (left; a chain the rule opened that is never closed
+    leaves the whole script as it is). Indent, the rest of the line and the line ending are kept."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    out, fixed, left = [], [], []
+    stack = [{"kind": "root", "closed": False, "opened": False}]
+    for no, ln in enumerate(text.split(nl), 1):
+        kw = _kw(split_comment(ln)[0])
+        top = stack[-1]
+        if kw == "if":
+            stack.append({"kind": "if", "closed": False, "opened": False})
+        elif kw == "while":
+            stack.append({"kind": "while", "closed": False, "opened": False})
+        elif kw == "elseif" and top["kind"] != "if":
+            if top["closed"]:
+                left.append((no, "after_endif"))
+            else:
+                out.append(ELSEIF_RE.sub(r"\1if", ln, count=1))
+                fixed.append((no, "opens"))
+                stack.append({"kind": "if", "closed": False, "opened": True})
+                continue
+        elif kw == "endif":
+            if top["kind"] == "if":
+                stack.pop()
+            stack[-1]["closed"] = True          # a closed chain, or a stray endif that breaks the conditional
+        elif kw == "endwhile":
+            if top["kind"] == "while":
+                stack.pop()
+        out.append(ln)
+    if any(fr["opened"] for fr in stack):
+        return text, [], left + [(no, "unclosed") for no, _r in fixed]
+    return nl.join(out), fixed, left
+
+
+def elseif_open(text):
+    """(new text, count): each 'elseif' that opens a conditional becomes 'if' (see elseif_scan)."""
+    new, fixed, _left = elseif_scan(text)
+    return new, len(fixed)
+
+
 def script_owners(plugins):
     """{script id lower: {object ids lower}}: each object's last SCRI in load order, our patch left out. A script
     any script or dialogue result starts with StartScript is left out: it may run with no reference, or on
@@ -546,15 +605,64 @@ def run_mwrecompile(exe, data_dir, plugin, report, out=None):
 
 # ---------------------------------------------------------------------------------------------- the command
 
-def build(args, plugins, bsas, exe):
+CONDITIONALS_DATA = "mwconditionals_data.json"       # Data Files\\MWSE\\config\\, read by mwsuite's Conditionals MCM page
+COND_WHY = {
+    "opens": "an elseif opens the conditional (no if before it): made if",
+    "after_endif": "an elseif follows an endif that closed an earlier conditional: the endif breaks it, reported only",
+    "unclosed": "an elseif opens a conditional that is never closed with endif: left as is",
+    "gate": "its source doesn't recompile to the bytecode it ships with (stale source or a compiler difference): left as is",
+    "compile": "the rewritten script didn't compile: left as is",
+}
+
+
+COND_STATUS = {          # reason -> JSON status (after_endif is report-only: detected, never rewritten)
+    "opens": "fixed", "after_endif": "reported",
+    "unclosed": "left", "gate": "left", "compile": "left",
+}
+
+
+def conditional_entries(found, patched, skipped):
+    """The Conditionals data: (fixed, reported, left), each entry {script, plugin, status, reason, why, lines}, from
+    found {id: {owner, name, fixed, left}} (every script with an elseif that is not part of an open chain),
+    patched and skipped (build's results). after_endif is reported only. A rewrite the recompile gate or the
+    compiler stopped is left."""
+    buckets = {"fixed": [], "reported": [], "left": []}
+    for sid, f in sorted(found.items(), key=lambda kv: (kv[0].lower(), kv[1]["owner"].lower())):
+        hits = list(f["fixed"])
+        if hits and sid not in patched:
+            why = skipped.get(sid, (None, ""))[1]
+            code = "compile" if why.startswith("the rewritten script didn't compile") else "gate"
+            left_extra, hits = [(no, code) for no, _r in hits], []
+        else:
+            left_extra = []
+        for rows in (hits, sorted(f["left"] + left_extra)):
+            for reason in dict.fromkeys(r for _no, r in rows):
+                status = COND_STATUS[reason]
+                buckets[status].append({"script": f.get("name", sid), "plugin": f["owner"], "status": status,
+                                        "reason": reason, "why": COND_WHY[reason],
+                                        "lines": [no for no, r in rows if r == reason]})
+    return buckets["fixed"], buckets["reported"], buckets["left"]
+
+
+def build(args, plugins, bsas, exe, conditionals=None):
+    """build_scripts, and (conditionals: a list to fill) the Conditionals data:
+    [fixed entries, reported entries, left entries] (conditional_entries)."""
+    found = {}
+    result = _build(args, plugins, bsas, exe, found)
+    if conditionals is not None:
+        conditionals[:] = conditional_entries(found, result[2], result[3])
+    return result
+
+
+def _build(args, plugins, bsas, exe, found):
     """Scan, rewrite, gate and compile. Returns (records for the patch, masters, patched, skipped):
-    patched {id: info}, skipped {id: (owner, reason)}."""
+    patched {id: info}, skipped {id: (owner, reason)}. found (filled): the elseif cases of every script."""
     data_dir = os.path.abspath(args.data_dir)
     mode = getattr(args, "scriptfix_loop_mode", None) or "flag"
     lengths = SoundLengths(data_dir, plugins, bsas)
     scripts = winning_scripts(plugins)
     owners = script_owners(plugins)
-    plans, skipped, selfref = {}, {}, {}
+    plans, skipped, selfref, elseif_fixed = {}, {}, {}, {}
     for sid, (owner, raw, text) in scripts.items():
         low = text.lower()
         new, groups = text, []
@@ -571,7 +679,15 @@ def build(args, plugins, bsas, exe):
             new, n = self_target(new, next(iter(own)))
             if n:
                 selfref[sid] = n
-        if groups or selfref.get(sid):
+        new, el_fixed, el_left = elseif_scan(new)
+        if el_fixed:
+            elseif_fixed[sid] = len(el_fixed)
+        if el_fixed or el_left:        # line numbers from the source as shipped, not as the other rules rewrote it
+            _o, o_fixed, o_left = elseif_scan(text)
+            begin = re.search(r'^\s*begin\s+"?([^\s"]+)', text, re.I | re.M)
+            found[sid] = {"owner": owner, "name": begin.group(1) if begin else sid, "fixed": o_fixed if len(o_fixed) == len(el_fixed) else el_fixed,
+                          "left": o_left if len(o_left) == len(el_left) else el_left}
+        if groups or selfref.get(sid) or elseif_fixed.get(sid):
             plans[sid] = (owner, raw, new, groups)
     if not plans:
         return [], [], {}, skipped
@@ -606,7 +722,8 @@ def build(args, plugins, bsas, exe):
                 skipped[sid] = (owner, f"the rewritten script didn't compile ({status}): {msg}".strip())
                 continue
             records.append(compiled[sid])
-            patched[sid] = {"owner": owner, "groups": groups, "selfTarget": selfref.get(sid, 0)}
+            patched[sid] = {"owner": owner, "groups": groups, "selfTarget": selfref.get(sid, 0),
+                            "elseifOpen": elseif_fixed.get(sid, 0)}
     return records, masters, patched, skipped
 
 
@@ -621,6 +738,8 @@ def write_report(game_dir, patched, skipped, mode, dry_run):
                          for g in info["groups"])
         if info.get("selfTarget"):
             what = "; ".join(filter(None, [what, f"{info['selfTarget']} AddItem/RemoveItem on its own object made implicit"]))
+        if info.get("elseifOpen"):
+            what = "; ".join(filter(None, [what, f"{info['elseifOpen']} 'elseif' opening a chain made 'if'"]))
         lines.append(f"  {info['owner']}\t{sid}\t{what}")
     lines += ["", "LEFT AS THEY ARE (class X)"]
     for sid, (owner, why) in sorted(skipped.items(), key=lambda kv: (kv[1][0].lower(), kv[0])):
@@ -680,7 +799,8 @@ def run_scriptfix(args, plugins, bsas, standalone=True):
     dry = bool(args.dry_run or getattr(args, "scriptfix_report", False))
     sf_t0 = time.time()
     try:
-        records, masters, patched, skipped = build(args, plugins, bsas, exe)
+        conditionals = []
+        records, masters, patched, skipped = build(args, plugins, bsas, exe, conditionals)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
         print(f"  NOT built: {e}")
         return 2
@@ -693,12 +813,14 @@ def run_scriptfix(args, plugins, bsas, standalone=True):
     path = os.path.join(data_dir, SCRIPTFIX_NAME)
     data_path = os.path.join(data_dir, "MWSE", "config", DATA_JSON)
     if not patched:
-        return undo(args, quiet=True) or 1
+        code = undo(args, quiet=True) or 1
+        write_conditionals(data_dir, conditionals, "")      # after undo, which takes the old file out
+        return code
     for gone in retire_old(data_dir):
         print(f"  {gone}: removed (renamed to {SCRIPTFIX_NAME if gone == OLD_NAME else DATA_JSON})")
     import mwdialog_backup as MB
     st = os.stat(path) if os.path.exists(path) else None
-    desc = f"MWScriptFix: {len(patched)} scripts rewritten (sound loops, own-object targets); generated, do not edit"
+    desc = f"MWScriptFix: {len(patched)} scripts rewritten (sound loops, own-object targets, open elseif); generated, do not edit"
     payload = plugin_bytes(masters, records, desc)
     if st is None or read_plugin_bytes(path) != payload:
         if st:
@@ -718,7 +840,9 @@ def run_scriptfix(args, plugins, bsas, standalone=True):
                               "repairs": [("loop: " if g["kind"] == "loop" else "one-shot: ") + ", ".join(g["sounds"])
                                           + (f" (on {g['ref']})" if g["ref"] else "") for g in i["groups"]]
                               + ([f"AddItem/RemoveItem on its own object made implicit ({i['selfTarget']})"]
-                                 if i.get("selfTarget") else [])}
+                                 if i.get("selfTarget") else [])
+                              + ([f"'elseif' opening a chain made 'if' ({i['elseifOpen']})"]
+                                 if i.get("elseifOpen") else [])}
                         for sid, i in sorted(patched.items())},       # repairs: shown in its MCM page
             # left as they are, with the reason: mwsoundguard quotes it when one of them runs away, so a log line
             # says why the recompile didn't take it (and a stale patch shows as "built by older code")
@@ -728,12 +852,37 @@ def run_scriptfix(args, plugins, bsas, standalone=True):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     os.replace(tmp, data_path)
+    write_conditionals(data_dir, conditionals, SCRIPTFIX_NAME)
     moved = _load_order_with(args, True)
     print(f"  {SCRIPTFIX_NAME}: written ({len(records) - 1} script(s))" + ("; added to the load order" if moved else ""))
     print(f"  {DATA_JSON}: written for the mwscriptfix MWSE helper")
     print(f"[{int(time.time() - sf_t0)}s] Script-fix patch: {len(patched)} script(s) rewritten, "
           f"{len(skipped)} left as they are")
     return 0
+
+
+def write_conditionals(data_dir, conditionals, plugin):
+    """Data Files\\MWSE\\config\\mwconditionals_data.json for mwsuite's Conditionals MCM page: every script with an
+    elseif that is not part of an open chain, as fixed, reported or left, each with plugin, script id, status,
+    lines and a plain reason (ASCII). after_endif is reported only (detected, never rewritten). Written atomically,
+    like the suite's other data files; removed with --scriptfix-undo."""
+    fixed, reported, left = conditionals if conditionals else ([], [], [])
+    path = os.path.join(data_dir, "MWSE", "config", CONDITIONALS_DATA)
+    if not fixed and not reported and not left:
+        if os.path.exists(path):
+            os.remove(path)
+        return 0
+    payload = {"version": 1, "generated": time.strftime("%Y-%m-%d %H:%M:%S"), "plugin": plugin,
+               "counts": {"fixed": len(fixed), "reported": len(reported), "left": len(left)},
+               "fixed": fixed, "reported": reported, "left": left, "code": _code_digest()}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=True, indent=1)
+    os.replace(tmp, path)
+    print(f"  {CONDITIONALS_DATA}: {len(fixed)} fixed, {len(reported)} reported, {len(left)} left as they are "
+          f"(for mwsuite's Conditionals page)")
+    return len(fixed) + len(reported) + len(left)
 
 
 def retire_old(data_dir):
@@ -769,6 +918,10 @@ def undo(args, quiet=False):
     if os.path.exists(data_path):
         os.remove(data_path)
         done.append(DATA_JSON)
+    cond_path = os.path.join(data_dir, "MWSE", "config", CONDITIONALS_DATA)
+    if os.path.exists(cond_path):
+        os.remove(cond_path)
+        done.append(CONDITIONALS_DATA)
     done += retire_old(data_dir)
     if _load_order_with(args, False):
         done.append("its load-order entry")

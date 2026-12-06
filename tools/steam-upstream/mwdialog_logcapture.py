@@ -1,7 +1,7 @@
 """mwdialog_logcapture.py - mwdialog_check --play --capture-logs.
 
-When the game exits (normally or by crashing), copies its logs to conflict-tools\\reports\\log-captures\\<stamp>[-crash]\\,
-so starting it again can't overwrite the logs that explain a crash. --play starts a hidden watcher (this file with
+When Morrowind closes, archives the game's logs to conflict-tools\\reports\\log-captures\\<stamp>[-crash]\\,
+so the next launch does not overwrite them. --play starts a hidden watcher (this file with
 --watch) right after the game; the watcher only waits for the game to exit, it never touches it.
 
 Copied: MWSE.log, Data Files\\MWSE\\logs\\, Warnings.txt, the MGE XE / mgeHost64 / d3d / MSOC logs, Morrowind.ini, and

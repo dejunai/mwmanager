@@ -1,6 +1,7 @@
 [package]
 name = "mwsuite"
 description = "Module search path for MW Conflict Tools."
+authors = ["MW Conflict Tools Team"]
 
 [tools.mwse]
 lua-mod = "mwsuite"

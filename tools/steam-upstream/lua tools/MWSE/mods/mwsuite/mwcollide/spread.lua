@@ -114,4 +114,37 @@ function spread.findSpot(item, other, near, surfaceAt, roomAt)
     return nil
 end
 
+-- the MCM lists from mwcollide_data.json: (doubled cells, nudged cells), each { cellKey = { entry, ... } }.
+-- Nudged = data.spread, the list "Move clipping items aside" works from; a doubled entry whose object and spot
+-- (rounded, as main.lua's startKey) is also in data.spread is listed only as nudged.
+function spread.splitLists(data)
+    local function key(cell, id, p)
+        return string.format("%s|%s|%d|%d|%d", cell:lower(), id:lower(), math.floor(p[1] + 0.5),
+            math.floor(p[2] + 0.5), math.floor(p[3] + 0.5))
+    end
+    local function valid(e)
+        return type(e) == "table" and type(e.id) == "string" and type(e.pos) == "table" and #e.pos >= 3
+    end
+    local function each(t) return pairs(type(data) == "table" and type(data[t]) == "table" and data[t] or {}) end
+    local nudged, taken, doubled = {}, {}, {}
+    for cell, list in each("spread") do
+        for _, e in ipairs(type(list) == "table" and list or {}) do
+            if valid(e) then
+                nudged[cell] = nudged[cell] or {}
+                table.insert(nudged[cell], e)
+                taken[key(cell, e.id, e.pos)] = true
+            end
+        end
+    end
+    for cell, list in each("cells") do
+        for _, e in ipairs(type(list) == "table" and list or {}) do
+            if valid(e) and not taken[key(cell, e.id, e.pos)] then
+                doubled[cell] = doubled[cell] or {}
+                table.insert(doubled[cell], e)
+            end
+        end
+    end
+    return doubled, nudged
+end
+
 return spread

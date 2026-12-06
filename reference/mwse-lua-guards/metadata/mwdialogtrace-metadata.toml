@@ -2,7 +2,7 @@
 name = "mwdialogtrace"
 version = "1.0.2"
 description = "Read-only dialogue trace, off by default: logs which reply each lookup picks (why, topic, INFO id, plugin), whether each reply's result script runs, is blocked or is skipped, and the choice-button count after each update, to MWSE\\logs\\mwdialogtrace.log."
-authors = ["dej (dejunai)"]
+authors = ["MW Conflict Tools Team"]
 
 [tools.mwse]
 lua-mod = "mwsuite.mwdialogtrace"

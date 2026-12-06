@@ -71,3 +71,20 @@ def test_inside_a_huge_mostly_empty_box_is_not_clipping():
     check(not s.clips(bread, box(-200, -5, -100, 200, 15, 100)), "inside a wall of ivy's box: not clipping")
     check(not s.clips(bread, box(9, 9, 9, 30, 30, 30)), "a corner touching: not clipping")
     """)
+
+
+def test_mcm_lists_split_nudged_items_from_doubled_objects():
+    run("""
+    local data = { cells = {
+        ["dark room"] = { { id = "Crate_01", pos = { 10, 20, 30 }, from = "A.esp" },
+                          { id = "helm_01", pos = { 1, 2, 3 }, from = "A.esp" } },
+        ["#1,2"] = { { id = "rock", pos = { 0, 0, 0 }, from = "B.esp" } } },
+      spread = { ["dark room"] = { { id = "HELM_01", pos = { 1.2, 2.4, 2.6 }, from = "A.esp",
+                                     near = "anvil", nearPos = { 0, 0, 0 }, nearFrom = "C.esp" } } } }
+    local doubled, nudged = s.splitLists(data)
+    check(#doubled["dark room"] == 1 and doubled["dark room"][1].id == "Crate_01", "the nudged helm left the doubled list")
+    check(#doubled["#1,2"] == 1, "other cells kept")
+    check(#nudged["dark room"] == 1 and nudged["dark room"][1].near == "anvil", "the helm is on the nudged list")
+    local d2, n2 = s.splitLists({ cells = data.cells })
+    check(#d2["dark room"] == 2 and next(n2) == nil, "no spread: everything stays doubled")
+    """)

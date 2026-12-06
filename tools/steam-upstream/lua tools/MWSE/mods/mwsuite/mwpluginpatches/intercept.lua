@@ -34,7 +34,7 @@
     Handler rules must be in place before the target registers (mwpluginpatches loads at
     load-priority 4500, before plain main.lua mods).
 
-    Both helpers return true when the intercept is in place. By dej (dejunai).
+    Both helpers return true when the intercept is in place. By MW Conflict Tools Team.
 ]]
 
 local logInfo = require("suitelog").info

@@ -126,19 +126,19 @@ def read_plugin_bytes(path):
     with _READ_CACHE_LOCK:
         hit = _READ_CACHE.get(key)
         if hit is not None and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
-            _READ_CACHE.move_to_end(key)
             return hit[2]
     with open(path, "rb") as f:
         data = f.read()
     with _READ_CACHE_LOCK:
-        previous = _READ_CACHE.get(key)
+        previous = _READ_CACHE.pop(key, None)
         if previous is not None:
             _READ_CACHE_BYTES -= len(previous[2])
-        _READ_CACHE[key] = (st.st_size, st.st_mtime_ns, data)
-        _READ_CACHE_BYTES += len(data)
-        while _READ_CACHE_BYTES > _READ_CACHE_MAX and len(_READ_CACHE) > 1:
-            _, (_, _, evicted) = _READ_CACHE.popitem(last=False)
-            _READ_CACHE_BYTES -= len(evicted)
+        # no eviction: every pass reads the plugins in load order, so dropping the oldest to make room drops each
+        # file just before the next pass wants it (no hits at all once the load order is bigger than the cap);
+        # kept until full, the first files read (the big masters) are hits on every later pass
+        if _READ_CACHE_BYTES + len(data) <= _READ_CACHE_MAX:
+            _READ_CACHE[key] = (st.st_size, st.st_mtime_ns, data)
+            _READ_CACHE_BYTES += len(data)
     return data
 
 

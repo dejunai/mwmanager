@@ -15,7 +15,7 @@ local logInfo = require("suitelog").info
 -- active set, or on an interior transition. Extra lights are unlinked from
 -- the nodes they light before they are detached. deleteDynamicLightAttachment
 -- is never called with true: MWSE dereferences light->parentNode with no null
--- check, and pcall cannot catch that access violation. By dej (dejunai).
+-- check, and pcall cannot catch that access violation. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

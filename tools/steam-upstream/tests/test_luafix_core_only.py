@@ -336,3 +336,11 @@ def test_cli_rejects_combinations_that_make_no_sense(cli):
         with pytest.raises(SystemExit) as e:
             lf.main(argv)
         assert e.value.code == 2
+
+def test_a_file_fixed_without_a_header_says_already_fixed(tmp_path):
+    """Every part of the fix is there (a hand repair the rule was made from): still no-match, but not blamed
+    on its owner changing the file."""
+    fixed = paged()
+    assert one(Game(tmp_path / "a", text=fixed).run()).reason.startswith("already fixed")
+    other = one(Game(tmp_path / "b", text=b"-- upstream rewrote this page\nlocal x = 1\n").run())
+    assert other.status == "no-match" and "changed it" in other.reason

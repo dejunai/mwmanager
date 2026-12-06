@@ -161,6 +161,20 @@ print("ok")
 """)
 
 
+def test_second_load_in_a_session_restarts_the_count():
+    run(r"""
+assert(patch.init())
+charGen.value = -1
+trigger("loaded")
+assert(armed())
+for _, t in ipairs(timers) do t.cancelled = true end   -- a load clears simulate timers
+trigger("loaded")
+assert(armed(), "the count runs again after the second load")
+tickCount(10)
+assert(tes3.player.data.mwpluginpatches_jiub.secondsSinceCensus == 10)
+print("ok")
+""")
+
 def test_left_alone_when_off_or_fnf_missing():
     run(r"""
 assert(patch.init() == false)

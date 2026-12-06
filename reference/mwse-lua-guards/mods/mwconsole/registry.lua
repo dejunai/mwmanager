@@ -225,6 +225,8 @@ function registry.dispatch(text, context, io)
     local out = io.print or function() end
     local name, words = parser.split(text)
     if not name then return false end
+    -- the plain console (no UI Expansion) runs mwscript: a vanilla function name there is the game's
+    if io.vanillaConsole and sigs.isVanilla(name) then return false end
     local e = registry.resolve(name)
     if not e then return false end
     if context == "mwscript" then

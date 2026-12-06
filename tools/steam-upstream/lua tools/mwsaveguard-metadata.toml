@@ -1,6 +1,7 @@
 [package]
 name = "mwsaveguard"
 description = "Guards against save corruption on load and prevents save crashes by enforcing a world settling delay. A save blocked mid-travel by Immersive Travel is logged with a note that travel was happening and is left to pass without a retry notice."
+authors = ["MW Conflict Tools Team"]
 
 [tools.mwse]
 lua-mod = "mwsuite.mwsaveguard"

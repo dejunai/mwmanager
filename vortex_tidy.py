@@ -907,6 +907,26 @@ def read_mwse_version(game_dir):
         return ""
 
 
+MWSE_SEEN = "vortex_tidy_mwse_version.txt"   # mwse-version.txt as it was when tidy last made sure of the core patches
+
+
+def mwse_core_due(game_dir):
+    """(due, old, new): mwse-version.txt differs from the one tidy last patched the core against - MWSE was
+    updated outside --after-mwse-update (MWSE-Update.exe run by hand), so the core patches may be gone."""
+    new = read_mwse_version(game_dir)
+    try:
+        with open(MP.state_path(game_dir, MWSE_SEEN), encoding="utf-8") as f:
+            old = f.read().strip()
+    except OSError:
+        old = ""
+    return bool(new) and new != old, old, new
+
+
+def remember_mwse_version(game_dir):
+    """Record mwse-version.txt as patched (after the core patches came back clean)."""
+    PF.write_atomic(MP.state_path(game_dir, MWSE_SEEN), read_mwse_version(game_dir) + "\n")
+
+
 def mwse_update_outcome(returncode, version_before, version_after):
     """("updated" | "failed" | "no-update", reason) for one run of MWSE-Update.exe (see the rule above)."""
     if returncode is None:
@@ -976,7 +996,10 @@ def tidy_after_mwse_update(returncode, version_before, game_dir=None, log=print)
         log(f"Tidy after the MWSE updater: skipped, {reason}.")
         return outcome, reason, None
     log(f"Tidy after the MWSE updater: {reason}; re-applying MWSE core patches (luafix --core-only).")
-    return outcome, reason, reapply_mwse_core(game, log=log)
+    rc = reapply_mwse_core(game, log=log)
+    if rc == 0:
+        remember_mwse_version(game)
+    return outcome, reason, rc
 
 
 def converter_argv(mod_dir, mode, result_json, dry_run=False):
@@ -3050,8 +3073,8 @@ def lua_check(args):
     # straight into Data Files, and nothing in Data Files is touched before deploy (mwdialog_staged): that copy
     # is left to the deploy step (mwdialog_luafix.py --core-only), and the plan says so.
     if os.path.isdir(os.path.join(data_dir.data_dir or "", "MWSE")):
-        print("  MWSE core in Data Files: not checked or patched before deploy (KB3/KB4 core repairs are done at "
-              "deploy: mwdialog_luafix.py --core-only)")
+        print("  MWSE core in Data Files: not checked here; --apply re-applies its patches (luafix --core-only) "
+              "whenever mwse-version.txt changes")
     n_ok = sum(1 for _d, r in reps for e in r.files.values() if e.get("patch") and e["patch"]["ok"])
     print("\n".join(out[:300]))
     if len(out) > 300:
@@ -4312,7 +4335,11 @@ def plan_main(args):
     PF.write_atomic(PLAN, text)
     print("\n".join(summary_lines(args, moves, lres, ares)))
     print(f"\nFull plan: {PLAN}")
-    if moves or REVIEW or CONVERT or (lres and lres["n_ok"]) or assets_pending(ares):
+    due, old, new = mwse_core_due(HERE)
+    if due:
+        print(f"\nMWSE was updated ({old[:12] or 'not seen before'} -> {new[:12]}): --apply re-applies the MWSE "
+              f"core patches (luafix --core-only).")
+    if moves or REVIEW or CONVERT or (lres and lres["n_ok"]) or assets_pending(ares) or due:
         print("\nNothing changed. Review the plan, run again with --apply, then Deploy in Vortex.")
     else:
         print("\nNothing to fix.")
@@ -4330,10 +4357,18 @@ def apply_main(args):
         reconcile_intent(pend)
         print("\nNothing else was done this run: run vortex_tidy again to plan, review, then --apply.")
         return 1
+    core_rc = None
+    if mwse_core_due(HERE)[0]:                        # not a plan line: the core is MWSE's, written at its update
+        print("\nMWSE was updated: re-applying MWSE core patches (luafix --core-only).")
+        core_rc = reapply_mwse_core(HERE)
+        if core_rc == 0:
+            remember_mwse_version(HERE)
     reviewed = PF.read(PLAN)
     parts = [LUA_HEAD] if args.lua_only else \
         ["moves"] + ([] if args.no_lua else [LUA_HEAD]) + ([] if args.no_assets else [ASSET_HEAD])
     if PF.state(PLAN) != "pending" or not PF.has_any_actions(reviewed, parts):
+        if core_rc is not None:                       # the core patches were all there was to do
+            return core_rc
         print(PF.no_plan_message(PLAN, "vortex_tidy.py" + (" --lua-only" if args.lua_only else "")))
         return 2
     text, parts, moves, lres, ares = fresh_plan(args)

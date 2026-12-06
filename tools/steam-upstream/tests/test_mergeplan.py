@@ -74,3 +74,24 @@ def test_shared_leveled_list_leaves_the_later_plugin_out(tmp_path):
                         ("M.esp", [misc("m")])])
     assert "L2.esp" not in {n for g in groups(p) for n in g}
     assert "L1.esp" in p["left_out"]["L2.esp"]
+
+
+def test_a_planned_group_merges_with_the_merge_command(tmp_path):
+    """--merge-plan only recommends; the user runs --merge on a group. The two must fit together."""
+    from conftest import m
+    df = tmp_path / "Morrowind" / "Data Files"
+    df.mkdir(parents=True)
+    (df.parent / "Morrowind.ini").write_text("[Game Files]\n")
+    plugin(str(df / "Morrowind.esm"), [], [misc("shared")])
+    mw = [("Morrowind.esm", (df / "Morrowind.esm").stat().st_size)]
+    for n in ("A.esp", "B.esp"):
+        plugin(str(df / n), mw, [misc(n[0].lower())])
+    order = [(n, str(df / n)) for n in ("Morrowind.esm", "A.esp", "B.esp")]
+    (g,) = mp.recommend(order, str(df), str(df.parent))["groups"]
+    out = df / "Merged.esp"
+    rc = m.main([str(df), "--plugins", "Morrowind.esm", *g["inputs"], "--no-vortex", "--no-archive-lookup",
+                 "--merge", str(out), *[str(df / n) for n in g["inputs"]], "--merge-all", "--yes",
+                 "--fix-log", str(df.parent / "log")])
+    assert rc in (0, None) and out.exists()
+    data = out.read_bytes()
+    assert b"a\x00" in data and b"b\x00" in data

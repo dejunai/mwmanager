@@ -2,7 +2,7 @@
 local logInfo = require("suitelog").info
 -- Party Alchemy shows a "Switched to module: [...]" debug message on initialized, at the main menu, every
 -- start. Only that message, and only from Party Alchemy's main.lua, is held back. Replaces an old hand edit
--- of partyAlchemy\main.lua; that file stays as released. By dej (dejunai).
+-- of partyAlchemy\main.lua; that file stays as released. By MW Conflict Tools Team.
 -- The message only comes from Party Alchemy's initialized handler, so the rule is taken off again once every
 -- initialized handler has run: nothing of it stays for the rest of the session.
 

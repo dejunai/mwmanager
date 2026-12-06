@@ -2,7 +2,7 @@
 local logInfo = require("suitelog").info
 -- Watch the Skies: if its metadata file is missing, util.metadataMissing() shows a message and then throws,
 -- which stops the mod starting. That throw is logged instead and the mod keeps going. Replaces an old
--- hand edit of tew\Watch the Skies\util.lua; that file stays as released. By dej (dejunai).
+-- hand edit of tew\Watch the Skies\util.lua; that file stays as released. By MW Conflict Tools Team.
 -- Watch the Skies only calls it from its initialized handler, so the guard is taken off again once every
 -- initialized handler has run: nothing of it stays for the rest of the session.
 

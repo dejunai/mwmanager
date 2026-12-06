@@ -8,7 +8,7 @@ local logInfo = require("suitelog").info
 -- spell" helper skips diseases for this reason.
 -- Here, around Enchanting Realism's handler (same event, one priority on each side), any spell it gave that isn't
 -- cast (a disease, ability, curse or blight takes effect just by being had) is taken back at once, before it can
--- act. The castable ones stay for the menu, as Enchanting Realism means. Its files are not edited. By dej (dejunai).
+-- act. The castable ones stay for the menu, as Enchanting Realism means. Its files are not edited. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

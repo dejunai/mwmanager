@@ -408,7 +408,7 @@ def test_M10_read_cache_notices_a_changed_file(tmp_path):
     assert m.read_plugin_bytes(str(p)) == tes3(count=1) + misc("x")
 
 
-def test_plugin_read_cache_tracks_replacement_eviction_and_clear(tmp_path, monkeypatch):
+def test_plugin_read_cache_tracks_replacement_fill_and_clear(tmp_path, monkeypatch):
     import mwdialog_tes3 as T
 
     monkeypatch.setattr(T, "_READ_CACHE_MAX", 8)
@@ -424,14 +424,36 @@ def test_plugin_read_cache_tracks_replacement_eviction_and_clear(tmp_path, monke
 
     T.forget_cached(b)
     assert T._READ_CACHE_BYTES == 4
-    T.read_plugin_bytes(c)
-    assert T._READ_CACHE_BYTES == 5
+    assert T.read_plugin_bytes(c) == b"ccccc"        # doesn't fit beside a: read, not cached; a stays
+    assert T._READ_CACHE_BYTES == 4
     assert len(T._READ_CACHE) == 1
 
-    c.write_bytes(b"x" * 9)
+    a.write_bytes(b"x" * 9)                           # changed and now too big: the stale copy goes too
+    assert T.read_plugin_bytes(a) == b"x" * 9
+    assert T._READ_CACHE_BYTES == 0
     T.read_plugin_bytes(c)
-    assert T._READ_CACHE_BYTES == 9
-    assert len(T._READ_CACHE) == 1
+    assert T._READ_CACHE_BYTES == 5
+    T.clear_read_cache()
+    assert T._READ_CACHE_BYTES == 0
+    assert not T._READ_CACHE
+
+
+def test_plugin_read_cache_hits_on_repeated_passes_bigger_than_the_cap(tmp_path, monkeypatch):
+    """--full reads the whole load order in the same order step after step: with more plugins than fit,
+    the first ones read stay cached and are hits on the next pass (an LRU had none)."""
+    import builtins
+    import mwdialog_tes3 as T
+
+    monkeypatch.setattr(T, "_READ_CACHE_MAX", 8)
+    paths = [tmp_path / f"{n}.esp" for n in "abcd"]
+    for p in paths:
+        p.write_bytes(b"xxx")
+    opened = []
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda f, *a, **k: (opened.append(os.path.basename(f)), real_open(f, *a, **k))[1])
+    for _pass in range(3):
+        assert [T.read_plugin_bytes(p) for p in paths] == [b"xxx"] * 4
+    assert opened == ["a.esp", "b.esp", "c.esp", "d.esp"] + ["c.esp", "d.esp"] * 2
     T.clear_read_cache()
     assert T._READ_CACHE_BYTES == 0
     assert not T._READ_CACHE

@@ -163,9 +163,12 @@ function door(dest, opts)
     owner = opts.owner, access = opts.access, locked = opts.locked, data = {}, position = vec(0, 0, 0),
     lockNode = opts.key and { key = { id = opts.key } } or nil }
 end
+local itemSeq = 0
 function item(type, opts)
   opts = opts or {}
-  return { object = { id = opts.id or "thing", name = "Thing", objectType = type, type = opts.bookType, text = opts.text,
+  itemSeq = itemSeq + 1
+  -- unique default ids: plainpaper caches the blank-sheet result per book id
+  return { object = { id = opts.id or ("thing_" .. itemSeq), name = "Thing", objectType = type, type = opts.bookType, text = opts.text,
     value = 5 }, owner = opts.owner, cell = town, position = vec(0, 0, 0), data = {}, itemData = "data",
     delete = function(self) self.deleted = true end }
 end
@@ -350,15 +353,30 @@ fireKnock()
 local corpse = npc("victim", { dead = true })
 local deadHome = door(cell("Balmora, Victim House", true), { owner = corpse.object, locked = true })
 hour(21)
-check(activate(deadHome) == nil and not deadHome.locked, "a dead owner's home is unlocked, even a plugin lock")
+config.knocking = false
+activate(deadHome)
+check(deadHome.locked and not deadHome.data.mwcriminalLocked, "a plugin lock on a dead owner's door is left alone")
+local oursDead = door(cell("Balmora, Victim House Two", true), { owner = corpse.object, locked = true })
+oursDead.data.mwcriminalLocked = true
+check(activate(oursDead) == nil and not oursDead.locked and not oursDead.data.mwcriminalLocked,
+  "a lock mwcriminal placed on a dead owner's door is removed")
 
 tes3.player.data = {}
 local wiped = cell("Balmora, Wiped House", true, { npc("w1", { dead = true }), npc("w2", { dead = true }) })
-local wipedDoor = door(wiped, { locked = true })
+local wipedDoor = door(wiped)
 hour(23)
-check(activate(wipedDoor) == nil and not wipedDoor.locked, "no owner on the door, everyone inside dead: no one locks it")
+check(activate(wipedDoor) == nil and not wipedDoor.locked, "no owner on the door, everyone inside dead: it is not night-locked")
+local wipedPlugin = door(wiped, { locked = true })
+activate(wipedPlugin)
+check(wipedPlugin.locked and not wipedPlugin.data.mwcriminalLocked, "an ESP lock on a dead household is left alone")
+local wipedOurs = door(wiped, { locked = true })
+wipedOurs.data.mwcriminalLocked = true
+check(activate(wipedOurs) == nil and not wipedOurs.locked and not wipedOurs.data.mwcriminalLocked,
+  "mwcriminal's own lock on a dead household is removed")
 wiped.actors = {}                            -- the interior is no longer in memory
-check(activate(wipedDoor) == nil and not wipedDoor.locked, "remembered once seen: still open")
+local later = door(wiped)
+check(activate(later) == nil and not later.locked, "remembered once seen: still not night-locked")
+config.knocking = true
 local lived = door(cell("Balmora, Lived House", true, { npc("l1", { dead = true }), npc("l2") }))
 check(activate(lived) == false and lived.locked, "one resident still alive: it locks")
 fireKnock()
@@ -405,10 +423,16 @@ local rule = { blacklist = { ["Vivec, Guild Tower"] = true }, startTrespass = 23
 core.intruder = { match = function(id) return id:find("Tower", 1, true) ~= nil end, config = rule }
 
 local hallTower = door(cell("Vivec, Hall Tower", true, { npc("mage") }))   -- "hall": public to mwcriminal alone
+hour(23)
+check(activate(hallTower) == nil and not hallTower.locked,
+  "passthrough off: a public-named place stays open even if Intruder would call it private")
+
+config.useIntruderHours = true
 hour(21)
 check(activate(hallTower) == nil and not hallTower.locked, "before Intruder's hours a public-named place stays open")
 hour(23)
-check(activate(hallTower) == false and hallTower.locked, "in Intruder's hours a place it calls private is locked")
+check(activate(hallTower) == false and hallTower.locked,
+  "passthrough on: locked exactly when Intruder would call entering trespassing")
 hour(9)
 check(activate(hallTower) == nil and not hallTower.locked, "and opened again by day")
 
@@ -419,7 +443,10 @@ local inner = door(cell("Vivec, Mage Tower", true, { npc("m") }), { from = cell(
 check(activate(inner) == nil and not inner.locked, "never locks the player in a home, even where Intruder would")
 local owner = npc("ra'virr")
 local mine = door(cell("Vivec, Ra'Virr Tower", true, { owner }), { owner = owner.object, access = true })
-check(activate(mine) == nil and not mine.locked, "access still opens it")
+check(activate(mine) == false and mine.locked, "passthrough on: access does not override Intruder's trespass lock")
+config.useIntruderHours = false
+local accessOff = door(cell("Vivec, Ra'Virr Tower Two", true, { owner }), { owner = owner.object, access = true })
+check(activate(accessOff) == nil and not accessOff.locked, "passthrough off: access still opens it")
 
 -- "Lock doors on Intruder's hours": its trespass hours replace ours (23-6 locks 23:00 to 07:00)
 config.openHour, config.closeHour = 7, 19
@@ -441,6 +468,198 @@ local plain = door(cell("Vivec, Hall Tower Two", true, { npc("x") }))
 check(activate(plain) == nil and not plain.locked, "without Intruder a public-named place is left open")
 hour(9)
 ''')
+
+
+def test_lock_blacklist_refresh_and_intruder_passthrough():
+    run(r"""
+local core = require("mwcriminal.core")
+local function blacklistKey(ref)
+  tes3.getPlayerTarget = function() return ref end
+  handlers.keyDown({ keyCode = tes3.scanCode.k, isShiftDown = true })
+end
+config.knocking = false
+
+-- a blacklisted unowned shop door is not locked at night (it would lock without the blacklist)
+local shop = cell("Balmora, Unowned Shop", true, { npc("clerk") })
+local shopDoor = door(shop)
+hour(23)
+check(activate(shopDoor) == false and shopDoor.locked and shopDoor.data.mwcriminalLocked,
+  "fallback: an unowned occupied shop locks at night")
+blacklistKey(shopDoor)
+check(not shopDoor.locked and not shopDoor.data.mwcriminalLocked,
+  "adding to the blacklist unlocks a lock mwcriminal placed, at once")
+local refKey
+for k in pairs(config.blacklist) do if k:find("^ref:") then refKey = k end end
+check(refKey ~= nil, "the shop door was stored under a ref: key")
+
+-- already flagged, then listed under an obj: key: the cell-load path unlocks it
+local flagged = door(shop)
+flagged.object.id = "Ex_De_Shack_Door"
+flagged.locked = true
+flagged.data.mwcriminalLocked = true
+config.blacklist["obj:ex_de_shack_door"] = "Door"
+town.actors = { flagged }
+tes3.getActiveCells = function() return { town } end
+tes3.player.cell = town
+handlers.cellChanged({ cell = town })
+check(not flagged.locked and not flagged.data.mwcriminalLocked,
+  "cell-load path: a saved mwcriminalLocked blacklisted door unlocks and the flag clears")
+
+-- an ESP lock without the flag stays locked (and is not made legal to pick)
+local esp = door(shop, { locked = true })
+esp.object.id = "Ex_De_Shack_Door"
+check(core.isBlacklisted(esp), "the obj: key also matches this placed door")
+hour(23)
+activate(esp)
+check(esp.locked and not esp.data.mwcriminalLocked, "an ESP lock without the flag stays locked")
+check(activate(esp) == false, "a blacklisted ESP lock is not made legal to pick")
+sneak(true)
+check(activate(esp) == nil and esp.locked, "sneaking still reaches lockpicking on a blacklisted ESP lock")
+sneak(false)
+
+-- removing the entry relocks the shop door if the rule still says lock
+config.blacklist[refKey] = nil
+core.refreshLoadedCellLocks()
+-- shopDoor is not in town.actors; apply the door itself after the list change
+core.applyEveningDoor(shopDoor, tes3.worldController.hour.value)
+check(shopDoor.locked and shopDoor.data.mwcriminalLocked,
+  "removing the blacklist entry relocks the door if the evening rule still says lock")
+town.actors = { shopDoor }
+config.blacklist[refKey] = "shop"
+core.refreshLoadedCellLocks()
+check(not shopDoor.locked and not shopDoor.data.mwcriminalLocked,
+  "refresh on the loaded cells unlocks a blacklisted door we had locked")
+config.blacklist = {}
+tes3.getActiveCells = nil
+tes3.player.cell = town
+
+-- Intruder present, passthrough on: lock exactly when trespass is true
+local rule = { blacklist = {}, startTrespass = 23, endTrespass = 6 }
+core.intruder = { match = function(id) return id:find("Shack", 1, true) ~= nil end, config = rule }
+config.useIntruderHours = true
+local mineShack = cell("Abaesen-Pulu Egg Mine, Shack", true)
+local shackDoor = door(mineShack)
+shackDoor.object.id = "Ex_De_Shack_Door"
+hour(23)
+check(core.intruderTrespass(mineShack, 23) == true, "Intruder's check calls entering the mine shack trespassing")
+check(activate(shackDoor) == false and shackDoor.locked and shackDoor.data.mwcriminalLocked,
+  "passthrough on: trespassing true locks, even when SKIP_NAMES would have left a mine open")
+hour(12)
+check(core.intruderTrespass(mineShack, 12) == false, "by day Intruder does not call it trespassing")
+core.applyEveningDoor(shackDoor, 12)
+check(not shackDoor.locked and not shackDoor.data.mwcriminalLocked, "passthrough on: trespassing false unlocks our lock")
+hour(23)
+core.applyEveningDoor(shackDoor, 23)
+check(shackDoor.locked, "night again: trespassing true locks")
+blacklistKey(shackDoor)
+check(not shackDoor.locked and not shackDoor.data.mwcriminalLocked,
+  "a blacklisted door does not lock even if Intruder would call entering trespassing")
+
+-- passthrough off, Intruder still present: own SKIP_NAMES rule, no trespass overlay
+config.useIntruderHours = false
+config.blacklist = {}
+local mine2 = door(cell("Abaesen-Pulu Egg Mine, Shack Two", true))
+hour(23)
+check(activate(mine2) == nil and not mine2.locked,
+  "passthrough off: SKIP_NAMES mine is not locked, even if Intruder would match Shack")
+local home = door(cell("Balmora, Some House", true, { npc("owner") }))
+check(activate(home) == false and home.locked, "passthrough off: mwcriminal's own evening rule still locks a home")
+
+-- Intruder absent: same own-rule fallback
+core.intruder = false
+config.useIntruderHours = true   -- switch on but no rule to read
+check(core.usingIntruderHours() == false, "the switch does nothing without Intruder's rule")
+local home2 = door(cell("Balmora, Other House", true, { npc("owner2") }))
+check(activate(home2) == false and home2.locked, "Intruder absent: the previous evening-lock rules apply")
+config.useIntruderHours = false
+""")
+
+
+
+
+def test_dead_owner_does_not_night_lock():
+    run(r"""
+local core = require("mwcriminal.core")
+config.knocking = false
+
+-- Intruder passthrough on: a Shack still must not lock if the household is dead (Foryn Gilnith)
+local rule = { blacklist = {}, startTrespass = 23, endTrespass = 6 }
+core.intruder = { match = function(id) return id:find("Shack", 1, true) ~= nil end, config = rule }
+config.useIntruderHours = true
+local foryn = npc("foryn gilnith", { dead = true })
+local shack = cell("Seyda Neen, Foryn Gilnith's Shack", true, { foryn })
+local shackDoor = door(shack)
+shackDoor.object.id = "Ex_De_Shack_Door"
+hour(23)
+check(core.intruderTrespass(shack, 23) == true, "Intruder would call entering the shack trespassing")
+check(core.nightLockOwnerGone(shackDoor) == true, "the unowned door's destination household is dead")
+check(activate(shackDoor) == nil and not shackDoor.locked,
+  "passthrough on: a dead household is not night-locked, even when Intruder would match Shack")
+local flagged = door(shack, { locked = true })
+flagged.data.mwcriminalLocked = true
+check(activate(flagged) == nil and not flagged.locked and not flagged.data.mwcriminalLocked,
+  "passthrough on: a lock we placed is removed when the owner is dead")
+local esp = door(shack, { locked = true })
+activate(esp)
+check(esp.locked and not esp.data.mwcriminalLocked, "passthrough on: an ESP lock is left alone")
+
+-- living resident still locks under Intruder
+local living = npc("fine-mouth")
+local liveShack = cell("Seyda Neen, Fine-Mouth's Shack", true, { living })
+local liveDoor = door(liveShack)
+hour(23)
+check(activate(liveDoor) == false and liveDoor.locked and liveDoor.data.mwcriminalLocked,
+  "passthrough on: a living resident's shack still locks when Intruder would call it trespassing")
+
+-- door-owned NPC: disabled or deleted counts as gone
+config.useIntruderHours = false
+local gone = npc("gone_owner")
+gone.disabled = true
+local disabledDoor = door(cell("Balmora, Disabled House", true, { gone }), { owner = gone.object })
+hour(23)
+check(activate(disabledDoor) == nil and not disabledDoor.locked, "a disabled owner does not night-lock the door")
+gone.disabled = false
+gone.deleted = true
+local deletedDoor = door(cell("Balmora, Deleted House", true, { gone }), { owner = gone.object })
+check(activate(deletedDoor) == nil and not deletedDoor.locked, "a deleted owner does not night-lock the door")
+gone.deleted = false
+
+-- faction: skip only when no living member is in the loaded destination
+local guild = { objectType = tes3.objectType.faction }
+local deadMember = npc("dead_member", { dead = true })
+deadMember.object.faction = guild
+local liveMember = npc("live_member")
+liveMember.object.faction = guild
+local hallLive = cell("Balmora, Fighter Storage", true, { liveMember, deadMember })
+tes3.getActiveCells = function() return { town, hallLive } end
+local hallDoor = door(hallLive, { owner = guild })
+hour(23)
+check(activate(hallDoor) == false and hallDoor.locked, "a faction door still locks while a living member is inside")
+local hallDead = cell("Balmora, Fighter Storage Two", true, { deadMember })
+tes3.getActiveCells = function() return { town, hallDead } end
+local vacant = door(hallDead, { owner = guild })
+check(activate(vacant) == nil and not vacant.locked, "a faction door is not night-locked when no living member is in the loaded dest")
+
+-- death event: refresh loaded cells and drop our lock
+local host = npc("soon_dead")
+local house = cell("Balmora, Soon Dead House", true, { host })
+local houseDoor = door(house, { owner = host.object })
+hour(23)
+check(activate(houseDoor) == false and houseDoor.data.mwcriminalLocked, "the door is night-locked while the owner lives")
+town.actors = { houseDoor }
+tes3.player.cell = town
+tes3.getActiveCells = function() return { town } end
+host.isDead = true
+handlers.death({ reference = host })
+check(not houseDoor.locked and not houseDoor.data.mwcriminalLocked,
+  "a death event unlocks a lock we placed on a door in a loaded cell")
+tes3.getActiveCells = nil
+tes3.player.cell = town
+config.useIntruderHours = false
+core.intruder = false
+""")
+
+
 
 
 def test_evening_locks_interior_to_interior():
@@ -467,6 +686,18 @@ config.publicNames = saved
 local exitDoor = door(hall, { from = shop })
 hour(21)
 check(activate(exitDoor) == nil and not exitDoor.locked, "the door back to the waistworks is not locked")
+
+-- Never locked inside: a plain lock opens, a key or scripted (jail, quest) lock stays
+local inside = cell("Balmora, Some Cellar", true)
+local plainExit = door(town, { from = inside, locked = true })
+activate(plainExit)
+check(not plainExit.locked, "a plain locked exit opens from inside")
+local jail = door(town, { from = inside, locked = true, key = "jail_key" })
+activate(jail)
+check(jail.locked, "an exit that needs a key stays locked")
+local scripted = door(town, { from = inside, locked = true, script = { id = "questDoor" } })
+activate(scripted)
+check(scripted.locked, "an exit with its own script stays locked")
 
 local unseen = cell("Vivec, Unvisited Shop", true)
 local unseenDoor = door(unseen, { from = hall })
@@ -556,6 +787,15 @@ handlers.cellChanged({ cell = house.destination.cell, previousCell = town })
 check(core.invitedCell == "Balmora, Host House", "still a guest once inside")
 handlers.cellChanged({ cell = town, previousCell = house.destination.cell })
 check(core.invitedCell == nil, "a guest no more after leaving")
+check(core.isKnockOpened(house), "back outside: the knocked door is still open for one more use")
+handlers.cellChanged({ cell = cell("Balmora, Elsewhere", true, {}), previousCell = town })
+check(not core.isKnockOpened(house), "gone somewhere else: the knock no longer keeps the door open")
+local street = town.actors
+town.actors = { house }
+tes3.player.cell = town
+handlers.cellChanged({ cell = town, previousCell = {} })
+check(house.locked, "back in town later: evening locking applies to it again")
+town.actors = street
 tes3.player.cell = town
 tes3.player.position = vec(10, 10, 0)
 check(host.position.x == 100 and host.position.y == 0, "the opener goes back when the player leaves")
@@ -711,11 +951,14 @@ config.sneakToSteal = true
 reset()
 local protected = item(tes3.objectType.book, { bookType = 1, text = "", owner = who.object })
 check(activate(protected) == false and #added == 0, "the theft protection still takes precedence")
-heldKey = tes3.scanCode.k                               -- hold the shared key while standing
 reset()
 local onShelf = item(tes3.objectType.miscItem, { id = "cup_high", owner = who.object })
-check(activate(onShelf) == nil, "holding the steal-standing key takes an owned item standing")
-heldKey = nil
+local stolen = "not activated"
+tes3.getPlayerTarget = function() return onShelf end
+tes3.player.activate = function(_, ref) stolen = activate(ref) end
+handlers.keyDown({ keyCode = tes3.scanCode.k })            -- press the key while standing, looking at it
+check(stolen == nil, "pressing the steal-standing key takes the owned item looked at")
+tes3.getPlayerTarget = function() return nil end
 reset()
 check(activate(item(tes3.objectType.miscItem, { id = "cup_high2", owner = who.object })) == false,
   "without it, sneaking is still needed")
@@ -743,10 +986,17 @@ def test_blacklist_and_master_switch():
     run(r'''
 local who = npc("owner")
 local cup = item(tes3.objectType.miscItem, { id = "cup", owner = who.object })
-setShift(true)
-activate(cup)
+local function blacklistKey(ref, shift)
+  tes3.getPlayerTarget = function() return ref end
+  handlers.keyDown({ keyCode = tes3.scanCode.k, isShiftDown = shift ~= false })
+end
+blacklistKey(cup)
 check(next(config.blacklist) == nil and #boxes == 0, "only what locks goes on the blacklist: a cup doesn't")
-setShift(false)
+local chest = door(cell("Balmora, Shop", true), { locked = true })
+setShift(true); activate(chest); setShift(false)
+check(next(config.blacklist) == nil, "Shift (the run key) with activate no longer blacklists")
+blacklistKey(chest, false)
+check(next(config.blacklist) == nil, "K alone is not the blacklist key")
 -- an entry made before that rule (a lantern) is taken off once the objects are loaded; doors and containers stay
 local core = require("mwcriminal.core")
 tes3.objects.lantern = { id = "lantern", objectType = tes3.objectType.miscItem }
@@ -756,7 +1006,7 @@ check(core.scrubUnlockableBlacklist() == 1 and not config.blacklist["obj:lantern
     and config.blacklist["obj:gone"], "scrub takes off only loaded objects that don't lock")
 config.blacklist = {}
 local d = door(cell("Balmora, Tomb", true), { locked = true })
-setShift(true); activate(d); setShift(false)
+blacklistKey(d)
 local key = next(config.blacklist, nil)
 local refKey
 for k in pairs(config.blacklist) do if k:find("^ref:") then refKey = k end end

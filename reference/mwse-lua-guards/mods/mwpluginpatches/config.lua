@@ -150,6 +150,20 @@ function config.isKeepThisInstalled()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/KeepThis/main.lua")) or false
 end
 
+-- Book Worm (patches/readBooksTake): a read book goes to the inventory without its window
+function config.isBookWormInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/mer/BookWorm/main.lua")) or false
+end
+
+-- ST Alchemy + Dynamic Object Replacer (patches/stAlchemyMossWebs): hanging moss and spider webs always become ingredients
+function config.isStAlchemyDorInstalled()
+    if not (lfs and lfs.fileexists) then return false end
+    local dor = lfs.fileexists("Data Files/MWSE/lib/DOR/GPObjectReplacer.lua")
+        or lfs.fileexists("Data Files/MWSE/mods/GPObjectReplace/main.lua")
+    local sta = lfs.fileexists("Data Files/MWSE/mods/_OR_/_OR_STAlchemy.lua")
+    return (dor and sta) or false
+end
+
 -- Glow in the Dahrk (patches/gitdWindowLights): interior window lights are kept to one per window
 function config.isGlowInTheDahrkInstalled()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/GlowInTheDahrk/interop.lua")) or false
@@ -189,6 +203,58 @@ function config.isAFFreshActive()
     return tes3.isModActive("AFFresh.esm")
         or tes3.isModActive("AFFresh.ESP")
         or tes3.findDialogue("fetch a book") ~= nil
+end
+
+function config.isQcvlActive()
+    return tes3.isModActive("Quests for Clans and Vampire Legends.ESP")
+end
+
+-- Clean Tales of Seyda Neen (patches/cleanTalesDazagh): den_dazagh leaves once the russula quest is done and he is out of sight
+function config.isCleanTalesActive()
+    return tes3.isModActive("Clean Tales of Seyda Neen.esp")
+        or tes3.isModActive("Clean Tales of Seyda Neen.ESP")
+end
+
+-- Abot's Water Life, Where Are All Birds Going, and Creatures and Critters with More QuickLoot
+-- (patches/abotFishQuickLoot): the QuickLoot menu stays off ingredient-turning corpses that carry nothing
+function config.isAbotWaterLifeActive()
+    return tes3.isModActive("abotWaterLife.esm")
+        or tes3.isModActive("abotWaterLife.ESM")
+end
+
+function config.isAbotBirdsActive()
+    return tes3.isModActive("abotWhereAreAllBirdsGoing.esp")
+        or tes3.isModActive("abotWhereAreAllBirdsGoing.ESP")
+end
+
+function config.isCreaturesAndCrittersActive()
+    return tes3.isModActive("Creatures and Critters.ESP")
+        or tes3.isModActive("Creatures and Critters.esp")
+end
+
+function config.isMoreQuickLootInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/herbert100/more quickloot/main.lua")) or false
+end
+
+function config.isAbotFishQuickLootActive()
+    return config.isMoreQuickLootInstalled()
+        and (config.isAbotWaterLifeActive() or config.isAbotBirdsActive()
+            or config.isCreaturesAndCrittersActive())
+end
+
+-- Abot's Water Life fishing rod (patches/abotFishingRod): detected by the weapon ab01wlFishingRod itself, not by a file name
+function config.isAbotFishingRodPresent()
+    if not (tes3 and tes3.getObject) then return false end
+    local ok, obj = pcall(tes3.getObject, "ab01wlFishingRod")
+    if not ok or obj == nil then return false end
+    return not (tes3.objectType and obj.objectType ~= tes3.objectType.weapon)
+end
+
+
+-- Visible Alchemy Success Chance (patches/alchemyChanceRefresh): the shown chance
+-- updates when Alchemy, Intelligence or Luck changes while the Alchemy menu is open
+function config.isVisibleAlchemySuccessChanceInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/Visible Alchemy Success Chance/main.lua")) or false
 end
 
 function config.isAnimatedDialogueActive()
@@ -294,8 +360,9 @@ local function getDynamicDefaults()
         pAndSFixesEnabled = ps,
         psGuardFixEnabled = ps,
 
-        -- Quest tidy: quest topics hidden after their quest, quests closed when no one can finish them
+        -- Quest tidy: quest topics hidden after their quest; quests off the journal's quest lists while no one can finish them
         questTidyEnabled = true,
+        questListHideEnabled = true,
         fakeGoldCoinEnabled = true,
         textFixesEnabled = true,
 
@@ -376,6 +443,11 @@ local function getDynamicDefaults()
         -- Keep This: marked items cannot be placed in a barter offer, and an offer that already has one is blocked
         keepThisSaleEnabled = config.isKeepThisInstalled(),
 
+        -- Book Worm: a book on its read list goes to the inventory without its window; notes join the list
+        readBooksTakeEnabled = config.isBookWormInstalled(),
+        -- Left Shift: Alt never reaches the game (Windows takes it); Ctrl is sneak, mwcriminal's steal mode
+        readBooksOpenKey = { keyCode = 42, isShiftDown = false, isAltDown = false, isControlDown = false },
+
         -- Glow in the Dahrk: interior window lights are kept to one per window so they do not stack
         gitdWindowLightsEnabled = config.isGlowInTheDahrkInstalled(),
 
@@ -397,6 +469,44 @@ local function getDynamicDefaults()
         ssqnGuessEnabled = false,
         -- Animated Dialogue: a blocked close-up keeps the player's view instead of ending inside the speaker
         animatedDialogueCameraEnabled = config.isAnimatedDialogueActive(),
+        -- Quests for Clans and Vampire Legends: Semperio Elayne says his Hello (which removes the fallen tree) on approach
+        qcvlSemperioHelloEnabled = config.isQcvlActive(),
+        -- Intruder: carrying a key to a door in a cell means you are not a trespasser there
+        intruderKeyholderEnabled = true,
+        -- Graphic Herbalism: a glowing plant group's light dims with each plant picked (replaces Harvest Lights)
+        plantLightsEnabled = config.isGraphicHerbalismActive(),
+
+        -- Clean Tales of Seyda Neen: den_dazagh is disabled after the russula quest, once he is out of sight
+        cleanTalesDazaghEnabled = config.isCleanTalesActive(),
+        -- Water Life / birds / Creatures and Critters + More QuickLoot: no QuickLoot menu on an empty ingredient-turning corpse
+        abotFishQuickLootEnabled = config.isAbotFishQuickLootActive(),
+        -- Abot's Water Life: a fishing pole that comes into the player's inventory becomes ab01wlFishingRod (one rod only)
+        abotFishingRodEnabled = config.isAbotFishingRodPresent(),
+        -- Any creature: one that drifted into the ceiling or off the floor goes to the nearest path grid point;
+        -- flagged a second time it is disabled
+        stuckCreatureGuardEnabled = true,
+        -- Visible Alchemy Success Chance: the shown chance updates while the Alchemy menu is open
+        alchemyChanceRefreshEnabled = config.isVisibleAlchemySuccessChanceInstalled(),
+        -- ST Alchemy: hanging moss and spider webs always become ingredient containers
+        stAlchemyMossWebsEnabled = config.isStAlchemyDorInstalled(),
+        -- Shrines from any mod: a Cancel on blessing boxes that lack one, spell tooltips on blessing buttons
+        shrineMenusEnabled = true,
+        -- UI Expansion: ingredient search matches only known effects and keeps its text between slots
+        alchemySearchEnabled = config.isUIExpansionActive(),
+        -- Carried items whose script has no variables drop their empty item data, so they stack
+        scriptedItemStacksEnabled = true,
+        -- Hidden Robe Armor: every part of a pauldron or bracer is hidden under a robe, not only the pauldron/wrist slots
+        hiddenRobeArmorPartsEnabled = true,
+        -- Command spells: an actor a script took over while commanded is not sent back when the command ends
+        commandHandOffEnabled = true,
+        -- Diseases Restored: a diseased creature's attribute bonus is given once, not again on every cell change
+        diseasesRestoredStatsEnabled = true,
+        -- Shipyards of Vvardenfell: the kidnap quest's Thelas tomb door is taken away once the quest is done (90)
+        shipyardsTombDoorEnabled = true,
+        -- Friends & Frens: every kind of cliff racer (other mods', diseased, blighted) counts toward Jiub's twenty
+        jiubCliffRacersEnabled = fnf,
+        -- UI Expansion: stat tooltips list damage no active spell accounts for
+        uiExpansionStatDamageEnabled = config.isUIExpansionActive(),
 
         -- Immersive Travel: hide "You cannot save the game while travelling" for autosaves only
         immersiveTravelAutosaveEnabled = config.isImmersiveTravelInstalled(),
@@ -423,6 +533,8 @@ local function getDynamicDefaults()
         -- lift MCA eaters onto their seat when a seat-rooted AM\\xAM_Eater.kf wins
         mcaSitterFacingEnabled = config.isMcaActive(),
         mcaSitterSeatEnabled = config.isMcaActive(),
+        -- any NPC with its own animation sitting on nothing is moved onto the nearest free seat (patches/mcaSitters)
+        posedSittersEnabled = true,
 
         -- Let There Be Darkness: interiors Cell Fixes rebuilt keep their own lighting, not LTBD's table
         ltbdRebuiltCellsEnabled = config.isLetThereBeDarknessInstalled(),
@@ -458,9 +570,11 @@ loadedConfig.doorLockCompatibilityEnabled = nil
 loadedConfig.doorLockedNotification = nil
 
 -- Merge with dynamic defaults so newly active plugins default on
+local defaulted = {}
 for k, v in pairs(dynamicDefaults) do
     if loadedConfig[k] == nil then
         loadedConfig[k] = v
+        defaulted[k] = true
     end
 end
 
@@ -472,7 +586,7 @@ end
 function config.save()
     local toSave = {}
     for k, v in pairs(config) do
-        if type(v) ~= "function" then
+        if type(v) ~= "function" and not defaulted[k] then
             toSave[k] = v
         end
     end
@@ -486,6 +600,18 @@ if config.mcaPartySize == 3 then
 end
 if needsSave then
     config.save()
+end
+
+-- This file runs before the game data is loaded, when plugin and object checks (MCA, Ysmir, Friends & Frens...)
+-- can still say no, so a save until now leaves those defaults out. Refill them once the checks can answer,
+-- before any patch starts; from then on they are saved like any setting.
+if event and event.register then
+    event.register(tes3.event.initialized, function()
+        for k, v in pairs(getDynamicDefaults()) do
+            if defaulted[k] then config[k] = v end
+        end
+        defaulted = {}
+    end, { priority = 100000 })
 end
 
 return config

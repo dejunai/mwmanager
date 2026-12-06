@@ -41,6 +41,7 @@ CHUNK = 1 << 20
 SHORT = 12                              # hex digits of a hash shown in messages
 REFUSED = 4                             # --play's exit code when the hash check fails
 REFUSED_PLUGINS = 5                     # --play's exit code when the plugins changed since our patches were built
+REFUSED_SORT = 6                        # --play's exit code when a changed plugin would load among our patches (--sort first)
 WROTE = []                              # Data Files folders a patch of ours was recorded for in this run
 RECORD_DIR = None                       # a caller's folder for the record (else MWDIALOG_PLAY_HASHES_DIR, else below)
 RECORD_DIR_ENV = "MWDIALOG_PLAY_HASHES_DIR"

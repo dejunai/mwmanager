@@ -10,7 +10,7 @@ local logInfo = require("suitelog").info
 -- is left behind. The player's companions and Immersive Travel's own crew and
 -- passengers (ref.data.rfuzzo_invincible / rfuzzo_noscript) are left alone.
 -- The original Fight is kept in ref.data, so a save or a cell unload mid-trip
--- still gets it back. By dej (dejunai).
+-- still gets it back. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 local travel = require("mwsaveguard.immersive_travel")

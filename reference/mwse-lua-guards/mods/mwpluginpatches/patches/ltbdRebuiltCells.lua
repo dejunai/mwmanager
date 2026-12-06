@@ -10,7 +10,7 @@ local logInfo = require("suitelog").info
 -- MWSE\config\mwpluginpatches_rebuilt.json (written by mwdialog_check --fix),
 -- the entry is taken out of the module table once at start, so LTBD treats the
 -- place like any interior not in its table: the winner's own colours scaled by
--- its sliders. LTBD's files are not edited. By dej (dejunai).
+-- its sliders. LTBD's files are not edited. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

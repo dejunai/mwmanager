@@ -68,7 +68,14 @@ end
 
 -- the list: cell id (lower) -> { arrival = {x,y,z,rz} or nil, byId = { id = { entry, ... } } } ----------
 local lists = {}
+-- cells settled in full while they stayed loaded (cell -> the switches it was settled under): not scanned again until
+-- they unload, a switch changes or the list is read again. A cell with an item that found no spot is not marked:
+-- it is tried again on the next visit, as before.
+local settled = setmetatable({}, { __mode = "k" })
+local function switches() return tostring(config.enabled) .. tostring(config.hide) .. tostring(config.move) end
+
 local function loadData()
+    settled = setmetatable({}, { __mode = "k" })       -- a list read again starts every cell over
     lists = {}
     local data = mwse.loadConfig("mwstranded_data")
     if not data or not data.cells then
@@ -276,13 +283,15 @@ local function placeFor(cell, ref, e, arrival, ctx)
 end
 
 local function settleCell(cell)
-    if not cell or not cell.isInterior or not tes3.player then return 0, 0, 0 end
+    if not cell or not cell.isInterior or not tes3.player then return 0, 0, 0, true end
+    if settled[cell] == switches() then return 0, 0, 0, true end
     local cellId = cell.id:lower()
     local set = config.enabled and lists[cellId] or nil
     local done = doneIn(cellId, false)
-    if not set and (not done or next(done.hidden) == nil) then return 0, 0, 0 end
+    if not set and (not done or next(done.hidden) == nil) then return 0, 0, 0, true end
     done = done or doneIn(cellId, true)
     local moved, hid, shown = 0, 0, 0
+    local complete = true                              -- false: an item found no spot
     local arrival = set and set.arrival
     local ctx = { taken = {}, gridNext = 1 }
     local todo = {}                                    -- collect first: never move refs while iterating
@@ -334,16 +343,23 @@ local function settleCell(cell)
                 log("%s: brought %s from %s to %.0f, %.0f, %.0f (%s; was at %d, %d, %d)", cell.editorName,
                     ref.object.id, e.from, to.x, to.y, to.z, how, e.pos[1], e.pos[2], e.pos[3])
             else
+                complete = false
                 log("%s: no free spot for %s from %s: left where it is (tried again next visit)",
                     cell.editorName, ref.object.id, e.from)
             end
         end
     end
-    return moved, hid, shown
+    if complete then settled[cell] = switches() end
+    return moved, hid, shown, complete
 end
 
 local function settleActive()
     local m, h, s = 0, 0, 0
+    local active = {}
+    for _, cell in ipairs(tes3.getActiveCells()) do active[cell] = true end
+    for cell in pairs(settled) do                      -- a cell that unloaded is looked at again when it loads
+        if not active[cell] then settled[cell] = nil end
+    end
     for _, cell in ipairs(tes3.getActiveCells()) do
         local ok, a, b, c = pcall(settleCell, cell)
         if ok then

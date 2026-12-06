@@ -1,6 +1,6 @@
 --[[
     mwconsole - console commands, Tab completion, selection details and the effect inspector, in one mod.
-    Part of the mwsuite (MW Conflict Tools). By dejunai.
+    Part of the mwsuite (MW Conflict Tools). By MW Conflict Tools Team.
     Command API compatible with More Console Commands by JosephMcKean. Ideas from Blue's Smart Console (Safebox),
     Easy Console Commands (TribalLu) and Selection Details (NullCascade); no code from them is used.
 
@@ -84,7 +84,8 @@ local function vanillaEnter(input)
     input:registerBefore("keyEnter", function()
         if not config.enabled or not config.commands.on then return end
         local text = (input.text or ""):gsub("|", "")
-        if registry.dispatch(text, "lua", { print = out, ref = tes3ui.getConsoleReference(), onRun = onRun }) then
+        if registry.dispatch(text, "lua", { print = out, ref = tes3ui.getConsoleReference(), onRun = onRun,
+            vanillaConsole = true }) then
             input.text = ""
             return false
         end

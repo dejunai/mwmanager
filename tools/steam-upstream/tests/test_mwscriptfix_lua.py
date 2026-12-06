@@ -1,6 +1,9 @@
 """mwsuite.mwscriptfix: bumps MWSF_Epoch on every load, zeroes a patched script's loop flags when its reference
 becomes active again (skipping a reference with no script context yet), and stays idle without the patch.
-Its MCM lists repaired scripts 100 per page, with Previous/Next and a Page X of Y label.
+A player-targeted loop (a repair that says "on player") keeps its flag if that loop is already playing, and on
+load a playing player-targeted loop is stopped before the epoch bump.
+Its MCM lists repaired scripts 100 per page, with Previous/Next and a Page X of Y label, and a
+Conditionals tab for the --scriptfix conditionals report.
 Plugin names are MCM Category headers (headerColor + font 1); sound lines are Info text indented by a left border,
 with an ASCII bullet (no UTF-8 no-break spaces: the game's fonts draw their lead byte as a letter)."""
 import os
@@ -14,9 +17,15 @@ MAIN = os.path.join(ROOT, "lua tools", "MWSE", "mods", "mwsuite", "mwscriptfix",
 pytestmark = pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not available")
 
 PAGING = r"""
+package.path = "SUITE/?.lua;" .. package.path
 event = { register = function() end }
-mwse = { log = function() end, mcm = { createTemplate = function() return { createPage = function() end, register = function() end } end },
-         loadConfig = function() return nil end }
+mwse = { log = function() end, Logger = { new = function() return false end },
+  mcm = { createTemplate = function() return {
+    createPage = function()
+      return { createInfo = function() end, createButton = function() end,
+        createCategory = function() return {} end }
+    end, register = function() end } end },
+  loadConfig = function() return nil end }
 tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }), findGlobal = function() return nil end }
 local m = assert(loadfile("MAIN"))()
 assert(m.PAGE_SIZE == 100)
@@ -41,9 +50,15 @@ print("ok")
 
 # formatPageText / pageGroups: headers, ASCII bullet (the indent is a label border), blank line between mods, (cont.)
 FORMATTING = r"""
+package.path = "SUITE/?.lua;" .. package.path
 event = { register = function() end }
-mwse = { log = function() end, mcm = { createTemplate = function() return { createPage = function() end, register = function() end } end },
-         loadConfig = function() return nil end }
+mwse = { log = function() end, Logger = { new = function() return false end },
+  mcm = { createTemplate = function() return {
+    createPage = function()
+      return { createInfo = function() end, createButton = function() end,
+        createCategory = function() return {} end }
+    end, register = function() end } end },
+  loadConfig = function() return nil end }
 tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }), findGlobal = function() return nil end }
 local m = assert(loadfile("MAIN"))()
 local data = { scripts = {
@@ -95,6 +110,7 @@ print("ok")
 """
 
 HELPER = r"""
+package.path = "SUITE/?.lua;" .. package.path
 local handlers, logs = {}, {}
 event = { register = function(name, fn) handlers[name] = fn end }
 local infos, buttons, hosts = {}, {}, {}
@@ -172,7 +188,8 @@ local page = {
 mwse = { log = function(f, ...) logs[#logs + 1] = string.format(f, ...) end,
   Logger = { new = function() return { outputFile = true, info = function(_, ...) mwse.log(...) end } end },
          mcm = { createTemplate = function() return { createPage = function() return page end, register = function() end } end },
-         loadConfig = function()
+         loadConfig = function(name)
+           if name == "mwconditionals_data" then return nil end
            local scripts = SCRIPTS
            if not scripts then
              scripts = { loopscript = { owner = "B.esp", loopFlags = { "mwsfOn1" }, repairs = { "loop: hum" } },
@@ -209,7 +226,8 @@ end
 
 def run_lua(body, tmp_path, extras=""):
     f = tmp_path / "t.lua"
-    f.write_text(extras + "\n" + body.replace("MAIN", MAIN), encoding="utf-8")
+    suite = os.path.dirname(os.path.dirname(MAIN)).replace("\\", "/")
+    f.write_text(extras + "\n" + body.replace("MAIN", MAIN).replace("SUITE", suite), encoding="utf-8")
     r = subprocess.run([LUAJIT, str(f)], capture_output=True, text=True)
     assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stderr + r.stdout
     return r.stdout
@@ -262,6 +280,78 @@ assert(#logs == 1, "no errors logged: " .. table.concat(logs, " | "))
 print("ok")
 """
     run_lua(body, tmp_path, extras=f"PATCHED = {'true' if patched else 'false'}\n")
+
+
+
+def test_player_targeted_loop_rearm(tmp_path):
+    body = HELPER + r"""
+handlers.initialized()
+local map = mod.playerSoundsByScript()
+assert(map["sound_tavern_ambient"] and map["sound_tavern_ambient"].mwsfOn1 == "tawernambient01",
+       "on-player repair is mapped to its flag")
+assert(map["loopscript"] == nil, "a loop that is not on the player is not mapped")
+
+local player = { id = "PlayerSaveGame" }
+tes3.player = player
+local playing = {}
+local removed = {}
+tes3.getSound = function(id) return id end
+tes3.getSoundPlaying = function(p)
+  local id = p.sound
+  if type(id) == "string" then id = id:lower() end
+  return playing[id] == true and p.reference == player
+end
+tes3.removeSound = function(p)
+  local id = p.sound
+  if type(id) == "string" then id = id:lower() end
+  removed[#removed + 1] = id
+  playing[id] = false
+end
+
+local ctx = { mwsfOn1 = 1 }
+local ref = { object = { script = { id = "sound_tavern_ambient" } }, context = ctx }
+handlers.referenceActivated({ reference = ref })
+assert(ctx.mwsfOn1 == 0 and ref.modified == true, "not playing: flag zeroed")
+
+playing.tawernambient01 = true
+ctx = { mwsfOn1 = 0 }
+ref = { object = { script = { id = "sound_tavern_ambient" } }, context = ctx }
+handlers.referenceActivated({ reference = ref })
+assert(ctx.mwsfOn1 == 1 and ref.modified == true, "already playing: flag set back to 1")
+
+ctx = { mwsfOn1 = 1 }
+ref = { object = { script = { id = "sound_tavern_ambient" } }, context = ctx }
+handlers.referenceActivated({ reference = ref })
+assert(ctx.mwsfOn1 == 1 and ref.modified == nil, "already 1 and playing: left alone")
+
+local hum = { mwsfOn1 = 1 }
+handlers.referenceActivated({ reference = { object = { script = { id = "LoopScript" } }, context = hum } })
+assert(hum.mwsfOn1 == 0, "an object loop is still zeroed")
+
+playing.tawernambient01 = true
+removed = {}
+local before = epoch.value
+handlers.loaded({})
+assert(removed[1] == "tawernambient01", "the playing player loop is stopped before the epoch bump")
+assert(playing.tawernambient01 == false)
+assert(epoch.value == (before % 32000) + 1)
+
+removed = {}
+handlers.loaded({})
+assert(#removed == 0, "nothing is stopped when no player loop is playing")
+print("ok")
+"""
+    scripts = (
+        "PATCHED = true\n"
+        "SCRIPTS = {\n"
+        '  loopscript = { owner = "B.esp", loopFlags = { "mwsfOn1" }, repairs = { "loop: hum" } },\n'
+        '  shotscript = { owner = "A.esp", loopFlags = {}, repairs = { "one-shot: bell" } },\n'
+        '  another = { owner = "B.esp", loopFlags = {}, repairs = { "one-shot: drip" } },\n'
+        '  sound_tavern_ambient = { owner = "YABS.esp", loopFlags = { "mwsfOn1" },\n'
+        '                           repairs = { "loop: tawernambient01 (on player)" } },\n'
+        "}\n"
+    )
+    run_lua(body, tmp_path, extras=scripts)
 
 
 def test_mcm_pages_one_hundred_and_one_entries(tmp_path):

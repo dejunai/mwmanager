@@ -10,7 +10,7 @@ local logInfo = require("suitelog").info
 -- stays resident for the rest of the session. A thin loaded handler is kept so a new game started
 -- later in the same session can re-arm. Appearance is synced once more as the handlers come off.
 -- The post-census clock is a 1-second simulate timer, not a per-frame simulate handler.
--- By dej (dejunai).
+-- By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 local intercept = require("mwpluginpatches.intercept")
@@ -149,7 +149,7 @@ unload = function(reason)
 end
 
 local function arm()
-    if armed then return end
+    if armed then startCounting() return end
     armed = true
     syncJiubAppearance()
     if not infoRegistered then
@@ -220,6 +220,7 @@ end
 
 onLoaded = function()
     charGenGlobal = nil   -- a new load may have a different global object
+    stopCounting()   -- a load clears simulate timers, so the count has to start again
     if not config.jiubDelayEnabled then
         unload()
         return

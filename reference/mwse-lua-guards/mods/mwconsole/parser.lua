@@ -9,6 +9,22 @@ local parser = {}
 
 local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 
+--- commas between arguments become spaces; a comma inside quotes ("Balmora, Guild of Mages") stays
+local function argCommas(inner)
+    local out, q = {}, nil
+    for c in inner:gmatch(".") do
+        if q then
+            if c == q then q = nil end
+        elseif c == '"' or c == "'" then
+            q = c
+        elseif c == "," then
+            c = " "
+        end
+        out[#out + 1] = c
+    end
+    return table.concat(out)
+end
+
 function parser.clean(text)
     if type(text) ~= "string" then return "" end
     local s = trim(text)
@@ -16,7 +32,7 @@ function parser.clean(text)
     s = trim(s)
     local word, inner = s:match("^([%w_/]+)%s*%((.*)%)%s*;?$")
     if word then
-        s = word .. " " .. inner:gsub(",", " ")
+        s = word .. " " .. argCommas(inner)
         s = trim(s)
     end
     return s

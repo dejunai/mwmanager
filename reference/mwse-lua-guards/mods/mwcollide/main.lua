@@ -9,7 +9,8 @@
     As each cell loads (exterior cells are listed as "#x,y"), the listed copies are hidden (disabled, never deleted). Change your mods, run
     --cell-conflicts (or --full) again, and the next visit follows the new list: anything no longer
     listed is shown again. The Mod Config menu turns it off (everything shows again) or re-applies it to
-    where you are; its Doubled Objects List page shows the list by plugin and cell. What it does goes to
+    where you are; its Doubled Objects List page shows the list by plugin and cell, and its Clipping Items List
+    page the items "Move clipping items aside" works on (below), apart from it. What it does goes to
     Data Files\MWSE\logs\mwcollide.log.
 
     --fix now deletes most of these in "mwdialog_check Cell Fixes.esp" (listed in mwdialog_doubled_deleted.txt);
@@ -47,8 +48,14 @@ end
 -- the list from mwdialog_check: cell -> { byKey = { "id|x|y|z" = entry }, ids = { id = true } } -------
 -- (reviewed: ids lets a cell's references be skipped without building a key string for each one)
 local lists = {}
+-- cells settled in full while they stayed loaded (cell -> the switches it was settled under), one table per kind of
+-- work: not scanned again until they unload, a switch changes or the list is read again. A cell with an item whose
+-- model was not there yet is not marked, so it is looked at again on the next visit.
+local function fresh() return setmetatable({}, { __mode = "k" }) end
+local settledHide, settledSpread = fresh(), fresh()
 local function loadData()
     lists = {}
+    settledHide, settledSpread = fresh(), fresh()
     local data = mwse.loadConfig("mwcollide_data")
     if not data or not data.cells then
         log("no MWSE\\config\\mwcollide_data.json yet: run mwdialog_check.bat --cell-conflicts")
@@ -122,6 +129,8 @@ local function settleCell(cell)
     local set = config.enabled and lists[cellId] or nil
     local mine = hiddenIn(cellId, false)
     if not set and (not mine or next(mine) == nil) then return 0, 0 end
+    local sig = tostring(config.enabled)
+    if settledHide[cell] == sig then return 0, 0 end
     mine = mine or hiddenIn(cellId, true)
     local anyHidden = next(mine) ~= nil
     local hid, shown = 0, 0
@@ -146,6 +155,7 @@ local function settleCell(cell)
             end
         end
     end
+    settledHide[cell] = sig
     return hid, shown
 end
 
@@ -207,6 +217,9 @@ local function settleSpread(cell)
     local entries = config.enabled and config.spread and set and set.spread or nil
     local mine = movedIn(cellId, false)
     if not entries and (not mine or next(mine) == nil) then return 0, 0 end
+    local sig = tostring(config.enabled) .. tostring(config.spread)
+    if settledSpread[cell] == sig then return 0, 0 end
+    local complete = true                          -- false: something was not there to judge yet
     local want = {}                                -- start key -> true: the refs to find in this cell
     for _, e in ipairs(entries or {}) do
         want[startKey(e.id, e.pos)] = true
@@ -232,8 +245,14 @@ local function settleSpread(cell)
         local at = item and item.position
         local untouched = at and math.abs(at.x - item.startingPosition.x) < 1 and math.abs(at.y - item.startingPosition.y) < 1
             and math.abs(at.z - item.startingPosition.z) < 1
+        if not (item and other) then
+            complete = false
+        elseif not (mine and mine[k]) and untouched and not (seen(item) and seen(other)) then
+            complete = false
+        end
         if item and other and not (mine and mine[k]) and untouched and seen(item) and seen(other) then
             local box, otherBox = worldBox(item), worldBox(other)
+            if not (box and otherBox) then complete = false end
             if box and otherBox and spreadMath.clips(box, otherBox) then
                 local near = {}
                 for _, r in ipairs(all) do
@@ -280,14 +299,22 @@ local function settleSpread(cell)
                 log("%s: %s put back where its mod placed it (%s)", cell.editorName, item.object.id,
                     (config.enabled and config.spread) and "no longer on the list" or "switched off")
             end
-            if p then mine[k] = nil end            -- put back, or moved again since: no longer ours
+            if p then mine[k] = nil else complete = false end   -- put back, or moved again since: no longer ours
         end
     end
+    if complete then settledSpread[cell] = sig end
     return moved, back
 end
 
 local function settleActive()
     local hid, shown, moved, back = 0, 0, 0, 0
+    local active = {}
+    for _, cell in ipairs(tes3.getActiveCells()) do active[cell] = true end
+    for _, done in ipairs({ settledHide, settledSpread }) do
+        for cell in pairs(done) do                 -- a cell that unloaded is looked at again when it loads
+            if not active[cell] then done[cell] = nil end
+        end
+    end
     for _, cell in ipairs(tes3.getActiveCells()) do
         local ok, h, s = pcall(settleCell, cell)
         if ok then
@@ -394,6 +421,28 @@ event.register(tes3.event.modConfigReady, function()
             missing = "There is no MWSE\\config\\mwcollide_data.json yet. mwdialog_check --cell-conflicts (or --full) "
                 .. "writes it, and this page lists what it found.",
             empty = "mwcollide_data.json lists no doubled objects: nothing is hidden.",
+            cells = function(data) return (spreadMath.splitLists(data)) end,
+        })
+        listPages.createListPage(template, {
+            label = "Clipping Items List",
+            configName = "mwcollide_data",
+            noun = "clipping items",
+            describe = function(e)
+                return listPages.objectName(e.id) .. "  -  near " .. tostring(e.nearFrom or "?") .. "'s "
+                    .. listPages.objectName(e.near) .. listPages.position(e)
+            end,
+            summary = function(data, total, nMods, nCells)
+                return string.format("%d item(s) in %d cell(s), from %d plugin(s), listed %s. Each plugin below put a "
+                    .. "loose item beside another, unrelated mod's object (named after each item). These are never "
+                    .. "hidden: with \"Move clipping items aside\" %s, an item that really clips into the other is "
+                    .. "moved a little as you visit; one that only touches it, or has no clear spot, stays.",
+                    total, nCells, nMods, tostring(data.generated or "?"),
+                    (config.enabled and config.spread) and "on" or "off (Settings page)")
+            end,
+            missing = "There is no MWSE\\config\\mwcollide_data.json yet. mwdialog_check --cell-conflicts (or --full) "
+                .. "writes it, and this page lists what it found.",
+            empty = "mwcollide_data.json lists no loose items beside an unrelated mod's object.",
+            cells = function(data) return select(2, spreadMath.splitLists(data)) end,
         })
     else
         mwse.log("[mwcollide] the list page is unavailable: %s", tostring(listPages))

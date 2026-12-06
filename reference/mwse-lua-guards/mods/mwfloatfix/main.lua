@@ -608,8 +608,9 @@ local floatList                          -- cell key -> object id -> { {x, y, z}
 do
     local data = mwse.loadConfig("mwfloatfix_data")
     -- the list was worked out against the generated patches (Cell Fixes first: it has the last word on what is
-    -- where and what is gone). If one was rebuilt or removed since, the list may miss what floats now: check
-    -- every loose item instead, as without the file, until mwdialog_check --fix writes it again.
+    -- where and what is gone). If one was rebuilt or removed since, the list may miss what floats now, so it is
+    -- dropped, as if the file were missing: no item is checked (one line in the suite log says why) until
+    -- mwdialog_check --fix (or --cell-conflicts) writes it again.
     -- Not by file time: mwdialog_check sets its plugins' dates to fix the load order, so a date never says
     -- when a patch was built. Each source's size, and for Cell Fixes a content hash (FNV-1a), say whether it
     -- is the very file the list was made from.
@@ -810,7 +811,13 @@ local function zOf(ref) local p = ref.position return (p and p.z) or 0 end
 local function lowerFirst(a, b) return zOf(a) < zOf(b) end
 local function clear(t) for i = #t, 1, -1 do t[i] = nil end end
 local function onSimulate()
-    if drowning[1] and tes3.player and os.clock() >= settleAt then runRescues() end
+    if drowning[1] and tes3.player and os.clock() >= settleAt then
+        runRescues()
+        if qHead > #queue and not drowning[1] then       -- a rescue-only pass: nothing left, so simulate goes
+            timer.delayOneFrame(function() syncSimulate() end)   -- not during the dispatch
+            return
+        end
+    end
     if qHead > #queue or os.clock() < settleAt then return end
     -- lowest items first, so a book resting on a fallen book lands on it, not through it
     if not sorted then

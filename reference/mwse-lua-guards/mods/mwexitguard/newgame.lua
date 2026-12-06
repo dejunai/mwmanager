@@ -1,6 +1,6 @@
 --[[
     mwexitguard / newgame - no second New Game in one Morrowind session.
-    Part of the mwsuite. By dej (dejunai).
+    Part of the mwsuite. By MW Conflict Tools Team.
 
     MGE XE does not unload and reset when a game is started over inside a running session, and neither do many Lua
     mods, so a New Game after a save has been loaded (or after a first New Game) cannot be trusted to behave. Once a

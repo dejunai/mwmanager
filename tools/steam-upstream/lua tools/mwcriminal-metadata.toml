@@ -2,6 +2,7 @@
 name = "mwcriminal"
 description = "Consolidated theft, lock, companion, and creature sneak-detection features."
 category = "Gameplay"
+authors = ["MW Conflict Tools Team"]
 
 [tools.mwse]
 lua-mod = "mwsuite.mwcriminal"

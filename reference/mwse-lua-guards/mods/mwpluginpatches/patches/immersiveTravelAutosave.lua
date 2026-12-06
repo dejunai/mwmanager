@@ -5,7 +5,7 @@ local logInfo = require("suitelog").info
 -- travelling". Sophisticated Save System (and the engine autosave) can fire
 -- mid-trip, so that box pops up on its own. Here, Immersive Travel's files
 -- are not edited. An autosave during a trip is still blocked, but the box is
--- held back. A save from the menu or a quicksave still shows it. By dej (dejunai).
+-- held back. A save from the menu or a quicksave still shows it. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 local intercept = require("mwpluginpatches.intercept")

@@ -33,7 +33,7 @@ def test_data_files_core_file_is_left_to_the_deploy_step(tmp_path, monkeypatch, 
     res, data = run(tmp_path, monkeypatch)
     assert T.CORE_KEY not in dict(res["reps"]) and T.CORE_KEY not in res["body"]
     assert not any(os.path.normcase(p).startswith(os.path.normcase(str(data))) for _d, r in res["reps"] for p in r.files)
-    assert "not checked or patched before deploy" in capsys.readouterr().out
+    assert "--apply re-applies its patches" in capsys.readouterr().out
 
 
 def test_staged_mwse_is_not_checked_twice(tmp_path, monkeypatch):

@@ -1,11 +1,13 @@
 --[[
-    suitelistpages - a read-only Mod Config page that lists a --cell-conflicts data file (credit: dej (dejunai)).
+    suitelistpages - a read-only Mod Config page that lists a --cell-conflicts data file (credit: MW Conflict Tools Team).
 
     mwfloatfix, mwcollide, mwperformers and mwstranded each add one: the objects their MWSE\config\<name>.json lists, grouped as
         Plugin.esp (objects)                     <- header (header colour, font 1), the plugin that placed them
             - Cell name (objects)                <- bulleted, indented
                   object id  -  why  [x, y, z]   <- indented further, no bullet
     or, with byCell (mwperformers), the cell as the header and each object bulleted under it.
+    mwscriptfix's Conditionals tab passes entries(): Fixed, Reported and Left as is as the headers, one
+        script row under them (not grouped by plugin).
     Indents are label borders and every string is ASCII (the game's fonts can't draw a no-break space).
     100 objects to a page (headers don't count), Previous / Next and "Page X of Y", as on mwscriptfix's page.
     A group or cell that runs on from the page before repeats its line as "Name (cont.)".
@@ -297,6 +299,8 @@ end
     byCell      group by cell (the cell is the header, its objects bulleted under it) instead of by plugin
     cells       optional function(data) -> { cellKey = { entry, ... } } when data.cells isn't that already
                 (or the file has no cells table at all)
+    entries     optional function(data) -> { { group, line, sub? }, ... } when the file is not a cells map
+                (rows stay in the order given; group is the section header)
     fresh       read the file every time the page opens (the lines show state that changes while playing)
     describe    function(entry, cellKey, cellList) -> the object's line (default: its name and id)
     note        optional text shown first, at the top of the page (a header for the list)
@@ -316,18 +320,39 @@ function M.createListPage(template, opts)
         if not opts.fresh and state.stamp ~= nil and state.stamp == stamp then return end
         state.stamp, state.page = stamp, 1
         local ok, data = pcall(mwse.loadConfig, opts.configName)
-        if not (ok and type(data) == "table" and (type(data.cells) == "table" or opts.cells)) then
+        if not (ok and type(data) == "table" and (type(data.cells) == "table" or opts.cells or opts.entries)) then
             state.data, state.entries, state.nMods, state.nCells = nil, {}, 0, 0
             if not ok then mwse.log("[suitelistpages] %s.json could not be read: %s", opts.configName, tostring(data)) end
             return
         end
-        local describe = opts.describe or function(e) return M.objectName(e.id) .. M.position(e) end
-        local cells = data.cells
-        if opts.cells then                 -- a file whose cells aren't plain lists (mwstranded: { objects = {...} })
-            local okCells, c = pcall(opts.cells, data)
-            cells = (okCells and type(c) == "table") and c or {}
+        local entries, nMods, nCells
+        if opts.entries then
+            local okE, rows = pcall(opts.entries, data)
+            entries, nMods, nCells = {}, 0, 0
+            if okE and type(rows) == "table" then
+                local groups, subs = {}, {}
+                for _, row in ipairs(rows) do
+                    if type(row) == "table" and type(row.group) == "string" and row.group ~= ""
+                        and type(row.line) == "string" and row.line ~= "" then
+                        local item = { group = row.group, line = row.line, n = #entries + 1 }
+                        if type(row.sub) == "string" and row.sub ~= "" then item.sub = row.sub end
+                        entries[#entries + 1] = item
+                        groups[row.group] = true
+                        if item.sub then subs[item.sub] = true end
+                    end
+                end
+                for _ in pairs(groups) do nMods = nMods + 1 end
+                for _ in pairs(subs) do nCells = nCells + 1 end
+            end
+        else
+            local describe = opts.describe or function(e) return M.objectName(e.id) .. M.position(e) end
+            local cells = data.cells
+            if opts.cells then                 -- a file whose cells aren't plain lists (mwstranded: { objects = {...} })
+                local okCells, c = pcall(opts.cells, data)
+                cells = (okCells and type(c) == "table") and c or {}
+            end
+            entries, nMods, nCells = M.collect(cells, describe, M.cellName, opts.byCell)
         end
-        local entries, nMods, nCells = M.collect(cells, describe, M.cellName, opts.byCell)
         entries.byGroup, entries.bySub = counts(entries)
         state.data, state.entries, state.nMods, state.nCells = data, entries, nMods, nCells
     end

@@ -798,7 +798,7 @@ def module_name(name):
 
 
 class Finding(dict):
-    """rule, line, what, fix (proposal), conf (high | medium | report-high | report | trigger | covered | shimmed | info),
+    """rule, line, what, fix (proposal), conf (high | medium | report-serious | report | trigger | covered | shimmed | info),
     edits [(start, end, text)], needs (helpers the edits use: "gate", "shim")."""
 
 
@@ -1616,7 +1616,7 @@ class FileAnalysis:
         if parts:
             self.add("G5", fn, f"{ev} handler {name}, every frame: " + "; ".join(parts),
                      "look things up once (initialized/loaded), keep I/O and allocations out of the frame",
-                     "report-high" if io else "report")
+                     "report-serious" if io else "report")
         if logs:
             self.add("F1", fn, f"{ev} handler {name} logs every frame ({logs} call(s))", "log shim", "trigger")
 
@@ -2401,7 +2401,7 @@ class FileAnalysis:
             if harg.kind != "Name":
                 self.add("H1", c, f"{ev or '?'} handler registered inside the {where} handler as a new function: "
                          f"one more copy runs every time {where} fires", "hoist it into a local function and "
-                         "register it once (or guard with event.isRegistered)", "report-high")
+                         "register it once (or guard with event.isRegistered)", "report-serious")
                 continue
             st = stmt_of(c)
             if st.kind != "CallStat" or st.call is not c or not side_effect_free(opts) or \
@@ -2444,7 +2444,7 @@ class FileAnalysis:
                              "medium", [(st.s, st.s, f"if {held} then {held}:cancel() end ")])
             else:
                 f = self.add("H2", c, what, "keep the handle; cancel the old timer before starting one",
-                             "report-high")
+                             "report-serious")
             f["events"] = list(evs)          # dropped later when each is a custom event fired only on loaded
 
     def _kept_handle(self, c, outer):
@@ -2513,7 +2513,7 @@ class FileAnalysis:
                         self.add("G7", n, f"tes3.rayTest in the {ev} handler: " + ", ".join(
                             ("no " + m) if m in ("maxDistance", "root") else m for m in miss),
                             "set maxDistance, pass a root (worldObjectRoot / worldPickRoot / worldLandscapeRoot), "
-                            "drop accurateSkinned", "report-high" if per_frame and "maxDistance" in miss else "report")
+                            "drop accurateSkinned", "report-serious" if per_frame and "maxDistance" in miss else "report")
 
     def _ref_source(self, n):
         """Where an expression holding a reference comes from (e.field / tes3.getReference), or None."""
@@ -3999,6 +3999,37 @@ KNOWN_BUG_UPGRADES = [
      _KB53_MENU_FUNC_OLD, _KB53_MENU_FUNC_NEW, KB53_UPGRADE),
 ]
 
+KB54 = ("Keep This (2.13) caches every inventory tile it has drawn with that tile's itemData, and the mark key "
+        "(F4) walks the cache and reads .soul/.charge/.condition/.owner from each cached itemData. One the engine "
+        "has freed since (the stack was used, eaten or merged) access-violates (MWSE.log 2026-12-04: crash after a "
+        "long hang at keepthis/main.lua:88 getItemDataKeyPart <- :310 refreshVisibleTilesForItem, marking a "
+        "nirnroot in combat). The cache is now emptied and the open menus' tiles rebuilt, so itemTileUpdated "
+        "redraws the star with live itemData (no rule can express this: the cache is a file-local upvalue that "
+        "only code inside main.lua can reach, and the freed read is plain field access, not a call a rule can guard)")
+KNOWN_BUGS += [
+    ("KB54", "Keep This", "keepthis/main.lua",
+     "\tfor tileElement, tileInfo in pairs(visibleItemTiles) do\n"
+     "\t\tif tileInfo and tileInfo.object then\n"
+     "\t\t\tlocal tileKey = getObjectKey(tileInfo.object, tileInfo.itemData)\n"
+     "\n"
+     "\t\t\tif tileKey == targetKey then\n"
+     "\t\t\t\tremoveKeepThisTileIcon(tileElement)\n"
+     "\n"
+     "\t\t\t\tif isMarked(tileInfo.object, tileInfo.itemData) then\n"
+     "\t\t\t\t\taddKeepThisTileIcon(tileElement)\n"
+     "\t\t\t\tend\n"
+     "\t\t\tend\n"
+     "\t\tend\n"
+     "\tend\n",
+     "\t-- local fix (KB54): cached tile itemData may be freed; rebuild the tiles, itemTileUpdated redraws the icons\n"
+     "\tfor tileElement in pairs(visibleItemTiles) do\n"
+     "\t\tvisibleItemTiles[tileElement] = nil\n"
+     "\tend\n"
+     "\ttes3ui.updateInventoryTiles()\n"
+     "\tif tes3ui.findMenu(\"MenuContents\") then tes3ui.updateContentsMenuTiles() end\n"
+     "\tif tes3ui.findMenu(\"MenuBarter\") then tes3ui.updateBarterMenuTiles() end\n", KB54),
+]
+
 # ---- Timer safe handles (KR), asked for site by site (2026-11-25). skipKnown (mwguard.json "luafix") turns one off.
 # (KP1-KP4, the frame-drain patches, were removed on 2026-11-26: not bugs; mwpluginpatches has intercepts for KP1, KP2 and KP4.)
 KR1 = ("the fade timers keep the sound's reference and call tes3.getSoundPlaying / tes3.removeSound on it for the "
@@ -4860,7 +4891,7 @@ def check_paths(paths, cfg, include_own=False, checker=None, level="high", data_
             except OSError as e:
                 ent["error"] = str(e)
                 continue
-            ckey = "luafix1:" + os.path.normcase(os.path.abspath(p))
+            ckey = "luafix2:" + os.path.normcase(os.path.abspath(p))
             if cache is not None and (mroot, key) not in kb_only:     # a cached finding has no edits to patch with
                 hit = cache.get(ckey, ah.stamp_of(st))
                 if hit is not None and hit.get("cfg") == ch and "mc" in hit and "ts" in hit and "ld" in hit and "ss" in hit:
@@ -5398,7 +5429,7 @@ def undo(journal=JOURNAL, force=False, log=print):
 
 
 # ---------------------------------------------------------------------------------------------- report
-CONF_ORDER = {"high": 0, "report-high": 1, "medium": 2, "report": 3, "trigger": 4, "covered": 5, "shimmed": 5, "info": 6}
+CONF_ORDER = {"high": 0, "report-serious": 1, "medium": 2, "report": 3, "trigger": 4, "covered": 5, "shimmed": 5, "info": 6}
 
 
 KNOWN_LABELS = {"KB": "(Known Bugs)", "KR": "(Ref Safety)"}
@@ -5604,6 +5635,20 @@ def _core_parts(src, rel, skip=()):
     return out
 
 
+def _fixed_rules(src, rel):
+    """The KNOWN_BUGS rules on rel whose every fixed text is in src: fixed already (by hand, before luafix
+    existed, or upstream with the same text), header or not."""
+    crlf = "\r\n" in src
+    seen, missing = set(), set()
+    for rule, _plugin, path, _old, new, _what in KNOWN_BUGS:
+        if path != rel:
+            continue
+        seen.add(rule)
+        if (new.replace("\n", "\r\n") if crlf else new) not in src:
+            missing.add(rule)
+    return seen - missing
+
+
 def _banner_rules(src):
     """The rule names in this tool's header at the top of the file (empty: no header)."""
     m = MARK_RE.match(src, insert_point(src))
@@ -5705,8 +5750,11 @@ def apply_core_known_bugs(data_dir, dry_run=False, *, game_dir=None, cfg=None, c
             res.status = "already-patched"
             res.reason = "this tool's header is there and no fingerprint is left"
         else:
-            res.status = "no-match"
-            res.reason = "no fingerprint matches and there is no header: MWSE fixed or changed this file"
+            res.status = "no-match"                # "already-patched" stays ours (header); this says who it may be
+            fixed = set(res.kb_ids) <= _fixed_rules(src, rel)
+            res.reason = ("already fixed: every part of the fix is there, with no header (fixed by hand or upstream)"
+                          if fixed else "no fingerprint matches and there is no header: the file's owner (MWSE, "
+                          "or the mod that ships it) changed it")
     if pending and not dry_run:
         bdir = run_backup_dir(backup_root)
         entry = os.path.basename(bdir)

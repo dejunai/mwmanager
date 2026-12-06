@@ -55,12 +55,11 @@ local function onCombatStopped(e)
     end
 
     -- Dismiss combat shield once fight ends so NPCs do not stand around in bubbles
-    if actor:isAffectedByObject(combatSpell) then
-        tes3.removeEffects({
-            reference = actor.reference,
-            effect = tes3.effect.shield,
-            castType = tes3.spellType.spell,
-        })
+    -- only this patch's spell: a Shield the Nord cast himself stays
+    for _, a in ipairs(actor:getActiveMagicEffects({ effect = tes3.effect.shield })) do
+        if a.instance and a.instance.source == combatSpell then
+            a.instance.state = tes3.spellState.retired
+        end
     end
 end
 

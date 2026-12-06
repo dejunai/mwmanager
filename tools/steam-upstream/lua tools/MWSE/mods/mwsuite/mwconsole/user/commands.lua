@@ -84,12 +84,66 @@ local function registerOne(name, entry)
     return true
 end
 
+-- Snippet keys: entry.key = { keyCode, isShiftDown, isAltDown, isControlDown }, run like the quick toggle keys:
+-- exact modifiers, never in a menu or while typing (tes3.menuMode covers the console), only in a loaded game.
+local keysRegistered = false
+
+local function keyBound(k)
+    return type(k) == "table" and type(k.keyCode) == "number" and k.keyCode > 0
+end
+
+--- the key as stored (plain fields only), or nil for no key
+local function keyOf(k)
+    return keyBound(k) and { keyCode = k.keyCode, isShiftDown = k.isShiftDown == true, isAltDown = k.isAltDown == true,
+                             isControlDown = k.isControlDown == true } or nil
+end
+
+function user.onKeyDown(e)
+    if not config.enabled or not config.userScripts.on or tes3.menuMode() or not guard.isGameLoaded() then return end
+    for name in pairs(loaded) do
+        local entry = store.get(name)
+        if entry and keyBound(entry.key) and tes3.isKeyEqual({ actual = e, expected = entry.key }) then
+            guard.run("run " .. name, registry.dispatch, name, "lua",
+                { print = function(s) tes3.messageBox(tostring(s)) end, inMwscript = false })
+        end
+    end
+end
+
+--- keyDown is registered only while a loaded snippet has a key
+local function updateKeys()
+    local want = false
+    for name in pairs(loaded) do
+        local entry = store.get(name)
+        if entry and keyBound(entry.key) then want = true break end
+    end
+    if want and not keysRegistered then
+        event.register("keyDown", user.onKeyDown)
+    elseif not want and keysRegistered then
+        event.unregister("keyDown", user.onKeyDown)
+    end
+    keysRegistered = want
+end
+
+function user.keysRegistered() return keysRegistered end
+
+--- sets (or with an unbound key, clears) a saved snippet's key; returns true when saved
+function user.setKey(name, key)
+    local entry = store.get(name)
+    if not entry then return false end
+    entry.key = keyOf(key)
+    store.put(name, entry)
+    if not store.save() then return false end
+    user.loadAll()
+    return true
+end
+
 function user.unloadAll()
     for name in pairs(loaded) do
         registry.unregister(name, "user")
         runner.forget(name)
     end
     loaded = {}
+    updateKeys()
 end
 
 --- (re)loads every saved command. Returns the number registered and a list of problems.
@@ -108,6 +162,7 @@ function user.loadAll()
         if ok then n = n + 1 elseif msg and not msg:find(" is off$") then problems[#problems + 1] = msg end
     end
     for _, p in ipairs(problems) do log.warn("user commands: %s", p) end
+    updateKeys()
     return n, problems
 end
 
@@ -171,7 +226,7 @@ local function clashCheck(p, name, override)
     return true
 end
 
-function user.addInline(p, name, code, override)
+function user.addInline(p, name, code, override, key)
     if not config.userScripts.on then p(user.OFF_MESSAGE) return false end
     name = name:match("^%s*(.-)%s*$"):lower()
     local ok, msg = user.validName(name)
@@ -181,7 +236,7 @@ function user.addInline(p, name, code, override)
     if not code:find("%S") then p("Enter a Lua snippet first.") return false end
     if not checkCode(p, name, code) then return false end
     store.put(name, { code = code, aliases = {}, args = {}, description = "", context = "lua", needsGame = true,
-                      on = true, override = override or nil })
+                      on = true, override = override or nil, key = keyOf(key) })
     if saveAndReload(p, "added " .. name) then return true end
     store.remove(name)
     return false

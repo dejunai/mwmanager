@@ -22,7 +22,7 @@ local logInfo = require("suitelog").info
 -- is the engine's own, so Hide the Skooma sees exactly what a vanilla
 -- Travel click gives it. Matching uses only the engine check or filter
 -- (dialogue:getInfo, or info:filter), which does not read text.
--- By dej (dejunai).
+-- By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

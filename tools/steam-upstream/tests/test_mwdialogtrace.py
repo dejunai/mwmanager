@@ -542,3 +542,17 @@ print("OK")
     assert "RESULT RAN 1111 (GoVH.esp), its script ran" in log
     assert "!! RESULT SCRIPT STOPPED 2222" in log and "RESULT RAN 2222" not in log
     assert "!! RESULT SCRIPT BLOCKED 97804943224158099" in log
+
+
+@need_lua
+def test_settings_save_keeps_topic_population_switch(tmp_path):
+    run(tmp_path, r"""
+local function stub() return setmetatable({}, { __index = function() return function() return stub() end end }) end
+local tpl
+mwse.mcm.createTemplate = function() tpl = stub() return tpl end
+fire("modConfigReady", {})
+T.config.logTopicPopulation = true
+tpl.onClose()
+assert(saved and saved.logTopicPopulation == true, "logTopicPopulation not saved")
+print("OK")
+""")

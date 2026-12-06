@@ -122,4 +122,15 @@ end
 
 function ui.resetCycle() state = nil end
 
+--- while the console is open, Tab is completion's: a game action bound to Tab (the user's menu toggle flashed the
+--- HUD on every completion) is not run
+function ui.onKeybindTested(e)
+    if not (e.result and config.enabled and config.complete.on) then return end
+    local console = tes3ui.findMenu("MenuConsole")
+    if not (console and console.visible) then return end
+    local binding = tes3.getInputBinding(e.keybind)
+    if binding and binding.device == 0 and binding.code == tes3.scanCode.tab then e.result = false end
+end
+event.register("keybindTested", ui.onKeybindTested)
+
 return ui

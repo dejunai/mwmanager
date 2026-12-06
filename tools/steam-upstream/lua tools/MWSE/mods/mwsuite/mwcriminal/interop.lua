@@ -23,8 +23,8 @@ end
 
 function interop.clearSuspicion(ref)
     if not ref then return end
-    local ok, stealthOverhaul = pcall(require, "StormAtronach.SO.interop")
-    if not ok or not stealthOverhaul or type(stealthOverhaul.clearSuspicion) ~= "function" then return end
+    local stealthOverhaul = core.optional("StormAtronach.SO.interop")
+    if not stealthOverhaul or type(stealthOverhaul.clearSuspicion) ~= "function" then return end
     if type(stealthOverhaul.isEnabled) == "function" then
         local enabledOk, enabled = pcall(stealthOverhaul.isEnabled)
         if not enabledOk or not enabled then return end
@@ -36,8 +36,8 @@ end
 --- or 0 when Stealth Overhaul is missing or off
 function interop.getSuspicion(ref)
     if not ref then return 0 end
-    local ok, stealthOverhaul = pcall(require, "StormAtronach.SO.interop")
-    if not ok or not stealthOverhaul or type(stealthOverhaul.getSuspicion) ~= "function" then return 0 end
+    local stealthOverhaul = core.optional("StormAtronach.SO.interop")
+    if not stealthOverhaul or type(stealthOverhaul.getSuspicion) ~= "function" then return 0 end
     if type(stealthOverhaul.isEnabled) == "function" then
         local enabledOk, enabled = pcall(stealthOverhaul.isEnabled)
         if not enabledOk or not enabled then return 0 end
@@ -45,6 +45,14 @@ function interop.getSuspicion(ref)
     local gotOk, value = pcall(stealthOverhaul.getSuspicion, ref)
     if gotOk and type(value) == "number" then return value end
     return 0
+end
+
+--- take a world book into the inventory without its window (ownership and mwcriminal's steal rules kept);
+--- true when taken, false when the player may not take it now
+function interop.takeAsPaper(ref)
+    if not (ref and ref.object) then return false end
+    core.fixFactionRank(ref)
+    return core.takeAsPaper(ref, ref.object)
 end
 
 return interop

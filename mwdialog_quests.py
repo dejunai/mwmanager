@@ -5,7 +5,10 @@ topics: a topic only one plugin has, whose responses test one quest's journal on
     outside that quest (mentions in other lines come from a speaker who works on the quest, AddTopic calls sit
     beside a Journal line for it). Once that quest is finished the topic is stale: the game hides it then.
 stuck: a quest whose finished stages are only ever set by dialogue filtered to named speakers (no script, no
-    line anyone may say). If they are all gone, the quest can never finish: the game closes it then.
+    line anyone may say). If they are all gone, the quest can never finish: the quest lists hide it then.
+disables: ids a script or dialogue result disables by name and nothing enables again. A listed speaker who is
+    disabled counts as gone; an unlisted one only after the player has been seen with them (a person a quest
+    switches on later starts disabled).
 """
 import bisect
 import json
@@ -22,6 +25,7 @@ DELETED = 0x20
 _ID = r'(?:"([^"]+)"|([\w\-\'.]+))'
 JOURNAL_RE = re.compile(r'\b(?:journal|setjournalindex)\s*,?\s*' + _ID + r'\s*,?\s*(-?\d+)', re.I)
 ADDTOPIC_RE = re.compile(r'\baddtopic\s*,?\s*' + _ID, re.I)
+ENABLE_RE = re.compile(_ID + r'\s*->\s*(disable|enable)\b', re.I)
 
 
 def _code(text):
@@ -36,6 +40,18 @@ def journal_sets(text):
 
 def added_topics(text):
     return [(a or b).strip().lower() for a, b in ADDTOPIC_RE.findall(_code(text))]
+
+
+def disabled_for_good(infos, scripts):
+    """ids (lower case) a script or dialogue result disables by name (\"id\"->Disable) and nothing in the load order
+    enables again by name: people another plugin takes out of the world and never brings back."""
+    off, on = set(), set()
+    for text in [r["result"] for r in infos] + [t for _p, t in scripts]:
+        for a, b, verb in ENABLE_RE.findall(_code(text)):
+            ident = (a or b).strip().lower()
+            if ident != "player":
+                (off if verb.lower() == "disable" else on).add(ident)
+    return sorted(off - on)
 
 
 def condition_quests(conds):
@@ -163,7 +179,8 @@ def quest_rules(infos, scripts):
             if n in finished.get(q, ()):
                 open_ended.add(q)
     stuck = {q: sorted(a) for q, a in finishers.items() if q not in open_ended and q not in restart}
-    return {"topics": dict(sorted(topics.items())), "stuck": dict(sorted(stuck.items()))}
+    return {"topics": dict(sorted(topics.items())), "stuck": dict(sorted(stuck.items())),
+            "disables": disabled_for_good(infos, scripts)}
 
 
 def write_quest_data(args, order):
@@ -177,5 +194,6 @@ def write_quest_data(args, order):
         json.dump(payload, f, ensure_ascii=False, indent=1)
     os.replace(tmp, os.path.join(out_dir, QUESTS_DATA))
     print(f"  quest tidy data: {len(rules['topics'])} quest topic(s), {len(rules['stuck'])} quest(s) that only "
-          f"named speakers can finish (MWSE\\config\\{QUESTS_DATA})")
+          f"named speakers can finish, {len(rules['disables'])} id(s) a script disables for good "
+          f"(MWSE\\config\\{QUESTS_DATA})")
     return rules

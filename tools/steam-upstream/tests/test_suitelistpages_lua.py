@@ -307,22 +307,27 @@ local readsAtLoad = reads
 handlers.modConfigReady()
 assert(reads == readsAtLoad, "building the menu doesn't read the list")
 local p = pages[#pages]
+for _, q in ipairs(pages) do if q.label == rawget(_G, "PAGE_LABEL") then p = q end end
 p.cats[1]:postCreate()
 assert(reads == readsAtLoad + 1, "opening the page reads it once")
 local g = p.cats[1].components
 """
 
 
-def game(leaf, data_name, data, checks):
+def game(leaf, data_name, data, checks, page=None):
     main = os.path.join(SUITE, leaf, "main.lua").replace("\\", "/")
-    return f'DATA_NAME = "{data_name}"\nDATA = {data}\n' + GAME.replace("MAIN", main) + checks
+    pick = f'PAGE_LABEL = "{page}"\n' if page else ""
+    return pick + f'DATA_NAME = "{data_name}"\nDATA = {data}\n' + GAME.replace("MAIN", main) + checks
 
 
 @need_lua
 def test_collide_page_describes_the_kept_copy(tmp_path):
     run_lua(game("mwcollide", "mwcollide_data", r"""{ generated = "g", cells = { hall = {
   { id = "crate", pos = { 1, 2, 3 }, from = "Early.esp", kept = "Late.esp", keptObject = "Crate" },
-  { id = "ivy", pos = { 1, 2, 3 }, from = "Early.esp", kept = "Late.esp", keptObject = "lantern" } } } }""", r"""
+  { id = "ivy", pos = { 1, 2, 3 }, from = "Early.esp", kept = "Late.esp", keptObject = "lantern" },
+  { id = "helm", pos = { 7, 8, 9 }, from = "Early.esp", kept = "Late.esp", keptObject = "helm" } } },
+  spread = { hall = { { id = "helm", pos = { 7, 8, 9 }, from = "Early.esp", near = "anvil", nearPos = { 0, 0, 0 },
+    nearFrom = "Smith.esp" } } } }""", r"""
 assert(p.label == "Doubled Objects List")
 assert(p.infos[1].text:find("2 doubled object%(s%) in 1 cell%(s%), from 1 plugin%(s%)"), p.infos[1].text)
 assert(g[1].label == "Early.esp (2)")
@@ -333,7 +338,21 @@ local want = table.concat({
 }, "\n")
 assert(joined(g[1]) == want, joined(g[1]))
 print("ok")
-"""), tmp_path)
+""", "Doubled Objects List"), tmp_path)
+
+
+@need_lua
+def test_collide_clipping_page_lists_the_nudged_items_apart(tmp_path):
+    run_lua(game("mwcollide", "mwcollide_data", r"""{ generated = "g", cells = { hall = {
+  { id = "crate", pos = { 1, 2, 3 }, from = "Early.esp", kept = "Late.esp", keptObject = "Crate" } } },
+  spread = { hall = { { id = "helm", pos = { 7, 8, 9 }, from = "Early.esp", near = "anvil", nearPos = { 0, 0, 0 },
+    nearFrom = "Smith.esp" } } } }""", r"""
+assert(p.label == "Clipping Items List")
+assert(p.infos[1].text:find("1 item%(s%) in 1 cell%(s%), from 1 plugin%(s%)"), p.infos[1].text)
+assert(p.infos[2].text == "Page 1 of 1", "paged like the doubled list")
+assert(joined(g[1]) == "16|- Hall (1)\n40|helm  -  near Smith.esp's anvil  [7, 8, 9]", joined(g[1]))
+print("ok")
+""", "Clipping Items List"), tmp_path)
 
 
 @need_lua
@@ -389,7 +408,8 @@ def test_list_pages_are_added_by_their_mods():
     for leaf, cfg, label in (("mwfloatfix", "mwfloatfix_data", "Listed Items"),
                              ("mwcollide", "mwcollide_data", "Doubled Objects List"),
                              ("mwperformers", "mwperformers_data", "Listed Performers"),
-                             ("mwstranded", "mwstranded_data", "Listed Objects")):
+                             ("mwstranded", "mwstranded_data", "Listed Objects"),
+                             ("mwscriptfix", "mwconditionals_data", "Conditionals")):
         with open(os.path.join(SUITE, leaf, "main.lua"), encoding="utf-8") as f:
             src = f.read()
         assert 'pcall(require, "suitelistpages")' in src, leaf

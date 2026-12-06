@@ -122,7 +122,7 @@ local function onPreLoad(e)
 
 		-- 4. Present user-facing error message
 		local okText = "OK"
-		local okGmst = tes3.findGMST(tes3.gmst.sOk)
+		local okGmst = tes3.findGMST(tes3.gmst.sOK)
 		if okGmst and okGmst.value and #okGmst.value > 0 then
 			okText = okGmst.value
 		end

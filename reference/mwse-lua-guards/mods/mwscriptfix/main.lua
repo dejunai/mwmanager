@@ -9,14 +9,23 @@
         nothing it started survives a load;
       * in flag mode, when a reference with a patched script becomes active again (its cell loads), it zeroes that
         script's loop flags, so the loop the engine stopped when the cell unloaded starts again.
+      * player-targeted loops (repairs that say "on player", e.g. TawernAmbient01 on the player in an inn): if that
+        loop is already playing on the player, the flag is left set (or set back to 1) so the script does not start a
+        second copy. On a game load, a player-targeted loop that is already playing is stopped, then MWSF_Epoch is
+        bumped, so the script re-arms and starts one fresh copy.
     Which scripts and flags: Data Files\MWSE\config\mwscriptfix_data.json, written by --scriptfix.
     Idle (nothing registered) when the patch isn't active. It never blocks a sound and saves nothing of its own.
+
+    The MCM's third tab, Conditionals, lists MWSE\config\mwconditionals_data.json: scripts whose elseif was
+    rewritten to if, an elseif after an endif that is reported only, and scripts left as they are. That file is
+    read only when the tab is opened. By MW Conflict Tools Team.
 ]]
 
 local logInfo = require("suitelog").info
 
 local PATCH = "mwdialog_check - MWScriptFix.esp"
 local flagsByScript = {}
+local flagsByRawId = {}                          -- script id as spelled -> its loop flags, or false
 local errors = 0
 local PAGE_SIZE = 100
 -- the bullet only, ASCII: the indent is the label's left border (styleSoundList). The game's fonts draw a UTF-8
@@ -35,21 +44,83 @@ local function guarded(fn)
     end
 end
 
+-- script id (lower) -> { flag name -> sound id (lower) } for loops repaired as "on player"
+local playerSoundsByScript = {}
+
+-- "loop: tawernambient01 (on player)" -> "tawernambient01"
+local function playerSoundFromRepair(text)
+    if type(text) ~= "string" then return nil end
+    local sound = text:match("^[Ll]oop:%s*(.-)%s*%([Oo]n [Pp]layer%)%s*$")
+    if sound and sound ~= "" then return sound:lower() end
+    return nil
+end
+
+local function playingOnPlayer(soundId)
+    local player = tes3.player
+    if not player or type(soundId) ~= "string" then return false end
+    local snd = soundId
+    if tes3.getSound then
+        local ok, obj = pcall(tes3.getSound, soundId)
+        if ok and obj then snd = obj end
+    end
+    local ok, playing = pcall(tes3.getSoundPlaying, { sound = snd, reference = player })
+    return ok and playing == true
+end
+
+-- stop player-targeted loops that are already playing (before a load re-arm starts a fresh copy)
+local function stopPlayerTargetedLoops()
+    local player = tes3.player
+    if not player or not tes3.removeSound then return end
+    local seen = {}
+    for _, sounds in pairs(playerSoundsByScript) do
+        for _, soundId in pairs(sounds) do
+            if not seen[soundId] then
+                seen[soundId] = true
+                if playingOnPlayer(soundId) then
+                    pcall(tes3.removeSound, { sound = soundId, reference = player })
+                end
+            end
+        end
+    end
+end
+
 local function onLoaded()
     local epoch = tes3.findGlobal("MWSF_Epoch")
-    if epoch then epoch.value = (epoch.value % 32000) + 1 end
+    if not epoch then return end
+    -- a script may already have started a player-targeted loop before this runs; stop it, then
+    -- bump the epoch so the script re-arms and starts one copy
+    stopPlayerTargetedLoops()
+    epoch.value = (epoch.value % 32000) + 1
 end
 
 local function onReferenceActivated(e)
     local ref = e.reference
     local script = ref and ref.object and ref.object.script
     if not script then return end
-    local flags = flagsByScript[script.id:lower()]
+    local sid = script.id
+    local flags = flagsByRawId[sid]              -- by the id as the game spells it: lowered once per script, not per activation
+    if flags == nil then
+        flags = flagsByScript[sid:lower()] or false
+        flagsByRawId[sid] = flags
+    end
     if not flags then return end
     local context = ref.context                  -- nil until the reference's script has run with variables
     if not context then return end
-    for _, name in ipairs(flags) do context[name] = 0 end
-    ref.modified = true
+    local sounds = playerSoundsByScript[sid:lower()]
+    local changed = false
+    for _, name in ipairs(flags) do
+        local soundId = sounds and sounds[name]
+        if soundId and playingOnPlayer(soundId) then
+            if context[name] ~= 1 then
+                context[name] = 1                -- already playing: keep the flag set so the script does not start another copy
+                changed = true
+            end
+        elseif context[name] ~= 0 then
+            context[name] = 0
+            changed = true
+        end
+    end
+    if changed then ref.modified = true end
 end
 
 local function start()
@@ -57,6 +128,8 @@ local function start()
         logInfo("[mwscriptfix] idle: %s is not active", PATCH)
         return
     end
+    flagsByRawId = {}
+    playerSoundsByScript = {}
     local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
     local count = 0
     if ok and type(data) == "table" and data.version == 1 and type(data.scripts) == "table" then
@@ -64,6 +137,18 @@ local function start()
             if type(id) == "string" and type(info) == "table" and type(info.loopFlags) == "table" and #info.loopFlags > 0 then
                 flagsByScript[id:lower()] = info.loopFlags
                 count = count + 1
+                local map, fi = {}, 1
+                for _, repair in ipairs(type(info.repairs) == "table" and info.repairs or {}) do
+                    local soundId = playerSoundFromRepair(repair)
+                    if soundId then
+                        while fi <= #info.loopFlags and map[info.loopFlags[fi]] do fi = fi + 1 end
+                        if fi <= #info.loopFlags then
+                            map[info.loopFlags[fi]] = soundId
+                            fi = fi + 1
+                        end
+                    end
+                end
+                if next(map) then playerSoundsByScript[id:lower()] = map end
             end
         end
     else
@@ -304,16 +389,102 @@ local function addPage(template, data, kind)
     apply()
 end
 
+
+-- "line 32" or "lines 12, 40" (1-based source lines, already ascending)
+local function formatConditionalLines(lines)
+    local nums = {}
+    if type(lines) == "table" then
+        for _, n in ipairs(lines) do
+            local v = tonumber(n)
+            if v then nums[#nums + 1] = tostring(math.floor(v)) end
+        end
+    end
+    if #nums == 0 then
+        return "line ?"
+    elseif #nums == 1 then
+        return "line " .. nums[1]
+    end
+    return "lines " .. table.concat(nums, ", ")
+end
+
+-- "ScriptId (Plugin.esp)  -  line N: why" (ASCII spaces only; the plugin after the script)
+local function formatConditionalRow(entry)
+    entry = type(entry) == "table" and entry or {}
+    local script = (type(entry.script) == "string" and entry.script ~= "") and entry.script or "?"
+    local plugin = (type(entry.plugin) == "string" and entry.plugin ~= "") and entry.plugin or "?"
+    local why = type(entry.why) == "string" and entry.why or ""
+    return string.format("%s (%s)  -  %s: %s", script, plugin, formatConditionalLines(entry.lines), why)
+end
+
+-- Fixed, then Reported, then Left as is; each section keeps the file's order (not grouped by plugin)
+-- An older file with no reported key is treated as an empty Reported section.
+local function collectConditionalEntries(data)
+    local out = {}
+    local function add(section, list)
+        if type(list) ~= "table" then return end
+        for _, entry in ipairs(list) do
+            if type(entry) == "table" then
+                out[#out + 1] = { group = section, line = formatConditionalRow(entry) }
+            end
+        end
+    end
+    if type(data) == "table" then
+        add("Fixed", data.fixed)
+        add("Reported", data.reported)
+        add("Left as is", data.left)
+    end
+    return out
+end
+
+local function countConditionalList(list)
+    local n = 0
+    if type(list) == "table" then
+        for _ in ipairs(list) do n = n + 1 end
+    end
+    return n
+end
+
+-- read-only Conditionals tab; the data file is read only when the tab is opened
+local function addConditionalsPage(template)
+    local okList, listPages = pcall(require, "suitelistpages")
+    if not okList then
+        mwse.log("[mwscriptfix] the Conditionals list page is unavailable: %s", tostring(listPages))
+        return
+    end
+    listPages.createListPage(template, {
+        label = "Conditionals",
+        configName = "mwconditionals_data",
+        noun = "scripts",
+        entries = collectConditionalEntries,
+        summary = function(data)
+            local counts = type(data.counts) == "table" and data.counts or {}
+            local fixed = tonumber(counts.fixed) or countConditionalList(data.fixed)
+            local reported = tonumber(counts.reported) or countConditionalList(data.reported)
+            local left = tonumber(counts.left) or countConditionalList(data.left)
+            return string.format("%d script(s) fixed, %d reported, %d left as is, listed %s. --scriptfix changes an "
+                .. "elseif to if only when that elseif opens a conditional; an elseif that follows an endif is "
+                .. "reported only and is not rewritten.",
+                fixed, reported, left, tostring(data.generated or "?"))
+        end,
+        missing = "There is no MWSE\\config\\mwconditionals_data.json yet. Run conflict-tools --fix "
+            .. "(or --scriptfix) to write it, and this page lists the scripts it fixed, reported or left as is.",
+        empty = "mwconditionals_data.json lists no scripts: nothing was fixed, reported or left as is.",
+    })
+end
+
 local function registerMcm()
     local template = mwse.mcm.createTemplate({ name = "mwscriptfix" })
     local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
-    if not (ok and type(data) == "table" and type(data.scripts) == "table") then
-        template:createPage({ label = "Script Repairs" }):createInfo({ text = "No scripts are repaired yet. "
-            .. "mwdialog_check --scriptfix (or --fix) builds " .. PATCH .. ", and these pages list what it repaired." })
-        template:register()
-        return
+    if ok and type(data) == "table" and type(data.scripts) == "table" then
+        for _, kind in ipairs(KINDS) do addPage(template, data, kind) end
+    else
+        for _, kind in ipairs(KINDS) do
+            template:createPage({ label = kind.label }):createInfo({ text = "No scripts are repaired yet. "
+                .. "mwdialog_check --scriptfix (or --fix) builds " .. PATCH
+                .. ", and these pages list what it repaired." })
+        end
     end
-    for _, kind in ipairs(KINDS) do addPage(template, data, kind) end
+    addConditionalsPage(template)
     template:register()
 end
 
@@ -323,6 +494,7 @@ return {
     onLoaded = onLoaded,
     onReferenceActivated = onReferenceActivated,
     flagsByScript = flagsByScript,
+    playerSoundsByScript = function() return playerSoundsByScript end,
     PAGE_SIZE = PAGE_SIZE,
     HEADER_FONT = HEADER_FONT,
     SOUND_INDENT = SOUND_INDENT,
@@ -331,4 +503,7 @@ return {
     KINDS = KINDS,
     pageGroups = pageGroups,
     formatPageText = formatPageText,
+    formatConditionalLines = formatConditionalLines,
+    formatConditionalRow = formatConditionalRow,
+    collectConditionalEntries = collectConditionalEntries,
 }

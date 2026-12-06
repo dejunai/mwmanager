@@ -2,7 +2,7 @@
 name = "mwteleportguard"
 version = "1.0.0"
 description = "Mod-agnostic protection deferring scripted dialogue teleports until conversation closes, preventing freezes and companion abandonment."
-authors = ["MWSE Team"]
+authors = ["MW Conflict Tools Team"]
 
 [tools.mwse]
 lua-mod = "mwsuite.mwteleportguard"

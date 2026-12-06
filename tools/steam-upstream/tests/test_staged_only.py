@@ -7,6 +7,7 @@ leave Data Files unpatched, and a later repair put the old staged file back). As
 staged file and break the link. Each test builds a fake game with a Data Files folder whose files are Vortex-style
 hard links to the staged ones, and watches every open of a Data Files path (and every write-mode open of a file
 hard-linked into it). Temporary folders only; never a game install. Python 3.9+."""
+import argparse
 import builtins
 import hashlib
 import io
@@ -759,6 +760,23 @@ def test_after_mwse_update_is_idempotent_on_a_second_run(game, monkeypatch):
     outcome, reason, rc = vt.tidy_after_mwse_update(0, "aaa111", str(game.dir), log=lambda *a: None)
     assert outcome == "updated" and rc == 0
     assert core.read_bytes() == patched and core.stat().st_mtime_ns == mtime
+
+
+def test_plain_apply_repatches_the_core_when_mwse_version_txt_changed(game, monkeypatch, capsys):
+    """MWSE-Update.exe run by hand (no --after-mwse-update): tidy sees mwse-version.txt change and --apply
+    re-patches the core, with no plan needed; once recorded, the next --apply leaves the core alone."""
+    _prep_core(game, monkeypatch)
+    core = game.data / "MWSE" / "core" / "mcm" / "components" / "pages" / "ExclusionsPage.lua"
+    put(game.dir / "mwse-version.txt", "bbb222")
+    assert vt.mwse_core_due(str(game.dir))[0]
+    args = argparse.Namespace(lua_only=False, no_lua=False, no_assets=False)
+    assert vt.apply_main(args) == 0
+    assert b"localpatch" in core.read_bytes() and not vt.mwse_core_due(str(game.dir))[0]
+    put(core, _stock_core())                       # nothing changed MWSE since: the core is not touched again
+    assert vt.apply_main(args) == 2
+    assert b"localpatch" not in core.read_bytes()
+    put(game.dir / "mwse-version.txt", "ccc333")   # the next update is seen again
+    assert vt.mwse_core_due(str(game.dir))[0]
 
 
 def test_allow_core_writes_is_limited_to_mwse_core(game):

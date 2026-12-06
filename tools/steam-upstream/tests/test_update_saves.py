@@ -55,8 +55,8 @@ def order(df):
     return [(n, str(df / n)) for n in ("Base.esm", "Kept.esp", SCRIPTFIX, m.CELL_WINNER_PATCH)]
 
 
-def save(path, masters, cells, extra=(), mtime=None):
-    data = tes3(masters) + b"".join(cells) + b"".join(extra)
+def save(path, masters, cells, extra=(), mtime=None, count=0):
+    data = tes3(masters, count) + b"".join(cells) + b"".join(extra)
     path.write_bytes(data)
     if mtime:
         os.utime(path, (mtime, mtime))
@@ -167,8 +167,12 @@ def test_a_crash_at_the_replace_leaves_undo_a_run_it_can_see(tmp_path, monkeypat
     manifests = list(folder.glob("update-saves-*.json"))
     assert len(manifests) == 1 and "a.ess" in manifests[0].read_text(encoding="utf-8")
     assert not list(folder.glob("*.json.tmp"))
+    capsys.readouterr()
+    MS.update_saves(order(df), str(df), str(tmp_path), 15, dry_run=True)
+    assert "a.ess.mwdtmp is left from a write that didn't finish" in capsys.readouterr().out
     assert MS.undo(str(tmp_path)) == 0
-    assert p.read_bytes() == original and "a.ess" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert p.read_bytes() == original and "Never replaced" in out and "saved over since" not in out
 
 
 def test_refused_while_the_game_runs(tmp_path, monkeypatch):
@@ -185,6 +189,7 @@ def test_cli_picks_newest_saves_and_dry_run_writes_nothing(tmp_path, capsys):
     for i in range(3):
         save(tmp_path / "Saves" / f"s{i}.ess", [("Base.esm", 1)], [], mtime=1_000_000 + i)
     before = {q: q.read_bytes() for q in (tmp_path / "Saves").iterdir()}
+    (tmp_path / "Morrowind.ini").write_text("[Game Files]\nGameFile0=Base.esm\n")
     args = [str(df), "--plugins", "Base.esm", "--no-vortex", "--dry-run"]
     assert m.main(args + ["--update-saves", "2"]) == 0
     out = capsys.readouterr().out
@@ -214,7 +219,7 @@ def test_gone_scripts_and_objects_are_taken_out(tmp_path, monkeypatch, capsys):
     state = [rec("NPCC", sub("NAME", z("vanished_npc")) + sub("NPCO", struct.pack("<i", 1) + z("gen3").ljust(32, bytes(1)))),
              rec("SCPT", sub("SCHD", schd("gone", 0, 0, 0)) + locals_(0, 0, 0))]
     p = tmp_path / "Saves" / "b.ess"
-    save(p, [("Base.esm", base), ("Kept.esp", (df / "Kept.esp").stat().st_size)], made + [cells], state)
+    save(p, [("Base.esm", base), ("Kept.esp", (df / "Kept.esp").stat().st_size)], made + [cells], state, count=7)
     names_now = [n for n, _p in order(df)]
     assert MS.update_saves(order(df), str(df), str(tmp_path), 15) == 0
     out = capsys.readouterr().out
@@ -224,6 +229,7 @@ def test_gone_scripts_and_objects_are_taken_out(tmp_path, monkeypatch, capsys):
     assert set(s["created"]) == {"gen2", "gen3"} and s["state"] == set()   # gen3 is carried: kept
     assert s["scripts"] == set() and s["locals"] == {}                 # the gone script and its variables
     assert [n for n, _s in s["masters"]] == names_now
+    assert struct.unpack_from("<I", p.read_bytes(), 320)[0] == 4     # HEDR's count: gen1, vanished_npc, gone out
 
 
 def test_a_reordered_load_order_rewrites_the_list_and_the_keys():
@@ -261,7 +267,95 @@ def test_pad_leaves_locals_alone_when_the_data_does_not_match_its_counts(bad):
     assert MS.pad_locals(subs, (2, 0, 0), (3, 0, 0)) is None
 
 
+def test_renumbering_takes_the_long_key_form_past_255():
+    """The other way across the boundary: a plugin added ahead moves a key from 255 to 256, so it widens to 8
+    bytes; one that stays at or below 255 keeps the short form."""
+    masters = [(f"P{i}.esp", 1) for i in range(1, 256)]                 # positions 1..255
+    data = tes3(masters) + cell("Here", [(struct.pack("<I", (255 << 24) | 5), b""),
+                                         (struct.pack("<I", (1 << 24) | 7), b"")])
+    now = [("New.esp", 1)] + masters                                        # everything moves up one
+    cur = {"loaded": {n.lower(): (n, n) for n, _s in now}, "sizes": {}, "deleted": set(), "counts": {},
+           "scriptfix": set(), "headers": {}}
+    new, did, _dropped = MS.repair(data, cur)
+    assert did["order"] == 1
+    cells = [b for _o, t, _f, b in MS.T.iter_records(new) if t == "CELL"]
+    keys = [b for n, b in MS.T.iter_subs(cells[0]) if n == "FRMR"]
+    assert keys == [struct.pack("<II", 256, 5), struct.pack("<I", (2 << 24) | 7)]
+    assert MS.repair(new, cur)[0] == new                               # done once: the same bytes again
+
+
+def test_locals_that_shrank_or_stayed_are_left_alone(tmp_path, monkeypatch):
+    """Padding trusts growth only: a script with fewer locals now (a mod update removed one) is reported and its
+    saved values untouched, even when --scriptfix rewrote it; equal counts are not a repair at all."""
+    monkeypatch.setattr(MS, "game_running", lambda: False)
+    df = game(tmp_path)
+    base_size = (df / "Base.esm").stat().st_size
+    p = tmp_path / "Saves" / "a.ess"
+    save(p, [("Base.esm", base_size)],
+         [cell("Here", [(struct.pack("<I", (1 << 24) | 1), sub("SCRI", z("grows")) + locals_(3, 0, 1)),
+                        (struct.pack("<I", (1 << 24) | 2), sub("SCRI", z("same")) + locals_(1, 0, 0))])])
+    before = MS.read_save(str(p))
+    cur = MS.current_state(order(df), str(df), str(tmp_path), set(before["locals"]))
+    a = MS.assess(before, cur)
+    assert a["other"] == ["grows"] and a["pad"] == [] and a["more"] == []     # 'same' is equal: not listed
+    MS.update_saves(order(df), str(df), str(tmp_path), 15)
+    after = MS.read_save(str(p))
+    assert after["locals"] == before["locals"]
+    cells = [b for _o, t, _f, b in MS.T.iter_records(p.read_bytes()) if t == "CELL"]
+    assert MS.T.first_sub(cells[0], b"SLSD") == b"\x01\x00" * 3
+
+
+def test_undo_refuses_a_zipped_original_that_was_changed(tmp_path, monkeypatch, capsys):
+    """The manifest keeps the original's hash: a zip whose copy no longer matches it is not restored."""
+    monkeypatch.setattr(MS, "game_running", lambda: False)
+    df = game(tmp_path)
+    p, _original = full_save(tmp_path, df)
+    MS.update_saves(order(df), str(df), str(tmp_path), 15)
+    repaired = p.read_bytes()
+    zp = next((tmp_path / "mwdialog_backup" / MS.SAVES_BACKUP).glob("update-saves-*.zip"))
+    with zipfile.ZipFile(zp, "w") as zf:
+        zf.writestr("a.ess", b"not the original")
+    assert MS.undo(str(tmp_path)) == 1
+    assert p.read_bytes() == repaired and "no longer matches" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("flag", ["--unscrew-saves", "--unfuq-saves"])
 def test_aliases(flag):
     assert m.parse_check_argv(["x", flag, "3"]).update_saves == "3"
     assert m.parse_check_argv(["x", flag]).update_saves == "15"
+
+
+def test_a_plugin_name_outside_cp1252_is_written_not_raised(tmp_path, monkeypatch):
+    """Written in --encoding (here cp1251, as a Russian install sets it); under cp1252 it reads back as ?s, not raised."""
+    monkeypatch.setattr(MS, "game_running", lambda: False)
+    monkeypatch.setattr(T, "ENC", "cp1251")
+    df = game(tmp_path)
+    plugin(df / "Город.esp", [("Base.esm", 1)], [])
+    p, _original = full_save(tmp_path, df)
+    assert MS.update_saves(order(df) + [("Город.esp", str(df / "Город.esp"))], str(df), str(tmp_path), 15) == 0
+    assert MS.read_save(str(p))["masters"][-1][0] == "Город.esp"
+
+
+def test_one_failed_save_fails_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(MS, "game_running", lambda: False)
+    df = game(tmp_path)
+    full_save(tmp_path, df)
+    (tmp_path / "Saves" / "broken.ess").write_bytes(b"not a save")
+    assert MS.update_saves(order(df), str(df), str(tmp_path), 15) == 1
+
+
+def test_two_runs_in_one_second_keep_two_backups(tmp_path, monkeypatch):
+    monkeypatch.setattr(MS, "game_running", lambda: False)
+    monkeypatch.setattr(MS.time, "strftime", lambda fmt, *a: "20260101-000000")
+    df = game(tmp_path)
+    full_save(tmp_path, df)
+    MS.update_saves(order(df), str(df), str(tmp_path), 15)
+    p2 = tmp_path / "Saves" / "b.ess"
+    p2.write_bytes((tmp_path / "Saves" / "a.ess").read_bytes())
+    os.replace(tmp_path / "Saves" / "a.ess", tmp_path / "keep.ess")
+    p, original = full_save(tmp_path, df)
+    MS.update_saves(order(df), str(df), str(tmp_path), 15)
+    folder = tmp_path / "mwdialog_backup" / MS.SAVES_BACKUP
+    assert sorted(q.name for q in folder.glob("*.json")) == ["update-saves-20260101-000000-2.json",
+                                                             "update-saves-20260101-000000.json"]
+    assert MS.undo(str(tmp_path)) == 0 and p.read_bytes() == original     # the second run's

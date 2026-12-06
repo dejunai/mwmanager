@@ -11,8 +11,9 @@ local template = mwse.mcm.createTemplate({ name = "mwcriminal", onClose = save }
 local page = template:createSideBarPage({
     label = "Settings",
     description = "Sneaking, theft and door locks in one mod. Before turning a switch on, turn off the original mod "
-        .. "it replaces (named in each description). Shift+activate on a door or container adds it to the "
-        .. "Blacklist, and mwcriminal leaves it alone after that (anything else activates as usual).",
+        .. "it replaces (named in each description). The Blacklist key (Shift+K) on a door or container under the "
+        .. "crosshair adds it to the Blacklist so it is not night-locked. That does not make opening it legal: an "
+        .. "ESP or script lock is left in place, and picking or entering still follows the usual crime rules.",
 })
 
 local function yesNo(parent, id, label, description)
@@ -23,12 +24,21 @@ end
 page:createYesNoButton({ label = "Enable crime and lock changes", description = "Master switch. While it is off, none of the options below (or the inspector key) do anything.",
     variable = mwse.mcm.createTableVariable({ id = "enabled", table = config }) })
 
+page:createKeyBinder({
+    label = "Blacklist key",
+    description = "Look at a door or container and press this to add it to the Blacklist, so it is not night-locked "
+        .. "(remove it on the Blacklist tab). This does not make opening it legal. Default: Shift+K.",
+    allowCombinations = true,
+    variable = mwse.mcm.createTableVariable({ id = "blacklistKey", table = config }),
+})
+
 local theft = page:createCategory("Theft")
 yesNo(theft, "sneakToSteal", "Must sneak to steal",
     "Things that belong to someone (items, containers) can only be taken or opened while sneaking, so a stray click is never a theft. Replaces Accidental Theft Protection.")
 theft:createKeyBinder({
-    label = "Steal standing: hold this key",
-    description = "With 'Must sneak to steal' on, hold this key while standing and taking something owned. "
+    label = "Steal standing: press this key",
+    description = "With 'Must sneak to steal' on, press this key while standing and looking at something owned to "
+        .. "take or open it (a theft, as when sneaking). "
         .. "Default: K. When this key is shared with the detection inspector, the inspector opens while you sneak.",
     variable = mwse.mcm.createTableVariable({ id = "standingStealKey", table = config }),
 })
@@ -94,7 +104,8 @@ sneak:createSlider({
 
 local locks = page:createCategory("Locks and doors")
 yesNo(locks, "interiorExit", "Never locked inside",
-    "A door leading from inside a building to the outside is unlocked when you use it, so you can never be locked in.")
+    "A door leading from inside a building to the outside is unlocked when you use it, so you can never be locked in. "
+        .. "A door that needs a key or has its own script (a jail, a quest) stays locked.")
 yesNo(locks, "sneakToPick", "Must sneak to pick locks",
     "A locked door or container you have no key for only rattles unless you sneak; sneaking starts lockpicking (Modern Lockpicking). "
         .. "If you have the key (also on a supported keyring), it opens normally without sneaking, even if it is owned.")
@@ -112,9 +123,11 @@ yesNo(locks, "knocking", "Knock on locked doors",
     "Using a locked door without sneaking knocks on it and waits a few seconds. If someone willing inside answers, they open the door and you go in; they stand back from the doorway to let you through. If not, a brief message says there is no response. The chance is mainly their disposition toward you, plus a little for Speechcraft, Personality, reputation and a shared faction, and a little against lateness in the knock window and a bounty. It never goes above the cap or below the floor below. A second knock on the same door in the same hour gets the same answer. Replaces abot Door Locks knocking.")
 local hourSliders = {}
 locks:createYesNoButton({ label = "Lock doors on Intruder's hours",
-    description = "With Intruder installed: doors lock when Intruder starts calling entering trespassing and open the "
-        .. "hour after it stops (its hours, set in Intruder's own settings), so the two always agree. The two sliders "
-        .. "for when doors lock and open are greyed out while this is on. Greyed out without Intruder.",
+    description = "With Intruder installed: a door is night-locked exactly when going through it would be trespassing "
+        .. "under Intruder's own check (its cell keywords, blacklist and hours, set in Intruder's settings). "
+        .. "mwcriminal's own public-name and interior-type rules are not used while this is on. Doors open again when "
+        .. "that check says no. The two sliders for when doors lock and open are greyed out while this is on. Greyed "
+        .. "out without Intruder.",
     variable = mwse.mcm.createTableVariable({ id = "useIntruderHours", table = config }),
     checkDisabled = function() return core.intruderRule() == nil end,
     callback = function()
@@ -146,9 +159,9 @@ locks:createSlider({
 
 -- built each time the page opens, so entries added in game show up
 local blacklist = template:createPage({ label = "Blacklist" })
-blacklist:createInfo({ text = "Click Remove to take an entry off the list, so mwcriminal handles it again." })
+blacklist:createInfo({ text = "Click Remove to take an entry off the list, so it can be night-locked again if the evening rule says so." })
 blacklist:createCategory({
-    label = "Doors and containers mwcriminal ignores (Shift+activate adds one)",
+    label = "Doors and containers that are never night-locked (the Blacklist key, Shift+K, adds one)",
     postCreate = function(self)
         local box = self.elements.subcomponentsContainer
         local keys = {}
@@ -163,6 +176,7 @@ blacklist:createCategory({
             row:createButton({ text = "Remove" }):register("mouseClick", function()
                 config.blacklist[key] = nil
                 save()
+                if config.eveningLocks then core.refreshLoadedCellLocks() end
                 row:destroy()
                 box:getTopLevelMenu():updateLayout()
             end)
@@ -197,11 +211,11 @@ local CREDITS = {
     { mod = "Door Locks (abotDoorLocks)", author = "abot",
       idea = "Homes lock by time of day, place, faction and owner while public places stay open; knocking on a locked door and someone answering it; opening doors with keys kept on a keyring.",
       url = "https://www.nexusmods.com/morrowind/mods/54754" },
-    { mod = "mwcompanionsneak", author = "dej (dejunai)",
+    { mod = "mwcompanionsneak", author = "MW Conflict Tools Team",
       idea = "Companion and creature sneak detection: followers, escorts and blacklisted actors never notice you sneaking (inspector, blacklist and settings), now part of mwcriminal." },
 }
 local credits = template:createPage({ label = "Credits" })
-credits:createInfo({ text = "mwcriminal is by dejunai. It borrows ideas from the mods below. Each link opens the original mod's page; please support their authors." })
+credits:createInfo({ text = "mwcriminal is by MW Conflict Tools Team. It borrows ideas from the mods below. Each link opens the original mod's page; please support their authors." })
 for _, c in ipairs(CREDITS) do
     local cat = credits:createCategory(c.mod .. " - by " .. c.author)
     cat:createInfo({ text = c.idea })

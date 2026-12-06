@@ -139,7 +139,7 @@ assert(cfg.mcaSitterFacingEnabled == true and cfg.mcaSitterSeatEnabled == true, 
 
 local patch = require("mwpluginpatches.patches.mcaSitters")
 assert(patch.init() == true, "init")
-assert(logged("Morrowind Comes Alive sitters"), "init log")
+assert(logged("Sitters: MCA facing kept"), "init log")
 assert(handlers.simulate == nil and handlers.enterFrame == nil, "nothing per frame")
 local pr = {}
 for _, h in ipairs(handlers.activate) do pr[#pr + 1] = h.priority end
@@ -373,6 +373,84 @@ assert(s2.facing ~= 1.0, "facing toggle off: Small QoL turn stays")
 cfg.mcaSitterSeatEnabled = false
 assert(patch.fixSeat(eater3) == "off", "seat toggle off")
 
+-- 10b. any NPC with its own animation, seated on nothing, goes onto a free seat
+assert(cfg.posedSittersEnabled == true, "seated NPCs default on")
+local function posed(id, pelvis, fwd, knee, opts)
+  local r = npc(id, { mesh = "am\\xam_sitting.nif", x = opts.x, y = opts.y, z = 0, facing = 0, pkg = wander0 })
+  r.cell = opts.cell
+  local bones = {
+    ["Bip01 Pelvis"] = function() return r.position.x, r.position.y + fwd, r.position.z + pelvis end,
+    ["Bip01 L Calf"] = function() return r.position.x, r.position.y + fwd + 20, r.position.z + knee end,
+  }
+  r.sceneNode = { getObjectByName = function(_, name)
+    local b = bones[name]
+    if not b then return nil end
+    local x, y, z = b()
+    return { worldTransform = { translation = { x = x, y = y, z = z } } }
+  end }
+  return r
+end
+local hall = {}
+local stoolFar = stat("furn_de_stool_01", 150, 0, 0, 30)
+local stoolHere = stat("furn_com_stool_02", 0, 500, 0, 30)
+local midAir = posed("am_hand_placed_a", 45, -20, 47, { x = 0, y = 0, cell = nil })
+local onStool = posed("am_hand_placed_b", 45, 0, 46, { x = 0, y = 500 })
+local standing = posed("am_stander", 70, 0, 35, { x = 50, y = 0 })
+local kneeling = posed("am_kneeler", 40, 0, 5, { x = 60, y = 0 })
+local second = posed("am_hand_placed_c", 45, -20, 47, { x = 10, y = 0 })
+local hallCell = cell({ stoolFar, stoolHere, midAir, onStool, standing, kneeling, second })
+for _, r in ipairs({ midAir, onStool, standing, kneeling, second }) do r.cell = hallCell end
+assert(patch.fixPosed(standing) == "not seated" and patch.fixPosed(kneeling) == "not seated", "standing and kneeling")
+assert(patch.fixPosed(onStool) == "on a seat" and onStool.position.y == 500, "already on a stool")
+assert(patch.fixPosed(midAir) == "latched", "mid-air sitter latched")
+assert(midAir.position.x == 150 and math.abs(midAir.position.y - 20) < 1e-6 and midAir.position.z == 0,
+  "origin 20 units ahead of the stool, so the pelvis (20 behind) lands on it")
+assert(patch.fixPosed(midAir) == "done", "once")
+assert(patch.fixPosed(second) == "no seat" and second.position.x == 10, "a taken seat is not shared")
+local mcaOne = npc("_mca_sitbar_y", { mesh = "MCA\\MCA_AM_SitBar.nif", script = sitterScript, pkg = wander0 })
+assert(patch.fixPosed(mcaOne) == "not posed", "MCA sitters are left to the MCA part")
+local lateOne = posed("am_hand_placed_d", 45, -20, 47, { x = 0, y = 0 })
+lateOne.cell = cell({ stat("furn_de_bench_01", 0, 150, 0, 30), lateOne })
+fire("mobileActivated", { reference = lateOne })
+assert(lateOne.position.y ~= 0, "mobileActivated schedules the pose check")
+cfg.posedSittersEnabled = false
+assert(patch.fixPosed(posed("am_x", 45, -20, 47, { x = 0, y = 0 })) == "off", "toggle off")
+
+-- 10c. someone placed squarely on a chair is left exactly as placed (Seyda Neen census office, AM_Writer): the
+-- chair's model top is its back, far above the pelvis; its base is at the sitter's origin height
+cfg.posedSittersEnabled = true
+local chair = seat("t_imp_furnr_chair_05", 184, -272, 238, 42, -48, math.pi)       -- base 190, back top 280
+local writer = posed("am_writer", 35, 5, 36, { x = 181, y = -271 })
+writer.position.z, writer.facing = 190, 0
+writer.cell = cell({ chair, writer })
+local before = { writer.position.x, writer.position.y, writer.position.z, writer.facing }
+assert(patch.fixPosed(writer) == "on a seat", "seated on a chair, whatever its back reaches")
+assert(writer.position.x == before[1] and writer.position.y == before[2] and writer.position.z == before[3]
+  and writer.facing == before[4], "left exactly as placed")
+-- his saved game (facing 180 from the old latch, placed 360, origin 194): still on the chair, so nothing is changed,
+-- not even the facing; a turned save is the player's to fix (SetAngle), not this patch's
+local saved = posed("am_writer", 35, 5, 36, { x = 180.5, y = -270.8 })
+saved.position.z, saved.facing = 194, math.pi
+saved.startingOrientation = { x = 0, y = 0, z = 2 * math.pi }
+saved.startingPosition = { x = 180.5, y = -270.8, z = 190.4 }
+saved.cell = cell({ chair, saved })
+local was = { saved.position.x, saved.position.y, saved.position.z, saved.facing }
+assert(patch.fixPosed(saved) == "on a seat", "a turned save is still seated on the chair")
+assert(saved.position.x == was[1] and saved.position.y == was[2] and saved.position.z == was[3]
+  and saved.facing == was[4], "nothing changed: position and facing as saved")
+assert(not logged("am_writer"), "nothing logged for him")
+-- a posed sitter that does need a seat keeps its own facing (the chair's is not taken)
+local lost2 = posed("am_lost", 45, -20, 47, { x = 0, y = 0 })
+lost2.facing = 1.0
+local chair2 = seat("furn_de_bench_01", 0, 150, 10, 20, -10, 2.5)
+lost2.cell = cell({ chair2, lost2 })
+assert(patch.fixPosed(lost2) == "latched" and lost2.facing == 1.0, "own facing kept: " .. tostring(lost2.facing))
+assert(logged("keeping its own facing"), "logged as keeping its facing")
+local eater4 = npc("_mca_sitbar_f", { mesh = "AM\\AM_Eater.nif", script = sitterScript, pkg = wander0, x = 0, y = 40, z = 20,
+                   facing = 0.5 })
+eater4.cell = cell({ chair2, eater4 })
+assert(patch.latch(eater4, 0, true) == "latched" and eater4.facing == 2.5, "MCA sitters still face the seat's way")
+
 -- 11. MCA not active: defaults off and init does nothing
 package.loaded["mwpluginpatches.config"] = nil
 package.loaded["mwpluginpatches.patches.mcaSitters"] = nil
@@ -380,7 +458,10 @@ tes3.activeMods = {}
 local off = require("mwpluginpatches.config")
 assert(off.isMcaActive() == false and off.mcaSitterFacingEnabled == false and off.mcaSitterSeatEnabled == false,
   "default off without MCA")
-assert(require("mwpluginpatches.patches.mcaSitters").init() == false, "init gated on MCA")
+off.posedSittersEnabled = false
+assert(require("mwpluginpatches.patches.mcaSitters").init() == false, "init gated on MCA or seated NPCs")
+off.posedSittersEnabled, off.enabled = true, true
+assert(require("mwpluginpatches.patches.mcaSitters").init() == true, "seated NPCs start it without MCA")
 
 for _, p in ipairs(tmpFiles) do os.remove(p) end
 print("ok")

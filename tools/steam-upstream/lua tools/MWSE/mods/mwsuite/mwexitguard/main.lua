@@ -15,7 +15,56 @@ local logInfo = require("suitelog").info
 local config = require("mwexitguard.config")
 local exit = require("mwexitguard.exit")
 
+-- each exit save gets its own time-stamped file, so earlier ones are kept (user, 2026-12-04)
+local function exitSaveFile() return os.date("exitsave_%Y%m%d-%H%M%S") end
+local function exitSaveName() return os.date("Exit Save (%m/%d/%y %H:%M:%S)") end
+
+-- Keep the newest config.exitSaveKeep exit saves; only exitsave_*.ess, never other saves.
+-- The YYYYMMDD-HHMMSS stamp sorts by name in time order.
+local function pruneExitSaves()
+    local keep = math.max(1, math.floor(tonumber(config.exitSaveKeep) or 35))
+    local names = {}
+    local ok, err = pcall(function()
+        for name in lfs.dir("Saves") do
+            if name:lower():match("^exitsave_.*%.ess$") then names[#names + 1] = name end
+        end
+    end)
+    if not ok then logInfo("[mwexitguard] Could not list Saves to prune exit saves: %s", tostring(err)) return end
+    table.sort(names)
+    for i = 1, #names - keep do
+        local removed, rmErr = os.remove("Saves\\" .. names[i])
+        logInfo(removed and "[mwexitguard] Old exit save deleted: %s" or "[mwexitguard] Could not delete %s: %s",
+            names[i], rmErr)
+    end
+end
+
+-- A game the player could save: loaded, not the main menu, player alive.
+local function canExitSave()
+    local mp = tes3.mobilePlayer
+    return tes3.player ~= nil and mp ~= nil and not tes3.onMainMenu() and not mp.isDead
+end
+
 local function fastExit()
+    if config.exitSave and canExitSave() then
+        -- tes3.saveGame writes the file before it returns; false: a save handler (Save Guard while the world
+        -- settles, WBSR during a song, ...) held or blocked it, so nothing was written
+        local file = exitSaveFile()
+        local ok, saved = pcall(tes3.saveGame, { file = file, name = exitSaveName() })
+        if not (ok and saved) then
+            logInfo("[mwexitguard] Exit save did not go through (%s); asking before exiting.",
+                ok and "held or blocked by a save handler" or tostring(saved))
+            tes3.messageBox({
+                message = "The exit save did not go through (another mod or Save Guard is holding saves right now).",
+                buttons = { "Exit without saving", "Cancel" },
+                callback = function(e)
+                    if e.button == 0 then exit.now("Exit Guard, exit save skipped") end
+                end,
+            })
+            return
+        end
+        logInfo("[mwexitguard] Exit save written: %s.ess", file)
+        pruneExitSaves()
+    end
     exit.now("Exit Guard")
 end
 
@@ -88,7 +137,7 @@ local function onMenuMessage(e)
 end
 
 local function onKeyDown(e)
-    if config.enabled and config.enableAltF4 and e.keyCode == tes3.scanCode.f4 and e.isAltDown then
+    if config.enabled and config.enableAltF4 and e.keyCode == tes3.scanCode.F4 and e.isAltDown then
         promptExit()
         return false
     end
@@ -97,7 +146,7 @@ end
 local function onInitialized()
     event.register("uiActivated", onMenuOptionsActivated, { filter = "MenuOptions" })
     event.register("uiActivated", onMenuMessage, { filter = "MenuMessage" })
-    event.register("keyDown", onKeyDown, { filter = tes3.scanCode.f4 })   -- only F4 presses reach it
+    event.register("keyDown", onKeyDown, { filter = tes3.scanCode.F4 })   -- only F4 presses reach it
 
     local ok, err = pcall(function() require("mwexitguard.newgame").init() end)
     if not ok then mwse.log("[mwexitguard] New Game block did not start: %s", tostring(err)) end

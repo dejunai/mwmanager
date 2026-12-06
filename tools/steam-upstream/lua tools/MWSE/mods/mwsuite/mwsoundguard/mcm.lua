@@ -16,8 +16,10 @@ function this.register(config, applySettings)
 
     page:createOnOffButton({
         label = "Enable Sound Guard",
-        description = "Stops extra copies of the same looping sound, and rapid-fire repeats of short sounds, on objects "
-            .. "(never on people or creatures).\n\n"
+        description = "Stops extra copies of the same looping sound, and rapid-fire repeats of short sounds, on objects. "
+            .. "People and creatures are left alone, except a second start of a known environmental loop on the player "
+            .. "(tavern ambience and other loops mwscriptfix lists as on the player). Voices, footsteps and combat are "
+            .. "not blocked.\n\n"
             .. "Off: no sound is touched.",
         variable = mwse.mcm.createTableVariable({ id = "enabled", table = config }),
         callback = applySettings,
@@ -65,9 +67,10 @@ function this.register(config, applySettings)
 
     page:createOnOffButton({
         label = "Watch actor loops (log only)",
-        description = "Sounds on people and creatures are never blocked. With this on, a looping sound started again on "
-            .. "the same NPC or creature is noted in mwsoundguard.log (with the mod that did it), to help find a mod "
-            .. "that stacks sounds on actors or corpses. Nothing is blocked.\n\nDefault: Off",
+        description = "With this on, a looping sound started again on the same NPC or creature is noted in "
+            .. "mwsoundguard.log (with the mod that did it), to help find a mod that stacks sounds on actors or corpses. "
+            .. "This switch does not block those sounds. A second start of a known environmental loop on the player is "
+            .. "blocked by the guard itself when the guard is on, whether this switch is on or off.\n\nDefault: Off",
         variable = mwse.mcm.createTableVariable({ id = "watchActors", table = config }),
     })
 

@@ -28,6 +28,17 @@ local attendMeRays = require("mwpluginpatches.patches.attendMeRays")
 local attendMeRecruitLabel = require("mwpluginpatches.patches.attendMeRecruitLabel")
 local g7ContainersLinkCache = require("mwpluginpatches.patches.g7ContainersLinkCache")
 local ruinesRelicsJournal = require("mwpluginpatches.patches.ruinesRelicsJournal")
+local qcvlSemperioHello = require("mwpluginpatches.patches.qcvlSemperioHello")
+local intruderKeyholder = require("mwpluginpatches.patches.intruderKeyholder")
+local plantLights = require("mwpluginpatches.patches.plantLights")
+local shrineMenus = require("mwpluginpatches.patches.shrineMenus")
+local alchemySearch = require("mwpluginpatches.patches.alchemySearch")
+local scriptedItemStacks = require("mwpluginpatches.patches.scriptedItemStacks")
+local hiddenRobeArmorParts = require("mwpluginpatches.patches.hiddenRobeArmorParts")
+local diseasesRestoredStats = require("mwpluginpatches.patches.diseasesRestoredStats")
+local shipyardsTombDoor = require("mwpluginpatches.patches.shipyardsTombDoor")
+local commandHandOff = require("mwpluginpatches.patches.commandHandOff")
+local uiExpansionStatDamage = require("mwpluginpatches.patches.uiExpansionStatDamage")
 local hudCompanionMirror = require("mwpluginpatches.patches.hudCompanionMirror")
 local keepThisSale = require("mwpluginpatches.patches.keepThisSale")
 local gitdWindowLights = require("mwpluginpatches.patches.gitdWindowLights")
@@ -48,6 +59,14 @@ local textFixes = require("mwpluginpatches.patches.textFixes")
 local ssqnIcons = require("mwpluginpatches.patches.ssqnIcons")
 local animatedDialogueCamera = require("mwpluginpatches.patches.animatedDialogueCamera")
 local fakeGoldCoin = require("mwpluginpatches.patches.fakeGoldCoin")
+local readBooksTake = require("mwpluginpatches.patches.readBooksTake")
+local stAlchemyMossWebs = require("mwpluginpatches.patches.stAlchemyMossWebs")
+local cleanTalesDazagh = require("mwpluginpatches.patches.cleanTalesDazagh")
+local abotFishQuickLoot = require("mwpluginpatches.patches.abotFishQuickLoot")
+local stuckCreatureGuard = require("mwpluginpatches.patches.stuckCreatureGuard")
+local jiubCliffRacers = require("mwpluginpatches.patches.jiubCliffRacers")
+local alchemyChanceRefresh = require("mwpluginpatches.patches.alchemyChanceRefresh")
+local abotFishingRod = require("mwpluginpatches.patches.abotFishingRod")
 
 -- OAAB and Garden of Dreams call include("MWCA.interop") at file scope when their
 -- main.lua is loaded. That is after this file (load-priority 4500) and before
@@ -64,13 +83,16 @@ end
 -- too. Keep This registers its own barterOffer and inventory tile-click hooks here, so they are in place when
 -- a barter menu opens. Glow in the Dahrk registers its reference and simulate handlers at file scope; the
 -- window-light intercept wraps its interop table at start and registers before and after those events.
+-- Dynamic Object Replacer loads its _OR_ tables on initialized and rolls each
+-- reference on first activation; the ST Alchemy moss and web intercept wraps those
+-- loaders at start and registers before DOR's referenceActivated.
 -- Immersive Travel registers its save block when a trip starts; the wrap and the priority-100
 -- autosave silence are in place from the start so they see that register.
 -- Potion drinking registers playItemSound and addSound at priority 1000 so they
 -- run before Character Sound Overhaul and Impact Sounds (default priority 0).
 -- All of that happens after this file loads, so the intercepts go in now and see every one.
 for _, patch in ipairs({ wtsMetadataLog, partyAlchemyModuleBox, kegDripCadence, essentialAttackerFilter, magicantMenuGuard,
-    attendMeRays, attendMeRecruitLabel, g7ContainersLinkCache, ruinesRelicsJournal, keepThisSale, gitdWindowLights, immersiveTravelAutosave, potionDrinkSound }) do
+    attendMeRays, attendMeRecruitLabel, g7ContainersLinkCache, ruinesRelicsJournal, keepThisSale, gitdWindowLights, immersiveTravelAutosave, potionDrinkSound, stAlchemyMossWebs }) do
     local ok, err = pcall(patch.init)
     if not ok then
         mwse.log("[mwpluginpatches] An intercept failed to start: %s", tostring(err))
@@ -121,8 +143,8 @@ local function onInitialized()
     -- conflict-tools --scriptfix, which rewrites every GetSoundPlaying-guarded loop at its root.
 
     -- 10. Quest tidy (every quest plugin, from mwdialog_check's quest data)
-    if config.questTidyEnabled then
-        questTidy.init()
+    if config.questTidyEnabled or config.questListHideEnabled then
+        questTidy.init(config)
     end
 
     -- 11. Trainer Log: Auto-Unlock Training Topics
@@ -201,7 +223,8 @@ local function onInitialized()
 
     -- Morrowind Comes Alive sitters: facing kept around Small QoL's activate turn
     -- (priority 10000 / -10000) and MCA eaters lifted onto their seat once per actor.
-    if (config.mcaSitterFacingEnabled or config.mcaSitterSeatEnabled) and config.isMcaActive() then
+    if ((config.mcaSitterFacingEnabled or config.mcaSitterSeatEnabled) and config.isMcaActive())
+        or config.posedSittersEnabled then
         local ok, err = pcall(mcaSitters.init)
         if not ok then mwse.log("[mwpluginpatches] MCA sitters intercept failed to start: %s", tostring(err)) end
     end
@@ -213,7 +236,52 @@ local function onInitialized()
 
     ssqnIcons.init()
     animatedDialogueCamera.init()
+    qcvlSemperioHello.init()
+    if intruderKeyholder.init() then
+        logInfo("[mwpluginpatches] Intruder: a key you carry to a door in a cell makes you no trespasser there.")
+    end
+    if plantLights.init() then
+        logInfo("[mwpluginpatches] Plant lights: a glowing plant group's light dims with each plant picked.")
+    end
+    alchemySearch.init()
+    scriptedItemStacks.init()
+    hiddenRobeArmorParts.init()
+    if config.diseasesRestoredStatsEnabled and diseasesRestoredStats.init() then
+        logInfo("[mwpluginpatches] Diseases Restored: a diseased creature's attribute bonus does not pile up.")
+    end
+    if config.shipyardsTombDoorEnabled and shipyardsTombDoor.init() then
+        logInfo("[mwpluginpatches] Shipyards: the quest's Thelas tomb door goes once the kidnap quest is done.")
+    end
+    if commandHandOff.init() then
+        logInfo("[mwpluginpatches] Command spells: an actor a script took over stays put when the command ends.")
+    end
+    if shrineMenus.init() then
+        logInfo("[mwpluginpatches] Shrines: blessing boxes get a Cancel and spell tooltips.")
+    end
+    if cleanTalesDazagh.init() then
+        logInfo("[mwpluginpatches] Clean Tales: den_dazagh leaves after the russula quest, once he is out of sight.")
+    end
+    if abotFishQuickLoot.init() then
+        logInfo("[mwpluginpatches] More QuickLoot stays off dead Abot's Water Life fish, so a normal activation takes the fish.")
+    end
+    if stuckCreatureGuard.init() then
+        logInfo("[mwpluginpatches] Stuck creatures: one in the ceiling or off the floor is moved to the nearest path grid point, then disabled if it happens again.")
+    end
+    if jiubCliffRacers.init() then
+        logInfo("[mwpluginpatches] Friends & Frens: every kind of cliff racer counts toward Jiub's twenty.")
+    end
+    if alchemyChanceRefresh.init() then
+        logInfo("[mwpluginpatches] Visible Alchemy: the success chance updates while the Alchemy menu is open.")
+    end
+    if abotFishingRod.init() then
+        logInfo("[mwpluginpatches] Abot's Water Life: a fishing pole that comes into your inventory becomes Abot's fishing rod (one rod only).")
+    end
+    if config.uiExpansionStatDamageEnabled and config.isUIExpansionActive() then
+        uiExpansionStatDamage.init()
+        logInfo("[mwpluginpatches] UI Expansion: stat tooltips list damage left after its spell ended.")
+    end
     fakeGoldCoin.init()
+    readBooksTake.init()
     logInfo("[mwpluginpatches] Unified plugin compatibility patches initialized.")
 end
 

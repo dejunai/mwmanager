@@ -19,7 +19,7 @@ local logInfo = require("suitelog").info
 --     NoLore local; this line has no such filter, so (for example) Imperial
 --     Employment Office's Augustus Severinus could tell it.
 -- Event-driven only (infoFilter, infoResponse, journal); nothing runs per frame.
--- By dej (dejunai).
+-- By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

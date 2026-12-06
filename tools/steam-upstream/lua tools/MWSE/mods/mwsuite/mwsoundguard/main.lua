@@ -8,7 +8,10 @@
     a new copy of the loop is added every frame until the game falls over. tes3.getSoundPlaying asks the
     same engine function, so this mod cannot rely on it alone: it keeps its own record of what it let start.
 
-    Rules, per (object, sound), for objects other than NPCs, creatures and the player; voice lines never:
+    Rules, per (object, sound), for objects other than NPCs and creatures; voice lines never.
+    The player is an NPC, so most of their sounds (voices, footsteps, combat) are left alone. A second start of a
+    known environmental loop on the player is blocked: TawernAmbient01 / TawernAmbient02, and any other loop
+    mwscriptfix_data lists as "on player".
       * looping sounds: the first start is let through. Another start of the same loop on the same object
         within loopGap seconds is a duplicate and is blocked, as is any start while the engine says it is
         playing. After suspectLimit duplicates in a row the pair is classified:
@@ -232,10 +235,40 @@ local function noteBlock(ref, snd, path, rec)
     pending[name] = (pending[name] or 0) + 1
 end
 
+-- known environmental loops played on the player (YABS tavern ambience and the like). Built from
+-- mwscriptfix_data.json repairs that say "on player", plus the two Tawern ids if that file is missing.
+local playerEnvLoops = { tawernambient01 = true, tawernambient02 = true }
+do
+    local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
+    if ok and type(data) == "table" and type(data.scripts) == "table" then
+        for _, info in pairs(data.scripts) do
+            for _, repair in ipairs(type(info) == "table" and type(info.repairs) == "table" and info.repairs or {}) do
+                if type(repair) == "string" then
+                    local sound = repair:match("^[Ll]oop:%s*(.-)%s*%([Oo]n [Pp]layer%)%s*$")
+                    if sound and sound ~= "" then playerEnvLoops[sound:lower()] = true end
+                end
+            end
+        end
+    end
+end
+
+local function isPlayerRef(ref)
+    local player = tes3.player
+    return player ~= nil and ref == player
+end
+
+local function isPlayerEnvLoop(e)
+    if e.flags ~= 1 then return false end
+    local snd = e.sound
+    local id = snd and snd.id
+    return type(id) == "string" and playerEnvLoops[id:lower()] == true
+end
+
 -- ---------------------------------------------------------------- actor watch (log only)
--- NPC and creature sounds are never blocked (voices, footsteps, combat). With watchActors on, a loop started
--- again on the same actor while it was started less than loopWindow s ago is written to the own log, with the
--- Lua caller when there is one (R-Zero's Flies stacked loops on corpses this way).
+-- NPC and creature sounds are never blocked (voices, footsteps, combat), except a second start of a known
+-- environmental loop on the player (see playerEnvLoops). With watchActors on, a loop started again on the
+-- same actor while it was started less than loopWindow s ago is written to the own log, with the Lua caller
+-- when there is one (R-Zero's Flies stacked loops on corpses this way).
 local actorRecs = setmetatable({}, { __mode = "k" })
 local actorLines = 0
 
@@ -264,19 +297,24 @@ local function guard(e)
     local ref = e.reference
     if not ref then return end                       -- UI, wind, 2D sounds: not tied to an object
 
-    local per = refs[ref]
-    if per == nil then
+    -- NPCs and creatures are not guarded (voices, footsteps, combat). The player is an NPC: only a
+    -- known environmental loop on the player is guarded, so a second start of that loop can be blocked.
+    -- Other player sounds must not mark the player as "never guarded", or a later tavern loop would slip through.
+    if not (isPlayerRef(ref) and isPlayerEnvLoop(e)) then
         local ot = ref.object.objectType
         if ot == T_NPC or ot == T_CREATURE then
-            refs[ref] = false
+            if not isPlayerRef(ref) then
+                refs[ref] = false
+            end
             if config.watchActors then watchActor(e, ref) end
             return
         end
+    end
+
+    local per = refs[ref]
+    if per == nil or per == false then
         per = {}
         refs[ref] = per
-    elseif per == false then
-        if config.watchActors then watchActor(e, ref) end
-        return
     end
 
     local snd = e.sound
@@ -555,4 +593,4 @@ end
 event.register(tes3.event.modConfigReady, registerModConfig)
 
 -- for tests and other mods
-return { config = config, stats = stats, refs = function() return refs end, summary = summary, guard = guard, applySettings = applySettings }
+return { config = config, stats = stats, refs = function() return refs end, summary = summary, guard = guard, applySettings = applySettings, playerEnvLoops = playerEnvLoops }

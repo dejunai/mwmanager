@@ -54,13 +54,22 @@ local logInfo = require("suitelog").info
 --    depends on which .kf is deployed, and which seats are taken depends on
 --    who else is in the cell, none of which is known before the game runs.
 --
+-- 5. Any seated NPC. An NPC with its own animation file (Animated Morrowind's
+--    hand-placed sitters, which have names and no MCA script) whose live pose is
+--    sitting on a chair (pelvis 20-65 units above its origin and a knee level
+--    with it, so not standing, kneeling or sitting on the floor) and with no
+--    seat under its pelvis is moved onto the nearest free seat as in 4., so its
+--    pelvis lands over the seat. The pose is read from its own bones a second
+--    after it is loaded, so the animation is playing. Switched separately
+--    (posedSittersEnabled) and works without MCA.
+--
 -- Not done (out of scope): lowering eaters placed for the seat-rooted file
 -- when MCA's version wins.
 --
 -- Runs once per actor, one frame after mobileActivated, and on loaded for
 -- actors already in the active cells. Nothing runs per frame. The two .kf
 -- files are read (never written) once per session. No mod's files are edited.
--- By dej (dejunai).
+-- By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 
@@ -88,6 +97,12 @@ this.LATCH_MAX_STEP = 64   -- a seat's floor this far above or below the sitter 
 this.DRINKER_OFFSET = 24   -- MCA's bar-drinker pelvis is about 24 units behind its origin
 -- shortcut: 8 is the middle of the measured 2-15; measure the pose if latched floor eaters sit off their stool
 this.FLOOR_EATER_OFFSET = 8
+this.POSE_DELAY = 1        -- seconds after load before the pose is read
+this.POSE_MIN, this.POSE_MAX = 20, 65   -- chair-seated pelvis height above the origin
+this.KNEE_LEVEL = 15       -- a knee this close to the pelvis height: thighs level, as on a chair
+this.UNDER_RADIUS = 24     -- a seat whose centre is this close to the pelvis is under it
+this.SEATED_RADIUS = 24    -- a seat this close to the origin, its base at the origin's height, is the one it sits on
+this.SEAT_BASE_TOL = 32    -- how far the seat's base may be from the origin's height (a chair's model reaches far above its seat)
 this.PRIORITY_SAVE = 10000
 this.PRIORITY_RESTORE = -10000
 
@@ -96,6 +111,8 @@ this.seatDone = setmetatable({}, { __mode = "k" })
 this.drinkerDone = setmetatable({}, { __mode = "k" })
 this.posedDrinkers = setmetatable({}, { __mode = "k" })
 this.claimed = setmetatable({}, { __mode = "k" })   -- seat -> sitter latched onto it
+this.chairSitters = setmetatable({}, { __mode = "k" })   -- NPCs seen in a chair pose
+this.poseDone = setmetatable({}, { __mode = "k" })
 this.kfCache = {}
 this.logged = {}
 
@@ -116,6 +133,10 @@ end
 
 local function seatOn()
     return config.enabled == true and config.mcaSitterSeatEnabled == true
+end
+
+local function posedOn()
+    return config.enabled == true and config.posedSittersEnabled == true
 end
 
 local function isNpc(ref)
@@ -396,7 +417,7 @@ local function idleOnlyIdle2(ref, mobile)
 end
 
 local function isSitter(ref)
-    return this.isEater(ref) or this.isMcaSitter(ref)
+    return this.chairSitters[ref] == true or this.isEater(ref) or this.isMcaSitter(ref)
 end
 
 -- A seat is taken when a sitter latched onto it, or another sitter is at it.
@@ -415,7 +436,7 @@ end
 
 -- A sitter with no seat where it stands: onto the nearest free seat on its floor within LATCH_RADIUS,
 -- origin `offset` units in front of it along the seat's facing, at the seat's top (onTop) or floor.
-function this.latch(ref, offset, onTop)
+function this.latch(ref, offset, onTop, keepFacing)
     local cell, pos = ref.cell, ref.position
     if not cell or not pos or type(cell.iterateReferences) ~= "function" then return "no seat" end
     local best, bestD, bestZ
@@ -433,18 +454,20 @@ function this.latch(ref, offset, onTop)
         end
     end)
     if not ok or not best then
-        logInfo("[mwpluginpatches] MCA sitters: %s has no seat where it was placed and no free one within %d "
+        logInfo("[mwpluginpatches] Sitters: %s has no seat where it was placed and no free one within %d "
             .. "units; left where it is.", tostring(ref.id), this.LATCH_RADIUS)
         return "no seat"
     end
     local f = (best.orientation and tonumber(best.orientation.z)) or 0
+    if keepFacing then f = tonumber(ref.facing) or f end          -- the pose is placed along its own facing
     local x, y = best.position.x + offset * math.sin(f), best.position.y + offset * math.cos(f)
     local from = string.format("%.0f,%.0f,%.0f", pos.x, pos.y, pos.z)
     ref.position = tes3vector3.new(x, y, bestZ)
-    ref.facing = f
+    if not keepFacing then ref.facing = f end
     this.claimed[best] = ref
-    logInfo("[mwpluginpatches] MCA sitters: %s had no seat where it was placed (%s); moved onto %s %.0f units "
-        .. "away, facing its way.", tostring(ref.id), from, tostring(best.id), bestD)
+    logInfo("[mwpluginpatches] Sitters: %s had no seat where it was placed (%s); moved onto %s %.0f units "
+        .. "away, %s.", tostring(ref.id), from, tostring(best.id), bestD,
+        keepFacing and "keeping its own facing" or "facing its way")
     return "latched"
 end
 
@@ -476,6 +499,80 @@ function this.fixSeat(ref)
         .. "Repopulated Morrowind); eaters are lifted onto their stool (first: %s onto %s, +%.0f).",
         tostring(ref.id), tostring(seat.id), top - z)
     return "seated"
+end
+
+-- A bone's place relative to the actor: height above its origin, and how far ahead of it.
+local function boneRel(ref, name)
+    local node = ref.sceneNode
+    local bone = node and type(node.getObjectByName) == "function" and node:getObjectByName(name)
+    local t = bone and bone.worldTransform and bone.worldTransform.translation
+    if not t then return nil end
+    local f = tonumber(ref.facing) or 0
+    local dx, dy = t.x - ref.position.x, t.y - ref.position.y
+    return t.z - ref.position.z, dx * math.sin(f) + dy * math.cos(f), t
+end
+
+-- The pelvis's distance ahead of the origin and world position when the live pose is
+-- sitting on a chair; nil when standing, kneeling, on the floor, or not readable.
+function this.chairPose(ref)
+    local h, fwd, at = boneRel(ref, "Bip01 Pelvis")
+    if not h then return nil end
+    local scale = tonumber(ref.scale) or 1
+    if h < this.POSE_MIN * scale or h > this.POSE_MAX * scale then return nil end
+    local knee = boneRel(ref, "Bip01 L Calf") or boneRel(ref, "Bip01 R Calf")
+    if not knee or math.abs(knee - h) > this.KNEE_LEVEL * scale then return nil end
+    return fwd, at
+end
+
+-- A seat is under the pelvis when its top is just below it (a stool), or when the pelvis is over it and the
+-- seat's base is at the origin's height (a chair: its model's top is the back, far above where anyone sits).
+-- A seat within SEATED_RADIUS of the origin counts the same, so someone placed squarely on a chair is left alone.
+local function seatUnder(ref, at)
+    local cell, o = ref.cell, ref.position
+    if not cell or not o or type(cell.iterateReferences) ~= "function" then return false end
+    local found = false
+    local R, S = this.UNDER_RADIUS, this.SEATED_RADIUS
+    pcall(function()
+        for seat in cell:iterateReferences({ tes3.objectType.static, tes3.objectType.activator }) do
+            if not seat.disabled and not seat.deleted and seat.position and isSeat(seat) then
+                local top, base = seatBox(seat)
+                if top then
+                    local dx, dy = seat.position.x - at.x, seat.position.y - at.y
+                    local ox, oy = seat.position.x - o.x, seat.position.y - o.y
+                    local overPelvis = dx * dx + dy * dy <= R * R
+                    local nearOrigin = ox * ox + oy * oy <= S * S
+                    if overPelvis and top <= at.z + 5 and top >= at.z - 40 then
+                        found = true
+                        return
+                    end
+                    if (overPelvis or nearOrigin) and math.abs(base - o.z) <= this.SEAT_BASE_TOL
+                        and at.z >= base and at.z <= top + 5 then
+                        found = true
+                        return
+                    end
+                end
+            end
+        end
+    end)
+    return found
+end
+
+local function posedCandidate(ref)
+    return isNpc(ref) and meshOf(ref) ~= "" and not this.isEater(ref) and not this.isMcaSitter(ref)
+end
+
+-- An NPC with its own animation sitting on nothing goes onto the nearest free seat.
+function this.fixPosed(ref)
+    if not posedOn() then return "off" end
+    if not ref or ref.deleted or ref.disabled or not ref.mobile or ref.mobile.isDead then return "invalid" end
+    if this.poseDone[ref] then return "done" end
+    if not posedCandidate(ref) then return "not posed" end
+    local fwd, at = this.chairPose(ref)
+    if fwd == nil then return "not seated" end
+    this.poseDone[ref] = true
+    this.chairSitters[ref] = true
+    if seatUnder(ref, at) then return "on a seat" end
+    return this.latch(ref, -fwd, false, true)       -- its own facing stays: it was placed that way
 end
 
 -- Once each time a drinker is loaded: the seated drink (Idle8) loops as its
@@ -521,14 +618,25 @@ function this.onMobileDeactivated(e)
     this.posedDrinkers[ref] = nil
 end
 
+-- a callback for later that gets the reference back through a safe handle, and does nothing when it is gone
+-- (the reference itself is not kept across the wait); without handles in this build the reference is used as before
+local function whenValid(ref, fn)
+    if type(tes3.makeSafeObjectHandle) ~= "function" then return function() fn(ref) end end
+    local ok, handle = pcall(tes3.makeSafeObjectHandle, ref)
+    if not ok or not handle then return function() fn(ref) end end
+    return function()
+        if handle:valid() then fn(handle:getObject()) end
+    end
+end
+
 local function schedule(ref)
     if not ref then return end
     local drinker = this.isMcaDrinker(ref)
     if drinker and this.drinkerDone[ref] then return end
     if not drinker and this.seatDone[ref] then return end
-    local function run()
-        if drinker then this.fixDrinker(ref) else this.fixSeat(ref) end
-    end
+    local run = whenValid(ref, function(r)
+        if drinker then this.fixDrinker(r) else this.fixSeat(r) end
+    end)
     if timer and type(timer.delayOneFrame) == "function" then
         timer.delayOneFrame(function() pcall(run) end)
     else
@@ -540,23 +648,35 @@ local function wanted(ref)
     return this.isEater(ref) or this.isMcaDrinker(ref)
 end
 
+-- shortcut: one look a second after load; an NPC whose pose is not playing yet is checked again next load
+local function schedulePosed(ref)
+    if this.poseDone[ref] or not posedCandidate(ref) then return end
+    if timer and type(timer.start) == "function" then
+        local run = whenValid(ref, function(r) this.fixPosed(r) end)
+        timer.start({ duration = this.POSE_DELAY, callback = function() pcall(run) end })
+    end
+end
+
 function this.onMobileActivated(e)
-    if not seatOn() then return end
     local ref = e and e.reference
-    if ref and wanted(ref) then schedule(ref) end
+    if not ref then return end
+    if seatOn() and wanted(ref) then schedule(ref) end
+    if posedOn() then schedulePosed(ref) end
 end
 
 function this.onLoaded()
     -- a loaded game starts every actor's animation afresh
     for ref in pairs(this.drinkerDone) do this.drinkerDone[ref] = nil end
     for ref in pairs(this.posedDrinkers) do this.posedDrinkers[ref] = nil end
-    if not seatOn() then return end
+    local seat, posed = seatOn(), posedOn()
+    if not seat and not posed then return end
     local cells = type(tes3.getActiveCells) == "function" and tes3.getActiveCells() or {}
     for _, cell in ipairs(cells) do
         if cell and type(cell.iterateReferences) == "function" then
             pcall(function()
                 for ref in cell:iterateReferences(tes3.objectType.npc) do
-                    if ref.mobile and wanted(ref) then schedule(ref) end
+                    if ref.mobile and seat and wanted(ref) then schedule(ref) end
+                    if ref.mobile and posed then schedulePosed(ref) end
                 end
             end)
         end
@@ -567,7 +687,7 @@ local started = false
 
 function this.init()
     if started then return true end
-    if not config.isMcaActive() then return false end
+    if not config.isMcaActive() and not posedOn() then return false end
     started = true
     event.register(tes3.event.activate, this.onActivateSave, { priority = this.PRIORITY_SAVE })
     event.register(tes3.event.activate, this.onActivateRestore, { priority = this.PRIORITY_RESTORE })
@@ -576,9 +696,9 @@ function this.init()
     event.register(tes3.event.loaded, this.onLoaded)
     event.register(tes3.event.mobileDeactivated, this.onMobileDeactivated)
     event.register(tes3.event.combatStarted, this.onCombatStarted)
-    logInfo("[mwpluginpatches] Morrowind Comes Alive sitters: facing kept on activate (%s), eater seat height and "
-        .. "drinker pose (%s).",
-        facingOn() and "on" or "off", seatOn() and "on" or "off")
+    logInfo("[mwpluginpatches] Sitters: MCA facing kept on activate (%s), MCA eater seat height and "
+        .. "drinker pose (%s), seated NPCs onto a free seat (%s).",
+        facingOn() and "on" or "off", seatOn() and "on" or "off", posedOn() and "on" or "off")
     return true
 end
 

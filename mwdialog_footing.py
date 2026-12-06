@@ -99,6 +99,7 @@ def _triangles(b):
         kind, hidden, transform, kids = nodes[i]
         if kind == AVOID:
             return
+
         solid = solid or kind == COLLISION_ROOT
         chain = [transform] + chain
         if kind != SHAPE:
@@ -371,6 +372,7 @@ class Placements:
         self.order, self.ext_recs, self.land_vers, self.masters_of = order, ext_recs, land_vers, masters_of
         self.names = [n.lower() for n, _p in order]
         self._knows, self._cells, self._around, self._heights = {}, {}, {}, {}
+        self.repaired = {}   # grid -> (heights, VHGT) Cell Fixes' patch gives it (terrain seams): the land in use
 
     def knows(self, name):
         if name not in self._knows:
@@ -419,6 +421,8 @@ class Placements:
         return h is None or min(h) < SUNK
 
     def _land_of(self, g, known=None):
+        if known is None and g in self.repaired:
+            return self.repaired[g][0]
         v = next((v for v in reversed(self.land_vers.get(g, ()))
                   if known is None or self.names[v[0]] in known), None)
         if v is None:
@@ -518,8 +522,10 @@ def find_float_drops(world, grids, patched, tag_of, model_of, shapes, ours_name,
                 finals[(ck, last[2], int(math.floor(x + 0.5)), int(math.floor(y + 0.5)), int(math.floor(z + 0.5)))] = \
                     (g, bk, blocks[bk])
         lv = world.land_vers.get(g, ())
-        if len(lv) > 1:
+        if len(lv) > 1 or g in world.repaired:
             land_v[g] = [(pi, world.names[pi], first_sub(world._record(pi, off), b"VHGT")) for pi, _d, off in lv]
+            if g in world.repaired:                       # the patch's own land (terrain seams) is the last word
+                land_v[g].append((n, ours_name, world.repaired[g][1]))
     found = float_items(ref_hist, land_v, world.knows, tag_of, tol=tol, ours=frozenset({ours_name}),
                         esm_only=frozenset(esm_only), model_of=model_of)
     surfaces = surfaces_of(world, patched, tag_of, model_of, shapes)

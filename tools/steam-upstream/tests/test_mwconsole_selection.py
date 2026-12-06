@@ -707,3 +707,21 @@ def test_selection_modules_register_no_per_frame_handlers():
     text = panel + "\n" + collect
     for ev in ("enterFrame", "simulate", "rendered"):
         assert ev not in text, f"{ev} must not appear in the selection modules"
+
+
+def test_npc_class_row_and_missing_class():
+    run_lua(COLLECT + r"""
+local function classRow(ref)
+    for _, r in ipairs(collect.rows(ref, { noEvent = true })) do
+        if r.section == "Actor" and r.label == "Class" then return r.value end
+    end
+end
+local ref = actor({ id = "fisher00000000", name = "Mad Fisherman" })
+assert(classRow(ref) == "none", "no loaded class: none, got " .. tostring(classRow(ref)))
+ref.object.class = { id = "T_Glb_Fisherman", name = "Fisherman", sourceMod = "Tamriel_Data.esm" }
+assert(classRow(ref) == "Fisherman (T_Glb_Fisherman, Tamriel_Data.esm)", tostring(classRow(ref)))
+local crab = actor({ id = "crab00000000", name = "Crab", creature = true })
+for _, r in ipairs(collect.rows(crab, { noEvent = true })) do
+    assert(r.label ~= "Class", "creatures have no class row")
+end
+""")

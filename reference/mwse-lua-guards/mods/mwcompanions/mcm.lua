@@ -30,6 +30,12 @@ yesNo(move, "warp", "Warp followers to the player",
     "Followers who fall farther behind than the distance below, or get left in another nearby area, appear right behind you. Followers in a fight stay in it. Replaces Smart Companions' warp; if Attend Me's auto-teleport is on, Attend Me does the warping instead.")
 slider(move, "warpDistance", "Warp distance: %s",
     "How far a follower can fall behind before being warped to you (1000 is about 14 metres). Lower it to keep followers closer; raise it if they warp too often.", 500, 8000, 100)
+move:createButton({ buttonText = "Warp Now", label = "Bring companions to you", inGameOnly = true,
+    description = "When you close this menu, every companion following you who is in another area or farther than the warp distance appears right behind you, knocked out or not. For a companion left somewhere you can't get back to.",
+    callback = function()
+        event.trigger("mwcompanions:warpNow")
+        tes3.messageBox("Your companions will be brought to you when you close this menu.")
+    end })
 yesNo(move, "levitateWater", "Followers levitate and water walk with the player",
     "While you levitate or walk on water, your followers do too, so they don't get left behind or sink. It ends when yours does.")
 yesNo(move, "followerTraits", "Follower traits",
@@ -39,11 +45,21 @@ yesNo(move, "muteOnCellChange", "Quiet followers after a cell change",
 yesNo(move, "noSneakActivate", "Don't activate followers while sneaking",
     "Pressing activate on a follower while sneaking does nothing, so you don't pickpocket a companion by accident. More QuickLoot's pickpocket menu doesn't open on them either.")
 
+yesNo(move, "noHoods", "Companions wear no hoods",
+    "Your companions never put on a hood, and take one off if they wear it. Robe-n-Hood gives robed NPCs a hood now "
+        .. "and then, over a companion's helmet too. A Robe-n-Hood hood is taken away, so their helmet goes back on.")
+yesNo(move, "noRobes", "Companions wear no robes",
+    "Your companions never put on a robe, and take one off if they wear it.")
+yesNo(move, "shareEquipped", "Show what companions wear in their inventory",
+    "In a companion's inventory (Companion Share), what they wear gets the same frame your own equipped items "
+        .. "have, so under a robe you can tell which of several cuirasses they chose. An armor tooltip there shows "
+        .. "the armor rating from their Armor skill, not yours.")
+
 local fight = page:createCategory("Combat")
 yesNo(fight, "noFriendlyFire", "No friendly fire",
     "You and your followers can't hurt each other with weapons or harmful spells, and a stray hit won't turn them against you. You can still soul-trap a follower who isn't a companion.")
 yesNo(fight, "resilient", "Followers collapse instead of dying",
-    "A killing blow knocks a follower out instead of killing them; they get up after the time set below and follow you again.")
+    "A killing blow knocks a follower out instead of killing them; they get up after the time set below and follow you again. A companion you told to wait is knocked out too, and goes on waiting when they get up.")
 slider(fight, "collapseSeconds", "Collapse time: %s s",
     "How long a knocked-out follower stays down before getting up. Used by 'Followers collapse instead of dying'.", 10, 300, 5)
 slider(fight, "collapseHealth", "Health after a collapse: %s%%",
@@ -72,6 +88,12 @@ yesNo(picky, "ignorePassive", "Companions leave passive creatures and NPCs alone
 yesNo(picky, "waitForPlayer", "Companions wait for you to fight first",
     "Your companions and other followers don't start a fight until you are in combat. If something attacks you or "
         .. "them, they still fight back. Attack orders you give through Attend Me always go through.")
+yesNo(picky, "backOff", "Companions back off from fights that go nowhere",
+    "A companion or other follower doesn't start a fight with something that is far above them (a bird or cliff racer "
+        .. "circling high up, a firefly) or that they have started against three times in 10 seconds without a hit "
+        .. "either way, and keeps quiet about it, for 30 seconds. Fixes a companion shouting combat lines over and over "
+        .. "while nothing is fighting. If the thing hits them, or they hit it, they fight it at once. Attack orders you "
+        .. "give through Attend Me always go through.")
 yesNo(picky, "debugLog", "Log companion aggression decisions",
     "Writes a line to MWSE.log each time one of the three settings above stops a follower from starting a fight "
         .. "(at most once every 5 seconds for the same pair), and when a follower joins your fight once an enemy is in "
@@ -153,7 +175,7 @@ local CREDITS = {
       url = "https://www.nexusmods.com/morrowind/mods/60810" },
 }
 local credits = template:createPage({ label = "Credits" })
-credits:createInfo({ text = "mwcompanions is by dejunai. It borrows ideas from the mods below. Each link opens the original mod's page; please support their authors." })
+credits:createInfo({ text = "mwcompanions is by MW Conflict Tools Team. It borrows ideas from the mods below. Each link opens the original mod's page; please support their authors." })
 for _, c in ipairs(CREDITS) do
     local cat = credits:createCategory(c.mod .. " - by " .. c.author)
     cat:createInfo({ text = c.idea })

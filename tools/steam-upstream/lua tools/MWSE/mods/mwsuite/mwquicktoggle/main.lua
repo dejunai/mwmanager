@@ -78,11 +78,24 @@ local function boundItem(slot)
     if qk and qk.type == tes3.quickKeyType.item then return qk.item end
 end
 
-local function slotFor(code, mouse)
+-- the quick-key bindings as a table (code -> slot, one for the keyboard and one for the mouse), built when first
+-- needed and again after a menu closes (the Controls menu is where bindings change) or a game loads
+local slotTable
+local function buildSlots()
+    local keys, mouse = {}, {}
     for i = 1, 10 do
         local b = tes3.getInputBinding(tes3.keybind["quick" .. i])
-        if b and b.code == code and (b.device == 1) == mouse then return i end
+        if b and b.code ~= nil then
+            local into = (b.device == 1) and mouse or keys
+            if into[b.code] == nil then into[b.code] = i end      -- the lowest slot wins, as before
+        end
     end
+    slotTable = { [false] = keys, [true] = mouse }
+end
+
+local function slotFor(code, mouse)
+    if not slotTable then buildSlots() end
+    return slotTable[mouse and true or false][code]
 end
 
 local function before(slot)
@@ -137,7 +150,10 @@ event.register("weaponReadied", function(e)
     end
 end)
 
+event.register("menuExit", function() slotTable = nil end)
+
 event.register("loaded", function()
+    slotTable = nil
     armed, pending, blockSlot = nil, nil, nil
     previous = setmetatable({}, { __mode = "k" })
 end)

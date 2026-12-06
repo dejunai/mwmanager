@@ -215,3 +215,76 @@ print("ok")
 """.replace("GUARD", "[[" + GUARD + "]]")
     result = subprocess.run([LUAJIT, "-"], input=script, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0 and result.stdout.strip() == "ok", result.stderr + result.stdout
+
+
+@pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not available")
+def test_player_env_loop_second_start_is_blocked():
+    script = r"""
+now = 0
+os.clock = function() return now end
+local function userdata(fields)
+    local v = newproxy(true)
+    getmetatable(v).__index = fields
+    return v
+end
+local tavern = userdata({id = "TawernAmbient01", filename = "Fx\\\\Tavern02.wav"})
+local step = userdata({id = "FootMedLeft", filename = "Fx\\\\FOOT\\\\walkl_md.wav"})
+local obj = userdata({id = "object", objectType = 3})
+local ref = userdata({id = "ref", object = obj})
+local playerObj = userdata({id = "player", objectType = 1})
+local player = userdata({id = "PlayerSaveGame", object = playerObj})
+local npc = userdata({id = "raflod", object = userdata({objectType = 1})})
+tes3 = {objectType = {npc = 1, creature = 2},
+        player = player,
+        event = {initialized = 1, loaded = 2, modConfigReady = 3, addSound = 4,
+                 addTempSound = 5, referenceDeactivated = 6},
+        getSoundPlaying = function() return false end}
+mwse = {
+    loadConfig = function(name, defaults)
+        if name == "mwsoundguard_data" then
+            return {version = 1, sounds = {}}
+        end
+        if name == "mwscriptfix_data" then
+            return {version = 1, scripts = {
+                sound_tavern_ambient = { loopFlags = {"mwsfOn1"},
+                    repairs = {"loop: tawernambient01 (on player)"} },
+                globaltownsoundscript = { loopFlags = {"mwsfOn1"},
+                    repairs = {"loop: townambient01 (on player)"} },
+            }}
+        end
+        return defaults
+    end,
+    log = function() end,
+}
+lfs = {attributes = function() return nil end}
+event = {register = function() end, unregister = function() end}
+timer = {real = 1, start = function() return {cancel = function() end} end}
+local guard = dofile(GUARD)
+local function request(r, snd, flags, voice)
+    local e = {reference = r, sound = snd, pitch = 1, flags = flags or 0, isVoiceover = voice}
+    guard.guard(e)
+    return e.block == true
+end
+local function check(ok, msg) if not ok then error(msg) end end
+check(guard.playerEnvLoops.tawernambient01 and guard.playerEnvLoops.townambient01,
+      "on-player loops from mwscriptfix_data are known")
+check(not request(player, tavern, 1), "first tavern loop on the player starts")
+now = 0.2
+check(request(player, tavern, 1), "second tavern loop on the player is blocked")
+check(not request(player, step, 0), "a footstep on the player is not blocked")
+check(not request(player, step, 0, true), "a voice on the player is not blocked")
+check(not request(npc, tavern, 1), "an NPC is still exempt")
+check(not request(ref, tavern, 1), "the first start on an object is allowed")
+now = 0.3
+check(request(ref, tavern, 1), "a second start on an object is still blocked")
+-- a one-shot on the player first must not stop later env-loop guarding
+local later = userdata({id = "TawernAmbient02", filename = "Fx\\\\Gizels_House02.wav"})
+check(not request(player, step, 0), "another footstep still starts")
+now = 1.0
+check(not request(player, later, 1), "first TawernAmbient02 on the player starts")
+now = 1.2
+check(request(player, later, 1), "second TawernAmbient02 on the player is blocked")
+print("ok")
+""".replace("GUARD", "[[" + GUARD + "]]")
+    result = subprocess.run([LUAJIT, "-"], input=script, text=True, capture_output=True, timeout=30)
+    assert result.returncode == 0 and result.stdout.strip() == "ok", result.stderr + result.stdout

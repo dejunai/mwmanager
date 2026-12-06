@@ -5,7 +5,7 @@
 -- game's Drink sound. Here those mods' files are not edited. This intercept
 -- claims consume-and-alchemy first, plays a random installed gulp when the
 -- file is present, and falls back to Drink when it is not. Works with CSO,
--- Impact Sounds, both, or neither. By dej (dejunai).
+-- Impact Sounds, both, or neither. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 
@@ -88,8 +88,11 @@ local function soundId(e)
     if type(sound) == "string" then
         return sound:lower()
     end
-    if type(sound) == "table" and type(sound.id) == "string" then
-        return sound.id:lower()
+    if sound ~= nil then   -- a tes3sound is userdata, not a table
+        local ok, id = pcall(function() return sound.id end)
+        if ok and type(id) == "string" then
+            return id:lower()
+        end
     end
     if type(e.soundId) == "string" then
         return e.soundId:lower()

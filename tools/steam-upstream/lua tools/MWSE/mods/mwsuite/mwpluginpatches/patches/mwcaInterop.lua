@@ -12,7 +12,7 @@
     addons call include("MWCA.interop") at file scope. Herbert reads the same table
     later, on initialized.
 
-    A real Data Files\MWSE\mods\MWCA\interop.lua is left alone. By dejunai.
+    A real Data Files\MWSE\mods\MWCA\interop.lua is left alone. By MW Conflict Tools Team.
 ]]
 
 local logInfo = require("suitelog").info

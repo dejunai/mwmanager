@@ -17,13 +17,15 @@ from mwdialog_footing import model_reader  # noqa: E402
 from mwdialog_loadorder import default_ini, read_ini_sections, read_load_order, set_game_files  # noqa: E402
 from mwdialog_media import nif_is_empty  # noqa: E402
 from mwdialog_patchfile import next_free_date, write_patch  # noqa: E402
-from mwdialog_records import merge_levlist, merge_object  # noqa: E402
+from mwdialog_records import equip_slot, merge_levlist, merge_object  # noqa: E402
 from mwdialog_redundant import OUR_PATCHES  # noqa: E402
 from mwdialog_state import read_generated_record, read_merge_record, write_generated_record  # noqa: E402
 from mwdialog_tes3 import (  # noqa: E402
     FormatError, cstr, first_sub, iter_records, iter_subs, pack_str, pack_sub,
     read_header_masters, read_plugin_bytes)
 import mwdialog_footing as NB  # noqa: E402
+import mwdialog_voicecarry as VC  # noqa: E402
+
 import mwdialog_paths as MPATH  # noqa: E402
 import mwdialog_text as MT  # noqa: E402
 
@@ -101,7 +103,9 @@ def merge_file_check(args, world):
 def merged_objects(plugins, known=None, file_ok=None, merged_inputs=None, only=None):
     """Records of MERGE_TAGS that several plugins change in different ways, merged field by field: what each
     plugin changed (compared with the version it was made against: its masters' latest, or the original)
-    is kept; where two changed the same field, the later one wins. Returns ([record bytes], [notes]).
+    is kept; where two changed the same field, the later one wins (an NPC whose merged look fits no plugin
+    and whose head or hair belongs to another race or sex keeps the winning race, with head and hair from
+    the last plugin that fits it; a second wearable item for one slot is dropped; see merge_object). Returns ([record bytes], [notes]).
     merged_inputs: {merged plugin lower: [(input name, path)]} - see object_merges. only: a set of
     (tag, id lower) to look at, the rest is skipped."""
     out = object_merges(plugins, known, file_ok, merged_inputs, only)
@@ -162,6 +166,8 @@ def object_merges(plugins, known=None, file_ok=None, merged_inputs=None, only=No
     want = set(MERGE_TAGS)
     versions = defaultdict(list)                     # (tag, id) -> [(plugin index, digest, offset, deleted)]
     defined = set()                                  # every id an active plugin defines (scripts too)
+    slots = {}                                       # clothing/armor id -> the slot its last definition fills
+    parts = {}                                       # body part id -> (race lower, female) of its last definition
     for i, (n, p) in enumerate(order):
         try:
             data = read_plugin_bytes(p)
@@ -179,6 +185,14 @@ def object_merges(plugins, known=None, file_ok=None, merged_inputs=None, only=No
                     nm = first_sub(body, b"NAME")
                     if nm:
                         defined.add(cstr(nm).lower())
+                if tag == "BODY":
+                    nm, bd, rc = first_sub(body, b"NAME"), first_sub(body, b"BYDT"), first_sub(body, b"FNAM")
+                    if nm and bd and len(bd) >= 3 and rc:
+                        parts[cstr(nm).lower()] = (cstr(rc).lower(), bool(bd[2] & 1))
+                if tag in ("CLOT", "ARMO"):
+                    nm = first_sub(body, b"NAME")
+                    if nm:
+                        slots[cstr(nm).lower()] = None if (fl & 0x20) else equip_slot(tag, body)
                 if tag in want:
                     nm = first_sub(body, b"NAME")
                     if nm and (only is None or (tag, cstr(nm).lower()) in only):
@@ -186,6 +200,12 @@ def object_merges(plugins, known=None, file_ok=None, merged_inputs=None, only=No
                         versions[(tag, cstr(nm).lower())].append((i, hashlib.md5(body, usedforsecurity=False).digest(), pos, dele))
             except FormatError:
                 continue
+    def look_ok(race, head, hair, female):           # do the head and hair belong to this race and sex?
+        for part in (head, hair):
+            p = parts.get(part) if part else None
+            if p and (p[0] != race or (female is not None and p[1] != female)):
+                return False
+        return True
     cands = {k: v for k, v in versions.items() if len(v) >= 3 and not any(x[3] for x in v)
              and len({x[1] for x in v[1:]}) >= 2}
     need = defaultdict(set)
@@ -221,7 +241,7 @@ def object_merges(plugins, known=None, file_ok=None, merged_inputs=None, only=No
             seen = deps(names[vers[k][0]])
             return next((j for j in range(k - 1, -1, -1) if names[vers[j][0]] in seen), 0)
         try:
-            body = merge_object(tag, vers, parent_of, known, defined, file_ok)
+            body = merge_object(tag, vers, parent_of, known, defined, file_ok, slots.get, look_ok)
         except FormatError:
             continue
         if body is None:
@@ -514,8 +534,9 @@ def write_beast_pose_files(data_dir, fixes):
 
 
 def run_multipatch(args, plugins, world):
-    """Build MULTI_PATCH_NAME: reverted cell names, fog-bugged cells, merged leveled lists, merged objects and
-    the beast skeleton for beast-race NPCs (beast_skeleton_fixes)."""
+    """Build MULTI_PATCH_NAME: reverted cell names, fog-bugged cells, merged leveled lists, merged objects,
+    the beast skeleton for beast-race NPCs (beast_skeleton_fixes) and voice add-on lines carried to the responses
+    that lost them (mwdialog_voicecarry)."""
     print("\n" + "=" * 70 + "\nMULTIPATCH\n" + "=" * 70)
     set_title("mwdialog_check - Multipatch")
     if any(n.lower() == "multipatch.esp" for n, _p in plugins):
@@ -619,6 +640,22 @@ def run_multipatch(args, plugins, world):
                           f"(was {repr(b['before']) if b['before'] is not None else 'no model'})")
     recs += mrecs
     notes += mnotes
+    # voice add-ons: responses a later plugin re-saved, or copied for a copied companion, get the voice lines back
+    voice = VC.VoiceCarry()
+    if not getattr(args, "no_voice_carry", False):
+        voice = VC.carry_voices([(n, p) for n, p in plugins if n.lower() != MULTI_PATCH_NAME.lower()],
+                                VC.read_rules(os.path.dirname(os.path.abspath(args.data_dir)),
+                                              create=not args.dry_run))
+        notes += voice.notes + [f"voice lines not carried: {t} #{i} ({w}): {why}"
+                                for t, i, w, why in voice.unmatched]
+        if voice.entries or voice.unmatched:
+            print(f"  Voice add-ons: {voice.same_id} response(s) a later plugin re-saved get their voice lines back, "
+                  f"{voice.copied} response(s) of copied companions get the original's; "
+                  f"{len(voice.unmatched)} voiced response(s) left without (listed in the fix log)")
+            if args.dry_run:
+                for n in voice.notes + [f"not carried: {t} #{i} ({w}): {why}" for t, i, w, why in voice.unmatched]:
+                    print(f"      {n}")
+
     print(f"  {len(renamed)} cell name(s) protected, {len(fog)} fog-bugged cell(s), "
           f"{counts['LEVC']} creature and {counts['LEVI']} item list(s) merged, {len(mrecs)} object(s) several "
           f"mods change merged, {len(beasts)} beast-race NPC(s) given the beast skeleton")
@@ -646,13 +683,13 @@ def run_multipatch(args, plugins, world):
         return
     path = os.path.join(args.data_dir, MULTI_PATCH_NAME)
     is_new = not os.path.exists(path)
-    if is_new and not recs:
+    if is_new and not recs and not voice.entries:
         print("  No patching necessary; the multipatch was not created.")
         return
     if pose_fixes:
         made = write_beast_pose_files(args.data_dir, pose_fixes)
         notes.append(f"{len(made)} pose model copies with the beast bones under Meshes\\{BEAST_POSE_DIR}")
-    write_patch(path, [], [], [], extra=recs,
+    write_patch(path, voice.entries, [], [], extra=recs,
                 description="Merged leveled lists, fog bug and cell name fixes (tes3cmd multipatch), "
                             "generated by mwdialog_check.py. Load this LAST.")
     if is_new:
@@ -662,7 +699,8 @@ def run_multipatch(args, plugins, world):
     with MT.open_log(args.fix_log, "a", encoding="utf-8") as f:
         f.write(f"\n==== {datetime.datetime.now():%Y-%m-%d %H:%M:%S} multipatch ====\n")
         f.write("".join(f"{MULTI_PATCH_NAME}: {n}\n" for n in notes))
-    print(f"  {MULTI_PATCH_NAME}: written with {len(recs)} record(s)" + (" (new: load it LAST)" if is_new else ""))
+    print(f"  {MULTI_PATCH_NAME}: written with {len(recs) + len(voice.entries)} record(s)"
+          + (" (new)" if is_new else ""))
     # back in the load order (last) if it isn't there: new, or set aside by --full until now
     if not args.dry_run:
         cur = read_load_order(args) or []

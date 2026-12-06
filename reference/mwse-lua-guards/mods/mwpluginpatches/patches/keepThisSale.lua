@@ -12,7 +12,7 @@ local logInfo = require("suitelog").info
 -- priority 100 refuses an offer that already includes a marked item, and a registerBefore mouseClick
 -- on player inventory tiles (MenuInventory, not already in the offer) stops a marked item being
 -- placed in the offer. Merchant-side tiles and items being bought are left alone, and dropping is
--- untouched. By dej (dejunai).
+-- untouched. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

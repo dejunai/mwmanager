@@ -3,7 +3,7 @@ local logInfo = require("suitelog").info
 -- Essential Indicators shows its "thread of prophecy" warning whenever an essential NPC takes damage,
 -- whoever hits them. Here the warning is held back unless the hit came from the player, a creature the
 -- player summoned, or the player's projectile or spell. Its damage handling is unchanged. Replaces part of
--- an old hand edit of Essential Indicators\main.lua; that file stays as released. By dej (dejunai).
+-- an old hand edit of Essential Indicators\main.lua; that file stays as released. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 local intercept = require("mwpluginpatches.intercept")

@@ -3,6 +3,7 @@
 [package]
 name = "mwguard"
 description = "Finds Lua mods with bad habits: extreme priorities, costly per-frame handlers, MWSE.log spam"
+authors = ["MW Conflict Tools Team"]
 
 [tools.mwse]
 lua-mod = "mwsuite.mwguard"

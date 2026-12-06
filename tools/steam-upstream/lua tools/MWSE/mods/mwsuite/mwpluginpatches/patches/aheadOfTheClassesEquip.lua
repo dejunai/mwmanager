@@ -7,7 +7,7 @@ local logInfo = require("suitelog").info
 -- Here, only while that one timer callback runs, tes3.equip is guarded for the player: each slot takes at most one
 -- item. A slot already filled, before the pass or by an earlier equip in it, is skipped, and a skipped item does not
 -- use the slot up. The adding of gear is untouched, tes3.equip is put back when the callback returns (or fails), and
--- the mod's files are not edited. By dej (dejunai).
+-- the mod's files are not edited. By MW Conflict Tools Team.
 --
 -- Slots come from the object itself, no id lists: armor by its armor slot, clothing by its clothing slot (two rings
 -- fit, one per hand), weapons one in the weapon slot, arrows, bolts and thrown weapons one in the ammunition slot.

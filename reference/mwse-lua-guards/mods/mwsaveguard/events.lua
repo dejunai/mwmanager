@@ -1,5 +1,5 @@
 -- Reading MWSE's event table: who handles an event, and the named upvalues of a function. Used by mwsaveguard
--- (save handlers) and mwcriminal (Intruder's trespass rule). No side effects on require. By dej (dejunai).
+-- (save handlers) and mwcriminal (Intruder's trespass rule). No side effects on require. By MW Conflict Tools Team.
 
 -- A named upvalue of a function (nil when it has none, or it is a C function).
 local function upvalue(fn, want)

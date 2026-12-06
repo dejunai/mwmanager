@@ -623,6 +623,7 @@ local function saveConfig()
     -- a plain copy: the config holds no functions, but keep the save explicit
     mwse.saveConfig(CONFIG_NAME, {
         enabled = config.enabled == true, logEveryLookup = config.logEveryLookup ~= false,
+        logTopicPopulation = config.logTopicPopulation == true,
         logLuaWalks = config.logLuaWalks ~= false, watch = config.watch,
     })
 end

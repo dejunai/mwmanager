@@ -19,7 +19,7 @@ local logInfo = require("suitelog").info
 -- so a re-hide asks for one menu layout on the next frame. That layout
 -- finds the button already hidden and asks for nothing more. Nothing
 -- runs every frame.
--- By dej (dejunai).
+-- By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

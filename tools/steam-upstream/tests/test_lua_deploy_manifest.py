@@ -302,7 +302,7 @@ def test_deploy_is_idempotent(tmp_path):
     deploy(src, data)
     first = manifest(game)
     res = deploy(src, data)
-    assert res["copied"] == res["updated"] == res["pruned"] == res["newer"] == res["foreign"] == []
+    assert res["copied"] == res["updated"] == res["pruned"] == res["foreign"] == []
     assert manifest(game)["mods"] == first["mods"]
     rm_mod(src, "beta")
     deploy(src, data)
@@ -445,9 +445,8 @@ def test_deploy_lua_command_records_updates_and_reports_conflicts(tmp_path, monk
     assert (data / "MWSE/config/beta.json").read_text() == '{"player": true}'
     entry = manifest(game)["mods"]["mwsuite/alpha"]["files"][rel]
     assert entry["sha256"] == sha(src / rel)
-    assert entry["history"] == [old_hash]
+    assert "history" not in entry and old_hash != entry["sha256"]
 
-    w(data / rel, "-- untracked installed edit\n")
-    assert P._main(args) == 2
-    assert "--deploy-lua: WARNING: kept" in capsys.readouterr().err
-    assert (data / rel).read_text() == "-- untracked installed edit\n"
+    w(data / rel, "-- untracked installed edit\n")      # a live file that differs is replaced, not kept
+    assert P._main(args) == 0
+    assert (data / rel).read_bytes() == (src / rel).read_bytes()

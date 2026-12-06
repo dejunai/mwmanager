@@ -568,6 +568,11 @@ function collect.rows(ref, opts)
     -- Actor (extra)
     local mobile = ref.mobile
     if mobile and safe(function() return mobile.health end) then
+        if base and base.objectType == tes3.objectType.npc then   -- a class no loaded plugin defines shows "none"
+            local class = safe(function() return base.class end)
+            add("Actor", "Class", class and string.format("%s (%s, %s)", class.name or class.id, class.id,
+                class.sourceMod or "?") or "none")
+        end
         for _, r in ipairs(collect.combatRows(mobile)) do
             add("Actor", r.label, r.value)
         end

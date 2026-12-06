@@ -150,7 +150,7 @@ def test_H2_cancels_a_kept_timer_before_starting_another_at_medium():
     new, _r = patch(src, h2, "medium")
     assert "if t then t:cancel() end t = timer.start{" in new and new.count("\n") == src.count("\n")
     local = src.replace("local t\n", "").replace("  t = timer", "  local t = timer")
-    assert [f["conf"] for f in of(analyse(local), "H2")] == ["report-high"]   # a handler's local: no handle kept
+    assert [f["conf"] for f in of(analyse(local), "H2")] == ["report-serious"]   # a handler's local: no handle kept
 
 
 # ------------------------------------------------------------------------------------------------ H4

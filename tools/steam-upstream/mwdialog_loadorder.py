@@ -3,6 +3,7 @@ and the mlox-style rule files (parsing only; the sort itself is in mwdialog_chec
 """
 from collections import Counter, defaultdict
 import glob
+import json
 import os
 import re
 import shutil
@@ -312,4 +313,114 @@ def rule_entry_lines(lines, tag_line):
         if line.startswith("["):
             break
         out.append(i)
+    return out
+
+
+# --------------------------------------------------------------------------
+# What --sort left behind: the plugin dates --play compares the mods with
+# --------------------------------------------------------------------------
+
+SORT_SNAPSHOT_FILE = "mwdialog_sort_snapshot.json"   # beside mwdialog_load_order.txt; never in Data Files
+SORT_SNAPSHOT_SCHEMA = "mwdialog-sort-snapshot"
+SORT_SNAPSHOT_VERSION = 1
+DATE_BASE = 946684800                 # 2000-01-01 00:00 UTC: Morrowind.esm, then one day per plugin
+DATE_STEP = 86400
+
+
+def sort_snapshot_path(game_dir):
+    return MP.state_path(game_dir, SORT_SNAPSHOT_FILE)
+
+
+def plugin_stamps(data_dir, names):
+    """{lower name: [name as on disk, mtime_ns, size]} of the plugins in `names` that are in data_dir."""
+    lookup = index_dir(os.path.abspath(data_dir))
+    out = {}
+    for n in names:
+        p = lookup.get(n.lower())
+        if not p:
+            continue
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        out[n.lower()] = [os.path.basename(p), st.st_mtime_ns, st.st_size]
+    return out
+
+
+def write_sort_snapshot(game_dir, data_dir, order):
+    """--sort, when it ends: the date and size of every active plugin, so --play can tell a mod that was updated
+    (or added) afterwards. Never raises: a snapshot that can't be written is one line on stderr."""
+    try:
+        MP._write_json_atomic(sort_snapshot_path(game_dir), {
+            "schema": SORT_SNAPSHOT_SCHEMA, "version": SORT_SNAPSHOT_VERSION,
+            "recorded": time.strftime("%Y-%m-%d %H:%M"), "plugins": plugin_stamps(data_dir, order)})
+    except OSError as e:
+        print(f"  (the plugin dates after this sort were not recorded: {e})", file=sys.stderr)
+
+
+def read_sort_snapshot(game_dir):
+    """{lower name: [name, mtime_ns, size]} as --sort left it; None when there is none (or it can't be used)."""
+    try:
+        with open(sort_snapshot_path(game_dir), encoding="utf-8") as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(rec, dict) or rec.get("schema") != SORT_SNAPSHOT_SCHEMA
+            or not isinstance(rec.get("version"), int) or rec["version"] > SORT_SNAPSHOT_VERSION
+            or not isinstance(rec.get("plugins"), dict)):
+        return None
+    return {k: v for k, v in rec["plugins"].items() if isinstance(v, list) and len(v) == 3}
+
+
+def on_sort_grid(mtime_ns):
+    """Is this the date --sort gives a plugin (a whole day after 2000-01-01, to the second)?"""
+    sec, frac = divmod(int(mtime_ns), 10 ** 9)
+    return frac == 0 and sec >= DATE_BASE and (sec - DATE_BASE) % DATE_STEP == 0
+
+
+def changed_since_sort(game_dir, data_dir, order, skip=()):
+    """[(name, "added" | "updated")]: the active plugins of `order` (except `skip`, lower-case names: our patches,
+    which have their own hash check) whose date or size differs from what --sort recorded, or that it didn't know.
+    With no snapshot (--sort has not run since this check existed) the dates themselves are the record: when at
+    least half of the plugins carry a date --sort gives, the ones that don't were touched after it ("updated").
+    Otherwise (never sorted) nothing can be told: []."""
+    now = plugin_stamps(data_dir, [n for n in order if n.lower() not in skip])
+    snap = read_sort_snapshot(game_dir)
+    out = []
+    if snap is not None:
+        for low, (name, mtime, size) in now.items():
+            then = snap.get(low)
+            if then is None:
+                out.append((name, "added"))
+            elif then[1] != mtime or then[2] != size:
+                out.append((name, "updated"))
+        return sorted(out, key=lambda x: x[0].lower())
+    off = [v[0] for v in now.values() if not on_sort_grid(v[1])]
+    if off and (len(now) - len(off)) * 2 >= len(now):
+        return sorted(((n, "updated") for n in off), key=lambda x: x[0].lower())
+    return []
+
+
+def interleaved_in_patches(data_dir, order, changed, ours):
+    """[(name, why)]: the changed plugins that would load among or after our generated patches. Two ways to land
+    there: the load order lists it after the first of our patches (`ours`: lower-case names), or (an .esp: the game
+    puts masters first whatever their date) its date is later than the earliest date of our patches, which is what
+    date-based loaders go by. No patch of ours in the load order: nothing to be mixed into, []."""
+    pos = {n.lower(): i for i, n in enumerate(order)}
+    mine = [(i, n) for i, n in enumerate(order) if n.lower() in ours]
+    if not mine:
+        return []
+    first_i, first_name = mine[0]
+    stamps = plugin_stamps(data_dir, [n for _i, n in mine])
+    dates = [v[1] for v in stamps.values()]
+    first_date = min(dates) if dates else None
+    date_name = min(stamps.values(), key=lambda v: v[1])[0] if stamps else first_name
+    now = plugin_stamps(data_dir, [n for n, _how in changed])
+    out = []
+    for name, _how in changed:
+        low = name.lower()
+        if pos.get(low, -1) > first_i:
+            out.append((name, f"listed after {first_name} in the load order"))
+        elif first_date is not None and not low.endswith(".esm") and low in now and now[low][1] > first_date:
+            out.append((name, f"its file date is newer than {date_name}'s, so it loads after that patch by date"))
     return out

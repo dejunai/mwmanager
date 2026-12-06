@@ -41,7 +41,7 @@ SCRIPT_REF_RE = re.compile(r'"([^"\n]+)"|([A-Za-z_][\w\'\-]*)')
 
 
 SUITE_DATA = {"mwcollide_data.json", "mwfloatfix_data.json", "mwstranded_data.json", "mwsoundguard_data.json",
-              "mwteleportguard_doors.json"}
+              "mwteleportguard_doors.json", "mwconditionals_data.json"}
 MWSE_UNLOADED = {"backups", "off", "logs", ".vscode"}
 
 

@@ -5,7 +5,7 @@ local logInfo = require("suitelog").info
 -- handlers of its main.lua run, tes3.getReference for a plain id is answered from a safe handle kept per id; it is
 -- looked up again when that handle is no longer valid or the reference was deleted, and the kept handles are
 -- dropped when a save loads. Any other call goes through untouched, tes3.getReference is put back when the handler
--- returns (or fails), and the mod's files are not edited. By dej (dejunai).
+-- returns (or fails), and the mod's files are not edited. By MW Conflict Tools Team.
 --
 -- Stays loaded: those handlers run whenever an inventory is open, all session. Stands down when main.lua already
 -- has the old luafix edit ("-- local fix (KP4)"), which keeps the same handles inside the file.

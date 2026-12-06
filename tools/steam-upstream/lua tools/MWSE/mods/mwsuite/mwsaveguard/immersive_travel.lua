@@ -4,7 +4,7 @@
 -- no public interop for "is travelling"; isTraveling is a local in main.lua,
 -- closed over by the save handler it registers only while a trip is running.
 -- This module finds that function on the save-handler list (or a wrapper of
--- it) and calls it. By dej (dejunai).
+-- it) and calls it. By MW Conflict Tools Team.
 
 local this = {}
 

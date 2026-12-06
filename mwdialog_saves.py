@@ -9,7 +9,7 @@ the author's, so a save short of locals for a script it rewrote can be padded wi
 Repaired here: a renamed patch's name in the header, plugin sizes, plugins no longer loaded (taken out of the
 header with their references, the later keys renumbered), the save's changes to references Cell Fixes now deletes,
 and scriptfix's new locals. Every save is backed up first; --update-saves-undo puts
-the last run back. See docs/dev/UPDATE_SAVES_PLAN.md.
+the last run back. See docs/dev/No-Pack/UPDATE_SAVES_PLAN.md.
 """
 import hashlib
 import json
@@ -39,7 +39,9 @@ LOCALS = (("SLSD", 2), ("SLLD", 4), ("SLFD", 4))   # shorts, longs, floats: subr
 
 def frmr(b):
     """(plugin position, reference number) from a save's FRMR: 4 bytes, or 8 past 255 plugins."""
-    if len(b) >= 8:
+    if len(b) not in (4, 8):
+        raise T.FormatError(f"FRMR of {len(b)} bytes (4 or 8 expected)")
+    if len(b) == 8:
         return struct.unpack_from("<II", b)
     x = struct.unpack_from("<I", b)[0]
     return x >> 24, x & 0xFFFFFF
@@ -147,12 +149,17 @@ def parse_count(value):
 
 
 def walk(path, wanted):
-    """Yield (tag, body) for top-level records whose tag is in `wanted`, without copying the others."""
+    """Yield (tag, body) for top-level records whose tag is in `wanted`, without copying the others. FormatError
+    when a record is cut short: a scan that stopped early must not pass for a complete one."""
     with open(path, "rb") as f:
         data = f.read()
     pos, n, head = 0, len(data), struct.Struct("<4sI").unpack_from
-    while pos + 16 <= n:
+    while pos < n:
+        if pos + 16 > n:
+            raise T.FormatError(f"{os.path.basename(path)}: truncated record header at offset {pos}")
         tag, size = head(data, pos)
+        if pos + 16 + size > n:
+            raise T.FormatError(f"{os.path.basename(path)}: record at offset {pos} runs past the end of the file")
         if tag in wanted:
             yield tag, data[pos + 16:pos + 16 + size]
         pos += 16 + size
@@ -190,18 +197,22 @@ def current_state(order, data_dir, game_dir, script_ids, object_ids=(), archives
     fixes = loaded.get(S.CELL_WINNER_PATCH.lower())
     if fixes:
         masters = []
-        for tag, body in walk(fixes[1], {b"TES3", b"CELL"}):
-            if tag == b"TES3":
-                masters = [T.cstr(b).lower() for n, b in T.iter_subs(body) if n == "MAST"]
-                continue
-            key = None
-            for n, b in T.iter_subs(body):
-                if n == "FRMR":
-                    x = struct.unpack_from("<I", b)[0]
-                    m = x >> 24
-                    key = (masters[m - 1], x & 0xFFFFFF) if 0 < m <= len(masters) else None
-                elif n == "DELE" and key:
-                    deleted.add(key)
+        try:                                                 # a partial set only drops fewer references
+            for tag, body in walk(fixes[1], {b"TES3", b"CELL"}):
+                if tag == b"TES3":
+                    masters = [T.cstr(b).lower() for n, b in T.iter_subs(body) if n == "MAST"]
+                    continue
+                key = None
+                for n, b in T.iter_subs(body):
+                    if n == "FRMR":
+                        x = struct.unpack_from("<I", b)[0]
+                        m = x >> 24
+                        key = (masters[m - 1], x & 0xFFFFFF) if 0 < m <= len(masters) else None
+                    elif n == "DELE" and key:
+                        deleted.add(key)
+        except (OSError, T.FormatError, struct.error) as e:
+            if log:
+                log(f"  couldn't read all of {fixes[0]} ({e}): only the deletions read so far are applied")
 
     headers, defined, objects = {}, set(), set()            # script -> its SCHD, last plugin wins
     object_ids = set(object_ids)
@@ -239,8 +250,11 @@ def current_state(order, data_dir, game_dir, script_ids, object_ids=(), archives
     for path in archives:
         try:
             bsa |= MBSA.bsa_file_names(path)
-        except (OSError, T.FormatError):
-            continue
+        except (OSError, T.FormatError) as e:            # a mesh it may hold can't be called gone
+            bsa = None
+            if log:
+                log(f"  couldn't read {os.path.basename(path)} ({e}): objects that look meshless are left in the saves")
+            break
     return {"loaded": loaded, "sizes": sizes, "gone": gone, "deleted": deleted, "headers": headers, "defined": defined,
             "objects": objects, "bsa": bsa, "data_dir": data_dir,
             "counts": {k: struct.unpack_from("<3I", h, 32) for k, h in headers.items()}, "scriptfix": fixed}
@@ -319,7 +333,7 @@ def gone_objects(save, cur):
     stays (taking it out of every inventory isn't done)."""
     if cur.get("objects") is None or "placed" not in save:
         return [], []
-    no_mesh = sorted((o, save["placed"][o]) for o, model in save["created"].items()
+    no_mesh = [] if cur["bsa"] is None else sorted((o, save["placed"][o]) for o, model in save["created"].items()
                      if not object_exists(o, cur) and model and o not in save["carried"]
                      and not mesh_exists(model, cur))
     made = set(save["created"])                     # the save's own objects (those without a mesh: no_mesh)
@@ -386,7 +400,7 @@ def repair(data, cur, a=None):
     lost = {o for o, _n in a["lost_objects"]} if a else set()
     no_mesh = {o for o, _n in a["no_mesh"]} if a else set()
     did = Counter()
-    dropped = []
+    dropped, removed = [], 0
     out, masters, new_pos = [], [], [0]
     for off, tag, flags, body in T.iter_records(data):
         unused = struct.unpack_from("<I", data, off + 8)[0]
@@ -411,7 +425,7 @@ def repair(data, cur, a=None):
                 size = cur["sizes"].get(k, saved_sizes.get(k, 0))
                 if k in saved_sizes and saved_sizes[k] != size:
                     did["sizes"] += 1
-                entries += [("MAST", cur["loaded"][k][0].encode("cp1252") + ZERO), ("DATA", struct.pack("<Q", size))]
+                entries += [("MAST", T.enc(cur["loaded"][k][0]) + ZERO), ("DATA", struct.pack("<Q", size))]
             at = next((j for j, (n, _b) in enumerate(subs) if n == "MAST"), 1)
             rest = [(n, b) for n, b in subs if n not in ("MAST", "DATA")]
             new = pack(rest[:at] + entries + rest[at:])
@@ -458,6 +472,7 @@ def repair(data, cur, a=None):
             sid = T.cstr(hd[:32]).lower() if hd else None
             if sid and gone_script(sid, cur):
                 did["gone_scripts"] += 1
+                removed += 1
                 continue                                     # the running global goes
             if sid and saved and paddable(sid, saved, cur):
                 padded = pad_locals(subs, saved, cur["counts"][sid])
@@ -466,9 +481,11 @@ def repair(data, cur, a=None):
                     did["padded"] += 1
         elif tag in STATE_TAGS and T.cstr(T.first_sub(body, b"NAME") or b"").lower() in lost:
             did["lost_states"] += 1
+            removed += 1
             continue
         elif tag.encode() in OBJECT_TAGS and T.cstr(T.first_sub(body, b"NAME") or b"").lower() in no_mesh:
             did["no_mesh"] += 1
+            removed += 1
             continue
         elif b"SCRI" in body:                                # a changed or created object naming a gone script
             subs = list(T.iter_subs(body, off))
@@ -481,6 +498,8 @@ def repair(data, cur, a=None):
         else:
             out.append(tag.encode("ascii") + struct.pack("<III", len(new), unused, flags) + new)
     did["dropped"] = len(dropped)
+    if removed and out and out[0][:4] == b"TES3" and len(out[0]) >= 324:   # HEDR's record count (the loading bar's)
+        out[0] = T.set_hedr_count(out[0], max(0, struct.unpack_from("<I", out[0], 320)[0] - removed))
     return b"".join(out), did, dropped
 
 
@@ -512,7 +531,7 @@ def write_save(path, data, backup, manifest):
         raise
     # the manifest names the save before it is replaced: a crash in between leaves undo a save that still matches
     # its original (skipped as unchanged), never a replaced save undo can't see
-    manifest[name] = {"repaired": sha(data), "mtime": st.st_mtime}
+    manifest[name] = {"repaired": sha(data), "original": sha(original), "mtime": st.st_mtime}
     with open(backup + ".json.tmp", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=1)
     os.replace(backup + ".json.tmp", backup + ".json")
@@ -579,7 +598,7 @@ def game_running():
 
 
 def update_saves(order, data_dir, game_dir, count, dry_run=False, log=print, archives=()):
-    """--update-saves. 0 done, 1 when no save could be read or repaired, 2 refused."""
+    """--update-saves. 0 done, 1 when any save couldn't be read or repaired, 2 refused."""
     if not dry_run and game_running():
         log("--update-saves: Morrowind.exe is running; close it first (a save it writes would be overwritten). "
             "Nothing was written.")
@@ -587,6 +606,10 @@ def update_saves(order, data_dir, game_dir, count, dry_run=False, log=print, arc
     folder = os.path.join(game_dir, "Saves")
     paths = [os.path.join(folder, n) for n in (os.listdir(folder) if os.path.isdir(folder) else [])
              if n.lower().endswith(".ess") and os.path.isfile(os.path.join(folder, n))]
+    for n in sorted(os.listdir(folder) if os.path.isdir(folder) else []):
+        if n.lower().endswith(".mwdtmp"):
+            log(f"WARNING: Saves\\{n} is left from a write that didn't finish; {n[:-7]} itself was not replaced, "
+                "so this copy can be deleted.")
     paths = pick_saves(paths, count)
     if not paths:
         log("--update-saves: no saved games (.ess) in Saves.")
@@ -605,7 +628,11 @@ def update_saves(order, data_dir, game_dir, count, dry_run=False, log=print, arc
         object_ids |= set(s["placed"]) | s["state"] | set(s["created"])
     object_ids |= {b for b in map(instance_base, object_ids) if b}
     cur = current_state(order, data_dir, game_dir, script_ids, object_ids, archives, log)
-    backup = os.path.join(MB.backup_root(game_dir), SAVES_BACKUP, "update-saves-" + time.strftime("%Y%m%d-%H%M%S"))
+    backup = base = os.path.join(MB.backup_root(game_dir), SAVES_BACKUP, "update-saves-" + time.strftime("%Y%m%d-%H%M%S"))
+    n = 1
+    while os.path.exists(backup + ".zip") or os.path.exists(backup + ".json"):   # a second run in the same second
+        n += 1
+        backup = f"{base}-{n}"
     manifest, repaired = {}, 0
     for p, s in saves.items():
         a = assess(s, cur)
@@ -638,7 +665,9 @@ def update_saves(order, data_dir, game_dir, count, dry_run=False, log=print, arc
         log("\nNo save needed a repair this phase can make.")
     log("Not repaired yet: merged plugins' references (dropped, not mapped to the merge), scripts whose locals "
         "changed other than by --scriptfix, renamed object IDs and topics.")
-    return 1 if failed and not (saves and (repaired or dry_run)) else 0
+    if failed:
+        log(f"{failed} save(s) couldn't be read or repaired (above).")
+    return 1 if failed else 0
 
 
 def undo(game_dir, log=print):
@@ -655,26 +684,37 @@ def undo(game_dir, log=print):
     run = os.path.join(root, runs[-1])
     with open(run + ".json", encoding="utf-8") as f:
         manifest = json.load(f)
-    put, kept = 0, []
+    put, kept, bad, untouched = 0, [], [], []
     with zipfile.ZipFile(run + ".zip") as z:
         for name, what in manifest.items():
             path = os.path.join(game_dir, "Saves", name)
             try:
                 with open(path, "rb") as f:
-                    same = sha(f.read()) == what["repaired"]
+                    now = sha(f.read())
             except OSError:
-                same = False
-            if not same:
+                now = None
+            if now and now == what.get("original"):     # the run stopped before replacing it
+                untouched.append(name)
+                continue
+            if now != what["repaired"]:
                 kept.append(name)
+                continue
+            original = z.read(name)
+            if what.get("original") and sha(original) != what["original"]:      # older manifests have no hash
+                bad.append(name)
                 continue
             tmp = path + ".mwdtmp"
             with open(tmp, "wb") as f:
-                f.write(z.read(name))
+                f.write(original)
             os.replace(tmp, path)
             os.utime(path, (what["mtime"], what["mtime"]))
             put += 1
     os.replace(run + ".json", run + ".undone.json")
     log(f"--update-saves-undo: {put} save(s) put back from {run}.zip.")
+    if untouched:
+        log(f"  Never replaced (the run stopped first), nothing to put back: {names(untouched)}")
     if kept:
         log(f"  Left as they are (saved over since; their originals stay in that zip): {names(kept)}")
-    return 0
+    if bad:
+        log(f"  Left as they are: the zipped original no longer matches the one taken: {names(bad)}")
+    return 1 if bad else 0

@@ -129,3 +129,41 @@ def test_play_starts_the_watcher_after_the_game_and_only_when_asked(tmp_path, mo
     args.capture_logs = True
     assert m.launch_game(args) == 0 and order[1:] == ["game", ("watch", 42, "Morrowind.exe")]
     assert "logs will be saved" in capsys.readouterr().out
+
+
+def test_capture_logs_without_play_does_not_start_the_game(tmp_path, monkeypatch):
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    launched = []
+    monkeypatch.setattr(m, "truncated_game_files", lambda args: None)
+    monkeypatch.setattr(m, "split_exact_groups", lambda args: [])
+    monkeypatch.setattr(m, "launch_game", lambda args: launched.append(True) or 0)
+    args = m.parse_check_argv([str(data), "--capture-logs"])
+    assert args.capture_logs and not args.play
+    rc = m.main([str(data), "--capture-logs", "--no-vortex", "--no-sounds", "--no-master-guard", "--no-interactive"])
+    assert not launched
+    assert rc in (0, 1, 2)
+
+
+def test_full_does_not_pass_capture_logs_even_with_play(tmp_path, monkeypatch, capsys):
+    from test_full_redundant import full_args
+    steps = []
+
+    def fake(argv):
+        steps.append(list(argv[1:]))
+        return 0
+
+    monkeypatch.setattr(m, "main", fake)
+    monkeypatch.setattr(m, "full_check", lambda *a, **k: 0)
+    monkeypatch.setattr(m, "full_missing_masters", lambda *a, **k: [])
+    monkeypatch.setattr(m, "full_reset", lambda *a, **k: 0)
+    monkeypatch.setattr(m, "multipatch_aside", lambda *a, **k: 0)
+    monkeypatch.setattr(m.sys.stdin, "isatty", lambda: False, raising=False)
+    (tmp_path / "Data Files").mkdir()
+    rc = m.run_full(full_args(tmp_path, no_redundant=True, no_interactive=True, fresh_answers=True,
+                              play=True, capture_logs=True, play_anyway=False, play_force=False))
+    assert rc == 0
+    assert any(a and a[0] == "--play" for a in steps)
+    assert all("--capture-logs" not in a for a in steps)
+    assert "--capture-logs" not in m.INCLUDES["--full"]
+    assert "does not capture logs" in capsys.readouterr().err

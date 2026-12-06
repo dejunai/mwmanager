@@ -53,7 +53,9 @@ local function extractTeleport(cmd)
     end
 
     local pattern = "[Pp][Ll][Aa][Yy][Ee][Rr]%s*->%s*[Pp][Oo][Ss][Ii][Tt][Ii][Oo][Nn][Cc][Ee][Ll][Ll]%s+([%-%d%.]+)[%s,]+([%-%d%.]+)[%s,]+([%-%d%.]+)[%s,]+([%-%d%.]+)[%s,]+([^\r\n;]+)"
-    local x, y, z, rot, rawCell = string.match(uncommented, pattern)
+    -- every PositionCell comes out below; the player ends up at the last one, so that is the one kept
+    local x, y, z, rot, rawCell
+    for a, b, c, d, f in uncommented:gmatch(pattern) do x, y, z, rot, rawCell = a, b, c, d, f end
 
     if not (x and y and z and rot and rawCell) then
         return nil, cmd

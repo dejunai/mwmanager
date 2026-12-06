@@ -16,7 +16,7 @@ local logInfo = require("suitelog").info
 -- shared buffer and raises infoGetText. Done for every candidate of every walk,
 -- that replaced the result the game was about to run, so greetings and Choice
 -- answers ran "Journal AF_BraggingRights 10" instead of their own scripts.
--- By dej (dejunai).
+-- By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

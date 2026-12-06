@@ -3,7 +3,7 @@ local logInfo = require("suitelog").info
 -- Mabrigash Distribution's mabDist script hands out the helmets once and sets gv_mabrDist to 1, showing a
 -- "Distributing Mabrigash" popup; that popup is held back here. The popup handlers are only registered while the
 -- loaded game still has gv_mabrDist at 0, and come off once the popup has been held back. A thin loaded hook stays
--- so another save (or a new game) in the same session is checked again. By dej (dejunai).
+-- so another save (or a new game) in the same session is checked again. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 local intercept = require("mwpluginpatches.intercept")

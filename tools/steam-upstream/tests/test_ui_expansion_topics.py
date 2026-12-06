@@ -103,8 +103,8 @@ def test_the_painter_runs_once_and_only_with_rows(enabled):
 
 
 KEPT = r"""
-local registered
-event = { register = function(name, fn) registered = fn end }
+local registered = {}
+event = { register = function(name, fn) registered[name] = fn end }
 mwse = { log = function() end }
 tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }) }
 local P = assert(loadfile("MOD/patches/uiExpansionTopics.lua"))()
@@ -122,10 +122,10 @@ function menu:findChild(id)
   if id == "MenuDialog_a_topic" then return orders end
   if id == "MenuDialog_topics_pane" then return { findChild = function(_, c) return c == "PartScrollPane_pane" and pane or nil end } end
 end
-local preUpdate
-function menu:registerAfter(ev, fn) preUpdate = fn end
-registered({ newlyCreated = true, element = menu })
-preUpdate({ source = menu })
+local preUpdate = {}
+function menu:registerAfter(ev, fn, p) preUpdate.first = fn end
+registered.uiActivated({ newlyCreated = true, element = menu })
+preUpdate.first({ source = menu })
 assert(orders.props.MenuDialog_UIEXP_info == nil, "the response UI Expansion kept is forgotten before its next refresh")
 print("OK")
 """
@@ -135,4 +135,72 @@ def test_the_kept_response_is_forgotten_between_refreshes():
     """Caius Cosades: asking one topic moves his orders on, so another topic gives a new response; UI Expansion kept
     the old one on the row, never heard, and the row stayed amber after it was asked."""
     got = subprocess.run([LUAJIT, "-"], input=KEPT.replace("MOD", MOD), capture_output=True, text=True)
+    assert got.returncode == 0 and got.stdout.strip().endswith("OK"), got.stdout + got.stderr
+
+
+CLEARED = r"""
+local registered = {}
+event = { register = function(name, fn) registered[name] = fn end }
+mwse = { log = function() end }
+tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }), player = { data = {} } }
+local frame = {}
+timer = { real = "real", delayOneFrame = function(f, kind) assert(kind == "real", "menus pause game time") table.insert(frame, f) end }
+local P = assert(loadfile("MOD/patches/uiExpansionTopics.lua"))()
+P.init()
+local function row(info)
+  local r = { name = "MenuDialog_a_topic", widget = { state = 1 }, left = 0,
+    props = { PartHyperText_dialog = { getInfo = function() return info end } } }
+  function r:getPropertyObject(k) return self.props[k] end
+  function r:triggerEvent(ev) if ev == "mouseLeave" then self.left = self.left + 1 end end
+  return r
+end
+local bg = row({ id = "bg1" })                                -- Background: its result runs ClearInfoActor
+local function who(id) return { reference = { baseObject = { id = id } } } end
+local other = row({ id = "o1" })                              -- never asked
+local pane = { children = { bg, other } }
+local menu = { props = { PartHyperText_actor = who("Caius") } }
+function menu:getPropertyObject(k) return self.props[k] end
+function menu:findChild(id)
+  if id == "MenuDialog_a_topic" then return bg end
+  if id == "MenuDialog_topics_pane" then return { findChild = function(_, c) return c == "PartScrollPane_pane" and pane or nil end } end
+end
+P.greyClearedRows({ source = menu })
+assert(bg.widget.state == 1, "not greyed before it is heard")
+registered.infoResponse({ info = { id = "o1" }, command = "Journal X 10", reference = who("Caius").reference })
+registered.infoResponse({ info = { id = "bg1" }, command = "ClearInfoActor ; keeps it out of the journal", reference = who("Caius").reference })
+local heard = tes3.player.data.mwpluginpatches_clearedHeardBy
+assert(heard.bg1.caius and not heard.o1, "kept by response and speaker")
+tes3ui = { findMenu = function(id) return id == "MenuDialog" and menu or nil end }
+local preUpdate
+function menu:registerAfter(ev, fn) preUpdate = fn end
+registered.uiActivated({ newlyCreated = true, element = menu })
+preUpdate({ source = menu }) preUpdate({ source = menu })
+assert(#frame == 1, "one grey pass per frame")
+assert(bg.widget.state == 1, "UI Expansion colours first")
+frame[1]()
+assert(bg.widget.state == 2 and bg.left == 1, "heard Background greys a frame later")
+assert(other.widget.state == 1, "a topic whose response keeps its heard mark is left to UI Expansion")
+-- the same response on an NPC it was never heard from stays amber, and greys once heard from that one
+bg.widget.state, bg.left = 1, 0
+menu.props.PartHyperText_actor = who("Fargoth")
+P.greyClearedRows({ source = menu })
+assert(bg.widget.state == 1 and bg.left == 0, "Background not heard from Fargoth stays amber")
+registered.infoResponse({ info = { id = "bg1" }, command = "clearinfoactor", reference = who("Fargoth").reference })
+P.greyClearedRows({ source = menu })
+assert(bg.widget.state == 2, "greyed once heard from him")
+bg.widget.state = 1
+menu.props.PartHyperText_actor = who("CAIUS")
+P.greyClearedRows({ source = menu })
+assert(bg.widget.state == 2, "speaker ids compare without case")
+tes3ui.getServiceActor = function() return { reference = who("Sellus").reference } end
+registered.infoResponse({ info = { id = "bg1" }, command = "ClearInfoActor" })
+assert(heard.bg1.sellus, "the service actor stands in when the event has no reference")
+print("OK")
+"""
+
+
+def test_a_response_that_clears_its_heard_mark_still_greys():
+    """Djangos Dialogue's Background responses run ClearInfoActor, which wipes firstHeardFrom; UI Expansion kept the
+    row amber for good."""
+    got = subprocess.run([LUAJIT, "-"], input=CLEARED.replace("MOD", MOD), capture_output=True, text=True)
     assert got.returncode == 0 and got.stdout.strip().endswith("OK"), got.stdout + got.stderr

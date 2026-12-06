@@ -3,7 +3,7 @@ local logInfo = require("suitelog").info
 -- AutoStartup answers Morrowind Comes Alive's and Ebonheart Underworks' setup questions once per save from the
 -- MCM settings. Its popup and cell-change handlers are only registered while the loaded game still needs that
 -- setup (MCA_Loaded not 1 or an invalid party size of 3; dd19rebirthConfig not 1), and come off once it is done.
--- The loaded hook stays so another save or a new game in the same session is checked again. By dej (dejunai).
+-- The loaded hook stays so another save or a new game in the same session is checked again. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 local intercept = require("mwpluginpatches.intercept")
@@ -158,7 +158,7 @@ local function onMenuMessage(e)
     local text = msgElem.text:lower()
 
     -- MCA questionnaire
-    if config.mcaEnabled and config.isMcaActive() and (text:find("morrowind comes alive") or text:find("mca")) then
+    if config.mcaEnabled and config.isMcaActive() and text:find("morrowind comes alive", 1, true) then   -- MCA's own boxes all name it; a bare "mca" caught other mods' boxes
         if text:find("welcome to morrowind comes alive") then
             local btn1 = e.element:findChild(tes3ui.registerID("MenuMessage_button_1"))
             if btn1 then

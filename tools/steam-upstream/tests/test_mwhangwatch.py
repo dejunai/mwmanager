@@ -153,3 +153,48 @@ print("OK")
     program.write_text(f"MODS = [[{mods}]]\n" + script, encoding="utf-8")
     result = subprocess.run([luajit, str(program)], cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and result.stdout.strip().endswith("OK"), result.stdout + result.stderr
+
+
+def test_follower_moved_to_another_cell_is_logged_with_its_mover(tmp_path):
+    luajit = os.environ.get("MWMANAGER_LUAJIT", os.path.join(ROOT, "tools", "luajit", "luajit.exe"))
+    if not os.path.isfile(luajit):
+        pytest.skip("LuaJIT not available")
+    (tmp_path / "Data Files" / "MWSE" / "logs").mkdir(parents=True)
+    mods = os.path.join(ROOT, "lua tools", "MWSE", "mods", "mwsuite").replace("\\", "/")
+    script = r'''
+package.path = MODS .. "/?.lua;" .. package.path
+local handlers = {}
+event = { register = function(name, fn) handlers[name] = fn end, unregister = function() end }
+mwse = { loadConfig = function(_, d) d.enabled = true; d.audio = false; return d end }
+lfs = { mkdir = function() end }
+timer = { real = 1, start = function() return { cancel = function() end } end }
+local T = 0
+os.clock = function() return T end
+local tomb, home, road = { id = "tomb" }, { id = "home" }, { id = "road" }
+local wife = { id = "Lalaine Percus", cell = tomb, position = { x = 1, y = 2, z = 3 }, orientation = { z = 2.6 }, mobile = {} }
+local guard = { id = "guard", cell = tomb, position = { x = 0, y = 0, z = 0 }, orientation = { z = 0 }, mobile = {} }
+local player = { cell = tomb }
+tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }), player = player,
+  mobilePlayer = { friendlyActors = { { reference = wife }, { reference = guard } } },
+  getReference = function(id) return ({ ["Lalaine Percus"] = wife, guard = guard })[id] end,
+  getActiveCells = function() return {} end,
+  positionCell = function(p) p.reference.cell = p.cell end }
+include = function(name) local ok, r = pcall(require, name) if ok then return r end end
+require("mwhangwatch.main")
+handlers.initialized()
+local function second() T = T + 1.5 handlers.enterFrame({ delta = 0.01 }) end
+second()                                                  -- both seen following in the tomb
+tes3.mobilePlayer.friendlyActors = { { reference = guard } }
+wife.cell = home                                          -- moved without any Lua call
+tes3.positionCell({ reference = guard, cell = road })     -- moved by Lua
+second()
+print("OK")
+'''
+    program = tmp_path / "watch.lua"
+    program.write_text(f"MODS = [[{mods}]]\n" + script, encoding="utf-8")
+    result = subprocess.run([luajit, str(program)], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0 and result.stdout.strip().endswith("OK"), result.stdout + result.stderr
+    log = (tmp_path / "Data Files" / "MWSE" / "logs" / "mwhangwatch.log").read_text()
+    assert "FOLLOWER Lalaine Percus moved tomb -> home at 1, 2, 3 facing 2.600 (following now: false; " \
+           "last Lua positionCell: none, so the engine or an mwscript)" in log, log
+    assert "positionCell guard -> road by" in log and "FOLLOWER guard moved tomb -> road" in log, log

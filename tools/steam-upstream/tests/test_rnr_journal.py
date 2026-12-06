@@ -1,7 +1,8 @@
 """mwpluginpatches: the Ruins'n'Relics Old Journal intercept (patches/ruinesRelicsJournal.lua).
 
 The mod's onLoadJournal is swapped for ours when it registers (the luafix log shim on line 1 is left alone): the journal is never added by the mod and its message
-never shows. The book is created once in the Seyda Neen Census and Excise Office (new game) or added silently (a
+never shows. On a new game the book goes into the inventory of Oris Palius (rnr_dead_npc) once his reference loads, or, without
+him, is created once in the Seyda Neen Census and Excise Office; a character past chargen gets it silently (a
 character already past chargen). Once it is in the inventory, or the done flag is already set on load, every listener
 of ours comes off and the mod's original loaded handler is never put back. The mod is faked with a small stand-in
 written for the test; nothing of its is copied.
@@ -96,7 +97,12 @@ tes3 = { event = setmetatable({}, { __index = function(_, k) return k end }), ob
 tes3.player = { data = {} }
 tes3.messageBox = function(first, ...) boxes[#boxes + 1] = type(first) == "table" and first.message or string.format(first, ...) end
 tes3.findGlobal = function(id) return globals[id] end
-tes3.getObject = function(id) if ITEM_PRESENT and id == "rnr_old_journal" then return { id = id } end end
+corpsePresent, corpseRef = false, nil
+tes3.getObject = function(id)
+  if ITEM_PRESENT and id == "rnr_old_journal" then return { id = id } end
+  if corpsePresent and id == "rnr_dead_npc" then return { id = id } end
+end
+tes3.getReference = function(id) if id == "rnr_dead_npc" then return corpseRef end end
 tes3.getItemCount = function(p) return inventory end
 tes3.getPlayerCell = function() return playerCell end
 tes3.addItem = function(p) added[#added + 1] = p inventory = inventory + p.count return p.count end
@@ -484,3 +490,37 @@ def test_files_are_utf8_lf_without_bom():
     with open(os.path.join(ROOT, "lua tools", "mwpluginpatches-metadata.toml"), "rb") as f:
         data = f.read()
     assert not data.startswith(b"\xef\xbb\xbf") and b"\r\n" not in data
+
+def test_new_game_puts_the_journal_on_oris_palius_when_he_loads(mods):
+    run(r"""
+assert(patch.init() == true)
+load("Ruines'n'relics/main.lua")
+corpsePresent = true
+fire("loaded", { newGame = true })
+assert(#created == 0 and #added == 0 and #boxes == 0 and modRan == nil)
+assert(count("referenceActivated") == 1 and tes3.player.data.mwsuite_rnrJournalPlaced == nil)
+fire("loaded", { newGame = true })                 -- a reload before he loads: still one waiter
+assert(count("referenceActivated") == 1)
+local npc = { baseObject = { id = "rnr_dead_npc" } }
+fire("referenceActivated", { reference = { baseObject = { id = "fargoth" } } })
+assert(#added == 0)
+fire("referenceActivated", { reference = npc })
+assert(#added == 1 and added[1].reference == npc and added[1].item == "rnr_old_journal" and added[1].playSound == false)
+assert(tes3.player.data.mwsuite_rnrJournalPlaced == true)
+assert(ourListeners() + count("referenceActivated") == 0)
+print("ok")
+""", mods)
+
+
+def test_oris_palius_already_loaded_gets_it_at_once(mods):
+    run(r"""
+assert(patch.init() == true)
+load("Ruines'n'relics/main.lua")
+corpsePresent = true
+corpseRef = { baseObject = { id = "rnr_dead_npc" } }
+fire("loaded", { newGame = true })
+assert(#added == 1 and added[1].reference == corpseRef and #created == 0)
+assert(tes3.player.data.mwsuite_rnrJournalPlaced == true)
+assert(count("referenceActivated") == 0 and ourListeners() == 0)
+print("ok")
+""", mods)

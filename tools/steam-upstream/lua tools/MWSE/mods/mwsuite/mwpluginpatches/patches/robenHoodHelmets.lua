@@ -8,7 +8,7 @@ local logInfo = require("suitelog").info
 -- follow package, so one told to wait, or between packages, lost it.
 -- Here, just before Robe-n-Hood's handlers (same events, higher priority), an NPC wearing a helmet that is not
 -- one of Robe-n-Hood's hoods or weather hats is marked as owning a helmet, so Robe-n-Hood leaves it on.
--- Robe-n-Hood's files are not edited. By dej (dejunai).
+-- Robe-n-Hood's files are not edited. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 

@@ -2,7 +2,7 @@
 name = "mwmouseguard"
 version = "1.0.0"
 description = "Multi-monitor cursor containment preventing mouse drift and mousewheel scroll bleed to secondary screens."
-authors = ["MWSE Team"]
+authors = ["MW Conflict Tools Team"]
 
 [tools.mwse]
 lua-mod = "mwsuite.mwmouseguard"

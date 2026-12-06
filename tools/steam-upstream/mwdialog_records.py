@@ -589,16 +589,114 @@ def _same_field(tag, f, a, b):
     return False
 
 
-def merge_object(tag, versions, parent_of, known, defined=None, file_ok=None):
+NPC_FEMALE = 0x1
+NPC_LOOK = ("RNAM", "BNAM", "KNAM")      # race, head, hair: one linked group with the female flag
+
+# Equipment slots, from the CLOT CTDT / ARMO AODT type: items sharing a slot can't both be worn.
+# Rings (two slots) and anything else are never listed here, so they are never de-duplicated.
+CLOT_SLOTS = {0: "pants", 1: "shoes", 2: "shirt", 3: "belt", 4: "robe", 5: "right glove", 6: "left glove",
+              7: "skirt", 9: "amulet"}
+ARMO_SLOTS = {0: "helmet", 1: "cuirass", 2: "left pauldron", 3: "right pauldron", 4: "greaves", 5: "boots",
+              6: "left gauntlet", 7: "right gauntlet", 8: "shield", 9: "left bracer", 10: "right bracer"}
+
+
+def equip_slot(tag, body):
+    """The slot a CLOT or ARMO record fills (a string), or None for a ring, another record or an unreadable one."""
+    if tag not in ("CLOT", "ARMO"):
+        return None
+    d = first_sub(body, b"CTDT" if tag == "CLOT" else b"AODT")
+    if d is None or len(d) < 4:
+        return None
+    return (CLOT_SLOTS if tag == "CLOT" else ARMO_SLOTS).get(struct.unpack_from("<i", d)[0])
+
+
+def _look_of(f):
+    """One NPC version's appearance as compared by the merge: race, head, hair (lowercase) and the female flag."""
+    def name(k):
+        v = f.get(k)
+        return cstr(v[0][1]).lower() if v else None
+    fl = f.get("FLAG")
+    female = bool(struct.unpack_from("<I", fl[0][1])[0] & NPC_FEMALE) if fl and len(fl[0][1]) >= 4 else None
+    return tuple(name(k) for k in NPC_LOOK) + (female,)
+
+
+def _head_hair_defined(look, defined):
+    """True if this version's head and hair are ids some active plugin defines (or defined is not in use)."""
+    return defined is None or all(n is None or n == "" or n in defined for n in look[1:3])
+
+
+def _set_head_hair(merged, src):
+    """Copy only head and hair from version `src` into `merged`. Race and the female flag stay as merged."""
+    for k in ("BNAM", "KNAM"):
+        if src.get(k) is None:
+            merged.pop(k, None)
+        else:
+            merged[k] = src[k]
+
+
+def _fitting_look(fields, race, female, defined, look_ok):
+    """The last version whose head and hair fit `race` and `female`. With look_ok, that is the BODY-parts
+    check; without it, the version's own race and female flag have to match. Versions that name a head or
+    hair no active plugin defines are skipped. None if no version fits."""
+    src = None
+    for f in fields:
+        look = _look_of(f)
+        if not _head_hair_defined(look, defined):
+            continue
+        if look_ok is not None:
+            ok = look_ok(race, look[1], look[2], female)
+        else:
+            ok = look[0] == race and (female is None or look[3] == female)
+        if ok:
+            src = f
+    return src
+
+
+def dedupe_equipment(inv, origin, held, slot_of):
+    """The merged inventory {(item, n): data} without items that only the merge put into the same equipment slot.
+    origin[(item, n)] is the version index that last added or changed the entry (0: the original); held is one
+    set of item ids per version. Two items in one slot are kept when a single plugin's version already lists
+    both (its author meant it: an NPC with two outfits). Otherwise the one the later plugin added stays, and
+    an earlier plugin's item for that slot goes (a later plugin that replaces the outfit wins, so the NPC
+    doesn't carry both pants). Items that aren't wearable, rings and unknown ids are never touched."""
+    by_slot = defaultdict(set)
+    for item, _n in inv:
+        s = slot_of(item)
+        if s:
+            by_slot[s].add(item)
+    drop = set()
+    for _s, items in by_slot.items():
+        if len(items) < 2:
+            continue
+        rank = {i: max(origin.get(e, 0) for e in inv if e[0] == i) for i in items}
+        kept = []
+        for i in sorted(items, key=lambda x: (-rank[x], x)):
+            if not kept or any(i in h and k in h for h in held for k in kept):
+                kept.append(i)
+            else:
+                drop.add(i)
+    return {e: d for e, d in inv.items() if e[0] not in drop}
+
+
+def merge_object(tag, versions, parent_of, known, defined=None, file_ok=None, slot_of=None, look_ok=None):
     """versions: [(plugin index, body)] in load order. parent_of(k) -> the version index plugin k's changes
     are measured against (its masters' latest, else the first). Returns the merged body, or None if the
-    last version already has every change."""
+    last version already has every change. An NPC's race, head, hair and female flag are checked as a look:
+    when merging them one by one gives a look no plugin has, and the head or hair belongs to another race or
+    sex, the race (and female flag) from the last plugin that changed them is kept, and head and hair come
+    from the last version whose parts fit that race and sex. look_ok(race, head, hair, female) says whether
+    a look fits the body parts (None: a version fits when its own race and female flag match). slot_of(item
+    id) -> an equipment slot or None lets the merged inventory drop a second item for a slot
+    (dedupe_equipment)."""
     parsed = [merge_fields(tag, b) for _i, b in versions]
     fields = [dict(p) for p in parsed]
     orders = [[f for f, _v in p] for p in parsed]
     merged = {f: (dict(v) if isinstance(v, dict) else v) for f, v in fields[0].items()}
+    origin, look_from = {}, None
     for k in range(1, len(versions)):
         cur, par = fields[k], fields[parent_of(k)]
+        if tag == "NPC_" and _look_of(cur) != _look_of(par):
+            look_from = k
         for f in set(cur) | set(par):
             a, b = par.get(f), cur.get(f)
             if f in MERGE_LISTS:
@@ -608,6 +706,8 @@ def merge_object(tag, versions, parent_of, known, defined=None, file_ok=None):
                     if a.get(e) != b.get(e):
                         if e in b:
                             m[e] = b[e]
+                            if f == "NPCO":
+                                origin[e] = k
                         else:
                             m.pop(e, None)
             elif not _same_field(tag, f, a, b):
@@ -616,6 +716,12 @@ def merge_object(tag, versions, parent_of, known, defined=None, file_ok=None):
                 else:
                     merged[f] = b
     last = fields[-1]
+    if look_from is not None:                        # incoherent look: race wins, fitting head and hair
+        mine = _look_of(merged)
+        if not any(_look_of(f) == mine for f in fields) and (look_ok is None or not look_ok(*mine)):
+            src = _fitting_look(fields, mine[0], mine[3], defined, look_ok)
+            if src is not None:
+                _set_head_hair(merged, src)
     if defined is not None:                          # a field naming something no active plugin has (a script, a
         for f, tags in MERGE_REF_FIELDS.items():     # race...): the last version's value, as the game had it
             if tags is not None and tag not in tags:
@@ -643,6 +749,9 @@ def merge_object(tag, versions, parent_of, known, defined=None, file_ok=None):
     for f in MERGE_LISTS:                            # entries for things no active plugin defines: left out
         if f in merged and known is not None:
             merged[f] = {e: d for e, d in merged[f].items() if e[0] in known or e in (last.get(f) or {})}
+    if tag == "NPC_" and slot_of is not None and merged.get("NPCO"):
+        merged["NPCO"] = dedupe_equipment(merged["NPCO"], origin, [{e[0] for e in f.get("NPCO", {})} for f in fields],
+                                          slot_of)
     if tag == "NPC_" and merged.get("NPDT") and merged.get("FLAG"):    # stats and the auto-calculate flag from
         npdt, (fn, fd) = merged["NPDT"][0][1], merged["FLAG"][0]        # different mods: the flag follows the stats
         if len(fd) >= 4 and len(npdt) in (12, 52):
@@ -663,7 +772,7 @@ def merge_object(tag, versions, parent_of, known, defined=None, file_ok=None):
             continue
         if f in MERGE_LISTS:
             seen = last.get(f) or {}
-            keys = [e for e in seen if e in v] + [e for e in v if e not in seen]
+            keys = [e for e in seen if e in v] + sorted(e for e in v if e not in seen)     # same bytes every run
             out += [pack_sub(f, v[e]) for e in keys]
         else:
             out += [pack_sub(n, d) for n, d in v]

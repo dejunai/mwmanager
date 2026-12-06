@@ -27,8 +27,13 @@ return function(add)
                   util.print(ctx, "emptyinventory: this is you; type emptyinventory player to empty your own inventory")
                   return
               end
+              local inventory = ref.object and ref.object.inventory
+              if not inventory then
+                  util.print(ctx, "emptyinventory: %s carries nothing (no inventory)", util.name(ref))
+                  return
+              end
               local stacks = {}
-              for _, stack in pairs(ref.object.inventory) do stacks[#stacks + 1] = { stack.object, stack.count } end
+              for _, stack in pairs(inventory) do stacks[#stacks + 1] = { stack.object, stack.count } end
               for _, s in ipairs(stacks) do
                   pcall(tes3.removeItem, { reference = ref, item = s[1], count = math.abs(s[2]), playSound = false })
               end

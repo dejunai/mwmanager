@@ -262,16 +262,16 @@ def test_trainer_log_lines_for_trainers_it_does_not_name():
     run(r"""
 local names = { [0] = "Block" }
 tes3.getSkillName = function(i) return names[i] or ("Skill" .. i) end
-local refuses = {}   -- base IDs whose Service Refusal line would play for training
-tes3.dialogueType = { service = 3 }
-tes3.dialoguePage = { service = { serviceRefusal = 2 } }
+local refuses = {}   -- base IDs who would refuse the Training service
+tes3.merchantService = { training = 0x4000 }
 tes3.dialogueFilterContext = { serviceTraining = 13 }
-tes3.findDialogue = function(p)
-  assert(p.type == 3 and p.page == 2)
-  return { getInfo = function(_, q)
-    assert(q.context == 13, "asked in the training context")
-    return refuses[q.actor.baseObject.id] and {} or nil
-  end }
+tes3.checkMerchantOffersService = function(p)
+  assert(p.service == 0x4000 and p.context == 13, "asked about the training service")
+  local id = p.reference.baseObject.id
+  if refuses[id] then
+    return false, { id = "refusal", sourceMod = "Morrowind.esm", text = "I only serve my friends." }
+  end
+  return true
 end
 local actor
 tes3ui = { registerID = function(id) return id end, getServiceActor = function() return actor end }
@@ -298,7 +298,10 @@ local t = { info = first }
 patch.onInfoGetText(t)
 assert(t.text == "Yes, I am a Journeyman in Block. I can train you up to level 62. -West Gash Region (-5,4)", tostring(t.text))
 assert(not passes(npc("alveleg", true, { [1] = 62 }), first), "a trainer Trainer Log names keeps its own line")
-refuses.TR_m1_trainer = true
+-- a mid-disposition stranger still trains: Info Refusal ("words shared only by friends") must not hide the topics
+local jimbob = npc("jimbob 11", true, { [1] = 62, [2] = 40, [3] = 30 })
+assert(passes(jimbob, first), "a stranger who would still train keeps the topics")
+refuses["TR_m1_trainer"] = true
 assert(not passes(modTrainer, first), "a trainer who refuses training does not say what they teach")
 local elone = npc("Alveleg", true, { [1] = 62 })
 local e = { passes = true, dialogue = block, info = first, reference = elone }
@@ -477,5 +480,36 @@ fire("loaded", { newGame = true })               -- a New Game later in the sess
 assert(not patch.unloaded(), "a New Game gets the handlers back")
 fire("cellChanged")
 assert(patch.backgroundRunning(), "and they work: the office timer runs again")
+print("ok")
+""")
+
+
+def test_autostartup_clicks_only_mca_own_boxes():
+    run(r"""
+cfg.mcaEnabled, cfg.euEnabled = true, true
+tes3.addTopic = function() end
+tes3ui = { registerID = function(id) return id end }
+mwscript = { stopScript = function() end }
+tes3.runLegacyScript = function() end
+local startup = require("mwpluginpatches.patches.autoStartup")
+startup.init()
+globals.MCA_Loaded = { value = 1 }
+globals.MCA_MoreEnemies = { value = 3 }         -- party size still to repair: armed
+cfg.mcaPartySize = 2
+startup.applyStartupConfig = function() end
+tes3.player = {}
+fire("loaded")
+assert(startup.isArmed())
+local function box(text)
+  local clicked = false
+  local el = { findChild = function(_, id)
+    if id == "MenuMessage_message" then return { text = text } end
+    return { triggerEvent = function() clicked = true end }
+  end }
+  fire("uiActivated", { element = el }, { filter = "MenuMessage" })
+  return clicked
+end
+assert(not box("Install the MCA - Illy's OMG Addon outfits now?"), "another mod's box naming MCA is left alone")
+assert(box("Welcome to Morrowind Comes Alive version 8.2!"), "MCA's own box is answered")
 print("ok")
 """)

@@ -1,6 +1,6 @@
-"""No downgrade: --play (deploy_lua_tools) never puts an older version of a lua tools file over a
-newer one (the local sync.py script uses the same rule). Hash lineage (--play's deploy record, a repo's git log) decides; modification times only for content
-no record knows. Temporary folders only. Python 3.9+."""
+"""downgrade_reason (the no-downgrade rule sync.py uses) and --play's lua tools deploy (deploy_lua_tools), which
+no longer applies it: it compares each file's current SHA-256 with the live one's and keeps no history.
+Temporary folders only. Python 3.9+."""
 import hashlib
 import json
 import os
@@ -112,42 +112,62 @@ def test_git_path_history_newest_first(tmp_path):
 
 
 # --play ---------------------------------------------------------------------------------------------------
+# --play compares each lua tools file with the live one by SHA-256 only: no history, no dates.
 
-def test_play_records_lineage_and_never_redeploys_an_older_version(tmp_path):
+def test_play_keeps_only_the_current_fingerprint(tmp_path):
     src, data = setup(tmp_path)
-    s, d = src / REL, data / REL
+    s = src / REL
     put(s, b"v1", 1000)
     assert deploy(src, data, tmp_path)["copied"] == [REL]
     put(s, b"v2", 2000)
     res = deploy(src, data, tmp_path)
-    assert res["updated"] == [REL] and d.read_bytes() == b"v2"
-    assert entry(data)["sha256"] == sha(b"v2") and entry(data)["history"] == [sha(b"v1")]
-    put(s, b"v1", 3000)                              # a stale v1 back in lua tools, with a fresh mtime
-    res = deploy(src, data, tmp_path)
-    assert res["updated"] == [] and res["newer"] == [REL] and res["newer_why"] == {REL: "lineage"}
-    assert d.read_bytes() == b"v2"
-    assert entry(data)["sha256"] == sha(b"v2") and entry(data)["history"] == [sha(b"v1")]
-    put(s, b"v3", 4000)                              # a real new version still deploys
-    res = deploy(src, data, tmp_path)
-    assert res["updated"] == [REL] and res["newer"] == [] and d.read_bytes() == b"v3"
-    assert entry(data)["history"] == [sha(b"v2"), sha(b"v1")]
+    assert res["updated"] == [REL] and (data / REL).read_bytes() == b"v2"
+    assert entry(data) == {"sha256": sha(b"v2"), "size": 2}                  # no "history"
 
 
-def test_play_out_of_band_edit_newer_than_lua_tools_is_kept(tmp_path):
+def test_play_redeploys_a_restored_older_version(tmp_path):
     src, data = setup(tmp_path)
     s, d = src / REL, data / REL
     put(s, b"v1", 1000)
     deploy(src, data, tmp_path)
-    put(d, b"edited in Data Files", 5000)
+    put(s, b"v2", 2000)
+    deploy(src, data, tmp_path)
+    put(s, b"v1", 3000)                              # reverted to what it was before: not a downgrade to --play
     res = deploy(src, data, tmp_path)
-    assert res["newer_why"] == {REL: "lineage"} and d.read_bytes() == b"edited in Data Files"
-    put(s, b"v2", 4000)                              # lua tools changed too, but before the Data Files edit
+    assert res["updated"] == [REL] and d.read_bytes() == b"v1"
+    assert (tmp_path / "bak" / REL).read_bytes() == b"v2"
+    assert entry(data) == {"sha256": sha(b"v1"), "size": 2}
+    put(s, b"v1", 100)                               # restored with an old date: still deployed when it differs
+    put(d, b"v9 edited in Data Files", 5000)
     res = deploy(src, data, tmp_path)
-    assert res["newer_why"] == {REL: "mtime"} and d.read_bytes() == b"edited in Data Files"
-    put(s, b"v3", 6000)                              # lua tools changed after it: deployed, old one backed up
-    res = deploy(src, data, tmp_path)
-    assert res["updated"] == [REL] and d.read_bytes() == b"v3"
-    assert (tmp_path / "bak" / REL).read_bytes() == b"edited in Data Files"
+    assert res["updated"] == [REL] and d.read_bytes() == b"v1"
+    assert (tmp_path / "bak" / REL).read_bytes() == b"v9 edited in Data Files"
+    assert deploy(src, data, tmp_path)["updated"] == []                  # now it matches: nothing to do
+
+
+def test_play_old_manifest_with_history_loads_and_drops_it(tmp_path):
+    src, data = setup(tmp_path)
+    put(src / REL, b"v1", 1000)
+    put(data / REL, b"v2", 2000)
+    man = {"schema": P.LUA_MANIFEST_SCHEMA, "version": P.LUA_MANIFEST_VERSION, "retired_done": [],
+           "mods": {"mwsuite/a": {"suite": True, "configs": [], "files": {
+               REL.replace(os.sep, "/"): {"sha256": sha(b"v2"), "size": 2, "history": [sha(b"v1")], "kept": "newer"}}}}}
+    (data.parent / P.LUA_MANIFEST).write_text(json.dumps(man), encoding="utf-8")
+    res = deploy(src, data, tmp_path)        # v1 is in the old history; it deploys anyway, since it differs
+    assert res["manifest_error"] is None and res["updated"] == [REL] and (data / REL).read_bytes() == b"v1"
+    assert entry(data) == {"sha256": sha(b"v1"), "size": 2}
+
+
+def test_play_still_prunes_what_left_the_payload_by_the_current_entries(tmp_path):
+    src, data = setup(tmp_path)
+    other = os.path.join("MWSE", "mods", "mwsuite", "a", "gone.lua")
+    put(src / REL, b"main", 1000)
+    put(src / other, b"gone", 1000)
+    deploy(src, data, tmp_path)
+    os.remove(src / other)
+    res = P.deploy_lua_tools(str(data), str(src), str(tmp_path / "bak"), prune_dir=str(tmp_path / "prune"))
+    assert [p["rel"] for p in res["pruned"]] == [other] and not (data / other).exists()
+    assert (data / REL).read_bytes() == b"main"
 
 
 def test_play_identical_is_a_no_op_and_never_deployed_deploys(tmp_path):
@@ -155,14 +175,8 @@ def test_play_identical_is_a_no_op_and_never_deployed_deploys(tmp_path):
     put(src / REL, b"same", 2000)
     put(data / REL, b"same", 1000)
     res = deploy(src, data, tmp_path)
-    assert res["copied"] == res["updated"] == res["newer"] == []
+    assert res["copied"] == res["updated"] == []
     put(src / REL, b"new", 2000)
-    put(data / REL, b"old, never deployed", 1000)    # no record and no newer evidence
+    put(data / REL, b"old, never deployed", 1000)
     res = deploy(src, data, tmp_path)
     assert res["updated"] == [REL] and (data / REL).read_bytes() == b"new"
-
-
-def test_play_warning_is_one_actionable_line():
-    for why in ("lineage", "mtime"):
-        line = P.lua_newer_line(REL, why, "LT")
-        assert "\n" not in line and REL in line and "WARNING" in line and "LT" in line and "delete" in line

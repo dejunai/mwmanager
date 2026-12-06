@@ -363,7 +363,7 @@ def test_bundled_programs_found_next_to_the_scripts(tmp_path, monkeypatch):
     assert str(tools / "tools" / "luajit" / "luajit.exe") in P.luajit_candidates(str(game))
 
 
-def test_play_deploys_missing_and_newer_lua_and_keeps_settings(tmp_path):
+def test_play_deploys_missing_and_changed_lua_and_keeps_settings(tmp_path):
     src = tmp_path / "lua tools"
     mod = src / "MWSE" / "mods" / "mwsuite" / "a"
     mod.mkdir(parents=True)
@@ -381,18 +381,19 @@ def test_play_deploys_missing_and_newer_lua_and_keeps_settings(tmp_path):
     (data / "MWSE" / "config").mkdir(parents=True)
     (data / "MWSE" / "config" / "a.json").write_text("edited")
     os.utime(dmod / "old.lua", (1_000_000, 1_000_000))                     # older than lua tools' copy
-    os.utime(mod / "edited.lua", (1_000_000, 1_000_000))                   # lua tools' copy is the older one
+    os.utime(mod / "edited.lua", (1_000_000, 1_000_000))                   # lua tools' copy is the older one by date
     os.utime(data / "MWSE" / "config" / "a.json", (1_000_000, 1_000_000))
     bak = tmp_path / "bak"
     res = P.deploy_lua_tools(str(data), str(src), str(bak))
     rel = lambda n: os.path.join("MWSE", "mods", "mwsuite", "a", n)
     assert res["copied"] == [rel("main.lua")]
-    assert res["updated"] == [rel("old.lua")] and res["newer"] == [rel("edited.lua")]
+    assert res["updated"] == [rel("edited.lua"), rel("old.lua")]            # a different hash deploys, dates aside
     assert res["retired"] == [rel("gone.lua")]
     assert (dmod / "main.lua").read_text() == "new"
     assert (dmod / "old.lua").read_text() == "from lua tools"
     assert (bak / rel("old.lua")).read_text() == "stale"
-    assert (dmod / "edited.lua").read_text() == "edited in place"              # newer: left alone, listed
+    assert (dmod / "edited.lua").read_text() == "lua tools"
+    assert (bak / rel("edited.lua")).read_text() == "edited in place"          # the replaced copy is kept
     assert (data / "MWSE" / "config" / "a.json").read_text() == "edited"     # the player's settings
     again = P.deploy_lua_tools(str(data), str(src), str(bak))
-    assert again["copied"] == again["updated"] == [] and again["newer"] == [rel("edited.lua")]
+    assert again["copied"] == again["updated"] == []

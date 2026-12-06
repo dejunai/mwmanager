@@ -11,7 +11,7 @@ page.sidebar:createInfo({
     label = "Save before quitting",
     text = [[Exit Guard skips the slow shutdown that can freeze a heavily modded game.
 
-- Exit Guard closes the game without saving.
+- Exit Guard closes the game without saving, unless Save Before Exiting is on.
 - Restart Morrowind after changing the Exit Guard or New Game switch.
 - The New Game switch works independently. You can still load saves in the same session.
 
@@ -37,6 +37,25 @@ page:createYesNoButton({
     description = "After a save has been loaded, or a New Game started, in this Morrowind session, New Game is blocked (the button is dimmed, and the game also refuses it from the console or another mod) until you restart Morrowind. MGE XE does not reset in-session, so a second New Game cannot be trusted to work. Loading a save is never blocked, and the first New Game after launch works. Works even when Exit Guard is off. Restart the game after changing it.",
     variable = mwse.mcm.createTableVariable({
         id = "blockNewGameInSession",
+        table = config,
+    }),
+})
+
+page:createYesNoButton({
+    label = "Save Before Exiting",
+    description = "Saves the game as \"Exit Save (date time)\" (exitsave_<date-time>.ess, a new file each time; the slider below sets how many are kept) before every Exit Guard exit: the Exit button and Alt+F4. Nothing is saved from the main menu or when the player is dead. If the save can't be made right then (Save Guard holds saves while the world settles, and some mods block saving), you are asked whether to exit without saving.",
+    variable = mwse.mcm.createTableVariable({
+        id = "exitSave",
+        table = config,
+    }),
+})
+
+page:createSlider({
+    label = "Exit saves to keep: %s",
+    description = "After each exit save is written, the oldest exit saves (exitsave_*.ess) past this many are deleted. Your other saves are never touched.",
+    min = 1, max = 100, step = 1, jump = 10,
+    variable = mwse.mcm.createTableVariable({
+        id = "exitSaveKeep",
         table = config,
     }),
 })

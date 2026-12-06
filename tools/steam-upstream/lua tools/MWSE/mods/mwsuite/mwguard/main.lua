@@ -56,6 +56,20 @@ local defaults = {
 
 local config = mwse.loadConfig(CONFIG_NAME, defaults)
 
+-- mwse.loadConfig fills only keys that are missing, so a saved exemptMods list never gained the names added to the
+-- built-in list after it was saved. Union them in: every saved entry stays, and any built-in suite name is added.
+do
+    if type(config.exemptMods) ~= "table" then config.exemptMods = {} end
+    local have = {}
+    for _, m in ipairs(config.exemptMods) do have[tostring(m):lower()] = true end
+    for _, m in ipairs(defaults.exemptMods) do
+        if not have[m:lower()] then
+            config.exemptMods[#config.exemptMods + 1] = m
+            have[m:lower()] = true
+        end
+    end
+end
+
 -- timestamps on MWSE.log: wrap print and mwse.log once, before other mods load (mwguard's load priority), so
 -- their lines (and the luafix log shim's, which forwards through the print it finds) carry the time too
 local function installLogTimestamps()

@@ -249,10 +249,9 @@ def omw_generated(path, stop=None):
         d = parent
 
 
-LUA_MANIFEST = "mwdialog_lua_manifest.json"         # what --play last deployed from lua tools (a record: state_path)
+LUA_MANIFEST = "mwdialog_lua_manifest.json"         # the SHA-256 of each file --play last deployed (a record: state_path)
 LUA_MANIFEST_SCHEMA = "mwdialog-lua-deploy-manifest"
 LUA_MANIFEST_VERSION = 1
-LUA_HISTORY_KEEP = 16                                # per file: the earlier SHA-256s --play deployed (lineage)
 LUA_PRUNE_DIR = "lua prune"                          # <backups>\\lua prune\\<date>\\: what a prune removed + journal
 LUA_PRUNE_JOURNAL = "journal.jsonl"
 # Suite mods taken out of lua tools before --play kept a manifest. Each is pruned once (then listed in the
@@ -371,23 +370,6 @@ def downgrade_reason(src_ids, dst_ids, history, src_mtime, dst_mtime, src_histor
     if rd is not None or set(dst_ids) & set(src_history):
         return None
     return "mtime" if dst_mtime >= src_mtime else None
-
-
-def deployed_history(prev):
-    """The SHA-256s a manifest entry says --play deployed for a file, newest first."""
-    if not isinstance(prev, dict):
-        return []
-    out = [prev["sha256"]] if isinstance(prev.get("sha256"), str) else []
-    hist = prev.get("history")
-    return out + [h for h in (hist if isinstance(hist, list) else []) if isinstance(h, str) and h not in out]
-
-
-def lua_newer_line(rel, why, src_dir=None, command="--play"):
-    """The one warning line --play prints for a deployed Lua file it left alone because it is the newer one."""
-    how = ("lua tools has a version --play deployed before it" if why == "lineage"
-           else "changed outside --play, after lua tools' copy")
-    return (f"{command}: WARNING: kept {os.path.join('Data Files', rel)}, newer than lua tools' copy ({how}); copy it "
-            f"into {src_dir or LUA_TOOLS_DIR}, or delete it so --play deploys lua tools' copy.")
 
 
 def _is_config(rel):
@@ -618,18 +600,18 @@ def _lua_tools_files(src):
 
 def deploy_lua_tools(data_dir, src=None, backup_dir=None, manifest_path=None, prune=True, prune_dir=None):
     """Bring Data Files up to date with the suite's Lua mods in lua tools\\ (laid out like Data Files), where
-    every edit to them is made. A file Data Files lacks is copied in. A deployed file that differs from its
-    lua tools copy is replaced unless that would put an older version over a newer one (downgrade_reason: hash
-    lineage from the manifest's SHA-256s, modification times only for content no record knows); the deployed
-    one goes to backup_dir first (default <backups>\\lua deploy\\<date>). A deployed copy newer than lua
-    tools' is left alone and listed ("newer", why in "newer_why"): an edit made there belongs in lua tools.
+    every edit to them is made. A file Data Files lacks is copied in. A deployed file whose SHA-256 differs
+    from its lua tools copy's is replaced, whatever either file's date and whether lua tools' copy is a version
+    it had before (a restored file deploys like any other change): only what is current is compared, nothing
+    about earlier deploys is kept. The replaced one goes to backup_dir first (default <backups>\\lua deploy\\<date>).
     MWSE\\config\\ holds the player's settings: only a missing file is copied there. Outside the suite's own
     files (another mod's folder, MWSE\\mods\\<mod>\\), a file --play didn't put there is never
     replaced ("foreign").
 
-    What was deployed is recorded, per mod with SHA-256, in the manifest (lua_manifest_path). With prune, a
+    What was deployed is recorded, per mod with its current SHA-256 only (an old manifest's "history" lists are
+    ignored and dropped on the next write), in the manifest (lua_manifest_path). With prune, a
     file the manifest lists that lua tools no longer has is removed first (prune_lua_deploy), and so is a
-    removed suite module's MWSE\\config\\ settings. Returns {"copied", "updated", "newer", "retired",
+    removed suite module's MWSE\\config\\ settings. Returns {"copied", "updated", "retired",
     "foreign", "backup"} (paths relative to Data Files; "retired": files in Data Files\\MWSE\\mods\\mwsuite
     that lua tools doesn't have and nothing records as deployed, only listed; omw2mwse output, recognised by
     omw_generated_dir, is never listed) plus prune_lua_deploy's keys
@@ -637,7 +619,7 @@ def deploy_lua_tools(data_dir, src=None, backup_dir=None, manifest_path=None, pr
     src = src or LUA_TOOLS_DIR
     data_dir = os.path.abspath(data_dir)
     manifest_path = manifest_path or lua_manifest_path(data_dir)
-    res = {"copied": [], "updated": [], "newer": [], "newer_why": {}, "retired": [], "foreign": [], "backup": None,
+    res = {"copied": [], "updated": [], "retired": [], "foreign": [], "backup": None,
            "manifest": manifest_path, "manifest_error": None,
            "pruned": [], "edited": [], "kept": [], "prune_backup": None, "journal": None, "retired_done": []}
     old, err = read_lua_manifest(manifest_path)
@@ -668,10 +650,6 @@ def deploy_lua_tools(data_dir, src=None, backup_dir=None, manifest_path=None, pr
         cfg = _is_config(rel)
         if cfg:
             ent["config"] = True
-        else:
-            lineage = [h for h in deployed_history(prev) if h != src_sha][:LUA_HISTORY_KEEP]
-            if lineage:
-                ent["history"] = lineage
 
         def record(e=ent):
             mods.setdefault(mod, {"suite": suite, "configs": [], "files": {}})["files"][_mrel(rel)] = e
@@ -695,19 +673,6 @@ def deploy_lua_tools(data_dir, src=None, backup_dir=None, manifest_path=None, pr
         ours = bool(prev) and prev.get("sha256") == dest_sha          # still what --play put there
         if not suite and not ours:
             res["foreign"].append(rel)                # another mod's file: not --play's to replace
-            continue
-        why = downgrade_reason({src_sha}, {dest_sha}, deployed_history(prev),
-                               os.path.getmtime(s), os.path.getmtime(dest))
-        if why:                                       # never an older version over a newer one
-            res["newer"].append(rel)
-            res["newer_why"][rel] = why
-            ent.pop("history", None)
-            if prev:
-                ent["sha256"], ent["size"] = prev.get("sha256", src_sha), prev.get("size", ent["size"])
-                if deployed_history(prev)[1:]:
-                    ent["history"] = deployed_history(prev)[1:LUA_HISTORY_KEEP + 1]
-            ent["kept"] = "newer"
-            record()
             continue
         if res["backup"] is None:
             import mwdialog_backup
@@ -1996,11 +1961,9 @@ def _main(argv=None):
         print(f"--deploy-lua: copied {len(res['copied'])}, updated {len(res['updated'])}.")
         if res["backup"]:
             print(f"--deploy-lua: previous copies saved in {res['backup']}.")
-        for rel in res["newer"]:
-            print(lua_newer_line(rel, res["newer_why"][rel], command="--deploy-lua"), file=sys.stderr)
         for is_error, line in lua_prune_report(res, command="--deploy-lua"):
             print(line, file=sys.stderr if is_error else sys.stdout)
-        return 2 if res["newer"] or res["manifest_error"] or res["kept"] or res["foreign"] else 0
+        return 2 if res["manifest_error"] or res["kept"] or res["foreign"] else 0
     res = undo_lua_prune(data, args.undo_lua_prune or None)
     if res["run"] is None:
         print("Nothing to put back: no --play prune with files still removed.")

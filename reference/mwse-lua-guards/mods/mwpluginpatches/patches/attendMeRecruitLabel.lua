@@ -4,7 +4,7 @@ local logInfo = require("suitelog").info
 -- NPC under the crosshair. Here its recruit simulate handler runs one frame in three (the same pace as the command
 -- wheel's own target HUD), so the label refreshes every 3rd frame. The click that recruits or dismisses still casts
 -- its own ray, so who is recruited is unchanged; frames spent in a menu are passed straight through (the mod returns
--- at once there) and don't count. The mod's files are not edited. By dej (dejunai).
+-- at once there) and don't count. The mod's files are not edited. By MW Conflict Tools Team.
 --
 -- Stays loaded: recruitment mode can start any time in a session, and the wrap only costs a counter while it is on.
 -- Stands down when recruit.lua already has the old luafix edit ("-- local fix (KP2)"), so the label is not cut to

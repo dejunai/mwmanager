@@ -2,7 +2,7 @@
 name = "mwwarnsuppression"
 description = "Suppresses benign engine warning spam (missing body part armor warnings and shutdown cache dumps) from MWSE.log and Warnings.txt."
 category = "Bug Fixes"
-author = "Antigravity"
+authors = ["MW Conflict Tools Team"]
 
 [tools.mwse]
 lua-mod = "mwsuite.mwwarnsuppression"

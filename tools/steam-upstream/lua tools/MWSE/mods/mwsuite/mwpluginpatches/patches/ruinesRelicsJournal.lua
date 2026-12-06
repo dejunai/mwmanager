@@ -8,15 +8,20 @@ local logInfo = require("suitelog").info
 -- (intercept.wrapHandlers; the mod's own event.unregister / isRegistered still work on it). Other `loaded` handlers
 -- from the same file are left alone, including the luafix log shim on line 1, which only flushes its log. The mod's
 -- journal function never runs, so the journal is never added to the inventory and the message is never shown. Its
--- unequipped / itemDropped handlers are not touched, and its files are not edited. By dej (dejunai).
+-- unequipped / itemDropped handlers are not touched, and its files are not edited. By MW Conflict Tools Team.
 --
--- The book is put where it can be found instead: on the table in Seyda Neen, Census and Excise Office, in front of the
+-- The book is put where it can be found instead: in the inventory of Oris Palius (rnr_dead_npc), the dead man the
+-- mod itself places just north of Seyda Neen, who is the man the journal belongs to. The book carries no script, so
+-- nothing has to run when it is taken, and taking it with QuickLoot is the same as taking it from the loot menu. He
+-- is in an exterior cell that is not loaded during character creation, so a referenceActivated handler waits for his
+-- reference to load (leaving the office loads it), adds the book once (tes3.addItem, no sound) and then this intercept
+-- unloads. Only if rnr_dead_npc is not in the load order does the book go on the table instead: on the table in Seyda Neen, Census and Excise Office, in front of the
 -- release papers (chargen statssheet) Socucius Ergalla has the player sign. Cell, position and orientation are
 -- fixed numbers, read from Morrowind.esm: the table (furn_com_r_table_01) has its top at z 261.3 and the free space on
 -- it is a strip along its south edge, left of the Animated Morrowind shipping log and clear of the papers, the paper
 -- and ink set and the chest, so the book lies there, long edge along x, at 0.8 scale (the octavo mesh is 32 x 39).
 --
---   new game or chargen still pending   the journal is created in that cell (tes3.createReference with the cell, so
+--   new game or chargen still pending   the journal goes to Oris Palius as above. Without him: the journal is created in that cell (tes3.createReference with the cell, so
 --                                       it is there before the player walks in). If the game will not create it in a
 --                                       cell that is not loaded yet, a cellChanged handler waits until the player is
 --                                       in the office and creates it there, then removes itself. An activate handler
@@ -52,11 +57,13 @@ local finished = false
 local reportedMissing = false
 local placedRef = nil
 local placedLogged = false
+local corpseWaiting = false
 
 local SOURCE = "/mods/ruines'n'relics/main.lua"
 local ITEM = "rnr_old_journal"
 local CELL = "Seyda Neen, Census and Excise Office"
 local SCALE = 0.8
+local CORPSE = "rnr_dead_npc"
 local FLAG = "mwsuite_rnrJournalPlaced"
 local ACTIVATE_FILTER = { filter = ITEM }
 
@@ -227,8 +234,10 @@ end
 local function unloadListeners()
     waiting = false
     watchingPickup = false
+    corpseWaiting = false
     placedRef = nil
     intercept.afterDispatch(function()
+        drop(tes3.event.referenceActivated, this.onReferenceActivated)
         drop(tes3.event.cellChanged, this.onCellChanged)
         drop(tes3.event.activate, this.onActivate, ACTIVATE_FILTER)
         drop(tes3.event.activate, this.onActivate)
@@ -301,6 +310,27 @@ function this.onCellChanged()
     if ref then watch(ref) end
 end
 
+local function isCorpse(ref)
+    local id = get(get(ref, "baseObject"), "id") or get(get(ref, "object"), "id")
+    return type(id) == "string" and id:lower() == CORPSE
+end
+
+local function giveToCorpse(ref)
+    local ok, err = pcall(tes3.addItem, { reference = ref, item = ITEM, count = 1, playSound = false })
+    if not ok then
+        logError("Ruins'n'Relics: could not put the Old Journal on Oris Palius: %s", tostring(err))
+        return false
+    end
+    log("Ruins'n'Relics: the Old Journal is on Oris Palius, the dead man north of Seyda Neen; this intercept has unloaded.")
+    this.finish()
+    return true
+end
+
+function this.onReferenceActivated(e)
+    if finished or not isCorpse(get(e, "reference")) then return end
+    giveToCorpse(e.reference)
+end
+
 -- what the mod's onLoadJournal did, without the pop-up
 function this.onLoaded(e)
     if finished then return end
@@ -335,6 +365,15 @@ function this.onLoaded(e)
             this.finish()
         else
             logError("Ruins'n'Relics: could not add the Old Journal: %s", tostring(err))
+        end
+        return
+    end
+    if tes3.getObject(CORPSE) ~= nil then
+        local ok, corpse = pcall(tes3.getReference, CORPSE)
+        if ok and corpse and giveToCorpse(corpse) then return end
+        if not corpseWaiting then
+            corpseWaiting = true
+            event.register(tes3.event.referenceActivated, this.onReferenceActivated)
         end
         return
     end
@@ -375,7 +414,7 @@ function this.init()
         end,
     }) == true
     if active then
-        log("Ruins'n'Relics: no pop-up; the Old Journal goes on the table in the Census and Excise Office.")
+        log("Ruins'n'Relics: no pop-up; the Old Journal goes to Oris Palius, the dead man north of Seyda Neen.")
     end
     return active
 end

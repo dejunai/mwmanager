@@ -6,8 +6,19 @@
 
 local logInfo = require("suitelog").info
 local config = require("mwcriminal.config")
+local plainpaper = require("plainpaper")
 
 local core = {}
+
+-- an optional mod's module, or nil; a miss is kept too (a failed require searches the disk again each time)
+local optional = {}
+function core.optional(name)
+    if optional[name] == nil then
+        local ok, mod = pcall(require, name)
+        optional[name] = ok and mod or false
+    end
+    return optional[name] or nil
+end
 
 -- keyring items whose container holds the keys (as abot Door Locks reads them)
 local KEYRINGS = { g7_inventory_keys = "g7_container_KEYS", invhlp_keyring = "invhlp_keyring_rc" }
@@ -45,11 +56,10 @@ function core.isSneaking()
 end
 
 --- sneaking, or holding the steal-standing key: some things can't be seen from a sneaking crouch
+core.stealing = false          -- set while the steal-standing key activates what the player looks at
+
 function core.meansToSteal()
-    if core.isSneaking() then return true end
-    local key = config.standingStealKey
-    local ic = key and key.keyCode and tes3.worldController and tes3.worldController.inputController
-    return ic ~= nil and ic:isKeyDown(key.keyCode) == true
+    return core.isSneaking() or core.stealing
 end
 
 -- A faction owner whose plugin left the rank at -1 ("any rank": 5244 placed things in Dej's load order, 2516 of
@@ -132,7 +142,9 @@ end
 
 function core.npcAlive(npc)
     local ref = tes3.getReference(npc.id)
-    return not (ref and ref.isDead == true)   -- an owner that can't be found is treated as alive
+    if not ref then return true end           -- an owner that can't be found is treated as alive
+    if ref.disabled or ref.deleted or ref.isDead == true then return false end
+    return true
 end
 
 -- a home whose household is all dead: no one is left to lock its door. Its references are only in memory while
@@ -264,10 +276,17 @@ end
 
 -- Intruder judges by cell name and hour alone: an invited guest, or a home whose household is all dead, has no one
 -- to trespass against
+-- Intruder asks on every detectSneak (each actor, each frame): the household count is kept for a second per cell
+local deadHere = { at = -math.huge }
 function core.intruderExempt()
     if core.isInvitedHere() then return true end
     local here = tes3.getPlayerCell()
-    return here ~= nil and here.isInterior == true and core.householdDead(here)
+    if here == nil or here.isInterior ~= true then return false end
+    local now = os.clock()
+    if deadHere.cell ~= here or now - deadHere.at > 1 then
+        deadHere.cell, deadHere.at, deadHere.dead = here, now, core.householdDead(here)
+    end
+    return deadHere.dead
 end
 
 -- Intruder's handlers that turn the household hostile (seeing, talking) or forbid resting are passed over while
@@ -308,22 +327,61 @@ function core.intruderTrespass(cell, hour)
     return ok and hit == true
 end
 
+
+-- true when no one is left who should keep this door night-locked: a dead, disabled or deleted
+-- NPC owner; a faction owner with no living member in a loaded destination; or, with no owner
+-- on the door, a destination whose household is all dead (core.householdDead).
+function core.nightLockOwnerGone(door)
+    local dest = door.destination and door.destination.cell
+    local owner = tes3.getOwner({ reference = door })
+    if owner and owner.objectType == tes3.objectType.npc then
+        return not core.npcAlive(owner)
+    end
+    if owner and owner.objectType == tes3.objectType.faction then
+        if not dest or not cellIsActive(dest) then return false end
+        local living, dead = 0, 0
+        for ref in dest:iterateReferences(tes3.objectType.npc) do
+            local fac = ref.object and ref.object.faction
+            if fac == owner then
+                if alive(ref) then living = living + 1
+                elseif ref.isDead == true then dead = dead + 1 end
+            end
+        end
+        return living == 0 and dead > 0
+    end
+    return dest ~= nil and core.householdDead(dest)
+end
+
 --[[ What the evening rule wants for a door into an interior:
     "open"   unlock any lock (dead owner, faction member)
     "unlock" remove mwcriminal's own lock
     "lock"   lock it if it isn't
     nil      not a door mwcriminal manages
-    Where Intruder would call entering trespassing, the door is locked: its own rule, on top of this one. Access
-    (owner, faction, dead owner), quest scripts, ladders and never locking the player in still come first. ]]
+    A blacklisted door is never night-locked (nil), so only a lock mwcriminal placed is removed.
+    If the owner NPC is dead, disabled or deleted, or a faction owner has no living member in the
+    loaded destination, or an unowned door's destination household is all dead, the door is not
+    night-locked (nil), so only a lock mwcriminal placed is removed; an ESP or script lock stays.
+    This is decided before Intruder's trespass check and before the fallback rules.
+    With Intruder installed and useIntruderHours on, the door is locked exactly when entering its
+    destination would be trespassing under Intruder's own check (core.intruderTrespass, which calls
+    isMatchingCell and reads the live config from Intruder's detectSneak handler). mwcriminal's
+    public-name and SKIP_NAMES rules are not used then. Quest scripts, ladders and never locking
+    the player in still come first. Without Intruder, or with that switch off, the previous
+    evening-lock rules apply. ]]
 function core.lockVerdict(door, hour)
+    if core.isBlacklisted(door) then return nil end
     local dest = door.destination and door.destination.cell
     local src = door.cell
     if not dest or not src or core.isOutside(dest) or dest == src then return nil end
     if door.object.script then return nil end             -- quest and lock-script doors keep their own logic
     if core.isLadderOrHatch(door) then return nil end     -- ladders and sewer hatches are never evening-locked
-    local trespass = core.intruderTrespass(dest, hour)
-    if core.isPublic(dest) and not trespass then return nil end   -- a door into a hall, plaza or tavern is not a shop front
     if not (core.isOutside(src) or core.isPublic(src)) then return nil end   -- never lock the player in a home
+    if core.nightLockOwnerGone(door) then return nil end
+    -- Intruder's hours switch: lock only when Intruder would call entering trespassing (not our name lists)
+    if core.usingIntruderHours() then
+        return core.intruderTrespass(dest, hour) and "lock" or nil
+    end
+    if core.isPublic(dest) then return nil end            -- a door into a hall, plaza or tavern is not a shop front
     local owner = tes3.getOwner({ reference = door })
     if owner and owner.objectType == tes3.objectType.faction then
         if core.hasAccess(door) then return "open" end
@@ -331,17 +389,17 @@ function core.lockVerdict(door, hour)
         if not core.npcAlive(owner) then return "open" end
         if core.hasAccess(door) then return "unlock" end
         if not inside(owner, dest) then return "lock" end  -- home empty, owner alive elsewhere
-        return (core.isEvening(hour) or trespass) and "lock" or "unlock"
+        return core.isEvening(hour) and "lock" or "unlock"
     end
     local here = place(src)
-    if not here or place(dest) ~= here or core.matchesAny(dest.id, SKIP_NAMES) then return trespass and "lock" or nil end
+    if not here or place(dest) ~= here or core.matchesAny(dest.id, SKIP_NAMES) then return nil end
     if core.householdDead(dest) then return "open" end   -- no one left alive to lock it
     if #core.livingNPCs(dest) == 0 then
         -- an empty room we can see stays open; a dest that is not loaded may still
         -- have people inside, so after hours it is locked (Vivec shops off a hall)
         if cellIsActive(dest) then return "unlock" end
     end
-    return (core.isEvening(hour) or trespass) and "lock" or "unlock"
+    return core.isEvening(hour) and "lock" or "unlock"
 end
 
 -- mwcriminal's own unlocks are marked: only those doors may lock again
@@ -399,14 +457,41 @@ function core.applyEveningDoor(door, hour)
     return tes3.getLocked({ reference = door })
 end
 
+-- the door a knock just opened stays unlocked while the player is in its cell or behind it; in memory only, so it
+-- ends when they go anywhere else (or load). { key = core.blacklistKey(door), cells = { [cell id] = true } }
+core.knockPass = nil
+
+function core.isKnockOpened(door)
+    return core.knockPass ~= nil and core.knockPass.key == core.blacklistKey(door)
+end
+
 -- lock or unlock every load door in a cell for the evening rule (a street or a public hall)
 function core.applyCellLocks(cell, hour)
     if not cell or not cell.iterateReferences then return end
     for ref in cell:iterateReferences(tes3.objectType.door) do
+        if ref.data and ref.data.mwcriminalKnockOpened then ref.data.mwcriminalKnockOpened = nil end   -- old saved flag
         if ref.destination and ref.object and ref.object.objectType == tes3.objectType.door
-            and not (ref.data and ref.data.mwcriminalKnockOpened) then
+            and not core.isKnockOpened(ref) then
             core.applyEveningDoor(ref, hour)
         end
+    end
+end
+
+-- the loaded cells (or the player's cell if the active set is unknown): used when the Blacklist changes
+function core.refreshLoadedCellLocks()
+    if not tes3.worldController then return end
+    local hour = tes3.worldController.hour.value
+    if tes3.getActiveCells then
+        local ok, active = pcall(tes3.getActiveCells)
+        if ok and type(active) == "table" then
+            for _, cell in ipairs(active) do
+                core.applyCellLocks(cell, hour)
+            end
+            return
+        end
+    end
+    if tes3.player and tes3.player.cell then
+        core.applyCellLocks(tes3.player.cell, hour)
     end
 end
 
@@ -568,9 +653,27 @@ function core.knockChance(who, hour)
 end
 
 function core.isBlankSheet(book)
-    if book.type ~= tes3.bookType.scroll then return false end
-    local raw = book.text or ""
-    return #raw:gsub("<[^>]*>", ""):gsub("%s+", "") == 0 and not raw:lower():find("<img", 1, true)
+    return plainpaper.isBlankSheet(book)
+end
+
+--- a world book straight into the player's inventory, as theft when owned; false when owned and the player must
+--- sneak to steal and isn't (nothing is moved)
+function core.takeAsPaper(ref, book)
+    local owned = core.isOwned(ref)
+    if owned and config.enabled and (config.plainPaperRequireSneak or config.sneakToSteal) and not core.meansToSteal()
+    then return false end
+    local count = math.max(ref.stackSize or 1, 1)
+    local owner = owned and tes3.getOwner({ reference = ref }) or nil
+    -- the item data goes with the item: a world object left holding it is written twice by a save, which can crash it
+    local itemData = ref.itemData
+    ref.itemData = nil
+    tes3.addItem({ reference = tes3.player, item = book, count = count, itemData = itemData })
+    ref:delete()
+    if owner then
+        tes3.setItemIsStolen({ item = book, from = owner, stolen = true })
+        tes3.triggerCrime({ type = tes3.crimeType.theft, victim = owner, value = book.value * count })
+    end
+    return true
 end
 
 -- doors and containers don't move, so one placed object is its cell, id and rounded spot
@@ -671,8 +774,8 @@ local function isPlayerFollower(mobile)
     if type(ref.isValid) == "function" and not ref:isValid() then return false end
     if followsPlayer(mobile) then return true end
     if ref.data and (ref.data.attendMeCompanion == true or ref.data.attendMe == true) then return true end
-    local hasAttendMe, attendMe = pcall(require, "AttendMeMWSE.followers")
-    if hasAttendMe and attendMe and type(attendMe.isFollower) == "function" then
+    local attendMe = core.optional("AttendMeMWSE.followers")
+    if attendMe and type(attendMe.isFollower) == "function" then
         local ok, isFollower = pcall(attendMe.isFollower, ref)
         if ok and isFollower then return true end
     end
@@ -871,8 +974,8 @@ function core.isCompanion(mobile)
         end
     end
     if ref.data and ref.data.attendMeCompanion == true then return true end
-    local hasAttendMe, attendMe = pcall(require, "AttendMeMWSE.followers")
-    if hasAttendMe and attendMe and type(attendMe.isFollower) == "function" then
+    local attendMe = core.optional("AttendMeMWSE.followers")
+    if attendMe and type(attendMe.isFollower) == "function" then
         local ok, isFollower = pcall(attendMe.isFollower, ref)
         if ok and isFollower then return true end
     end
