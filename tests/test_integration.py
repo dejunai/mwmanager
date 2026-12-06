@@ -787,6 +787,7 @@ class TidySteps(unittest.TestCase):
         tall = root / "Splash" / "tall.tga"
         modest = root / "Splash" / "modest.tga"
         weak_rle = root / "Splash" / "weak-rle.tga"
+        packed_alpha = root / "Splash" / "packed-alpha.tga"
         varied = b"".join(bytes((i, i, i)) for i in range(100))
         header = lambda w, h, depth: struct.pack(
             "<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, w, h, depth, 8 if depth == 32 else 0
@@ -799,9 +800,14 @@ class TidySteps(unittest.TestCase):
         rle_header = bytearray(header(100, 1, 24))
         rle_header[2] = 10
         mk(weak_rle, bytes(rle_header) + bytes([89]) + varied[:270] + bytes([137]) + varied[270:273])
+        mk(packed_alpha, header(100, 1, 16)[:-1] + b"\1" + b"\0" * 200)
         assets = self.t._scanner.asset_health_module()
         _issues, fixes = assets.check_folder(str(root), self.t._scanner, str(self.data), set())
-        self.assertEqual({Path(full) for kind, full, _rel, _job in fixes if kind == "splash"}, {alpha, tall, weak_rle})
+        self.assertEqual({Path(full) for kind, full, _rel, _job in fixes if kind == "splash"},
+                         {alpha, tall, weak_rle, packed_alpha})
+        self.assertTrue(assets.splash_needs_texconv(str(packed_alpha)))
+        with mock.patch.object(assets, "_texconv_tga", return_value=(100, 1, 3, [modest_pixels])):
+            self.assertEqual(assets.splash_tga(str(packed_alpha), "texconv", None), raw_tga)
         self.assertEqual(assets.splash_tga(str(alpha), None, None)[16], 24)
         self.assertEqual(assets.splash_tga(str(weak_rle), None, None), raw_tga)
         self.assertEqual(assets.splash_tga(str(modest), None, None)[2], 2)
