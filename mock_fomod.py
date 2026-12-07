@@ -28,8 +28,8 @@ from html.parser import HTMLParser
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-# BAIN packages use numeric prefix folder spellings ("00 - Core", "00 Core", "00_Core", "000 - Core").
-OPTION_RE = re.compile(r"^(\d{1,3})(?:\s*[-_.:)]\s*|\s+)(.+)$")
+from mwmanager_bain import OPTION_RE, is_core_folder as _is_core_folder
+# BAIN prefixes: '00 Core', '00Core', '000 - Core', '01Patch' (see mwmanager_bain).
 DOC_EXTS = {".txt", ".md", ".rtf", ".pdf", ".docx", ".doc", ".html", ".htm"}
 DOC_LIMIT = 200_000                      # characters kept per doc; only the excerpt shown is short
 GAME_DIRS = {"meshes", "textures", "icons", "sound", "music", "bookart", "splash", "fonts",
@@ -732,12 +732,6 @@ def _discover_fomod(mod_dir: Path, installed: set[str], active=None) -> list[dic
     return records
 
 
-def _is_core_folder(name: str) -> bool:
-    """A BAIN 00 folder ("00 Core", "00 - Data Files"): always installed, never offered as a choice."""
-    match = OPTION_RE.match(name)
-    return bool(match and int(match.group(1)) == 0)
-
-
 def _unpacked_by_tidy(folder: Path) -> bool:
     """A 00 folder Tidy kept after linking its files into the package root: its files have a second name."""
     for path in _safe_rglob(folder):
@@ -1172,15 +1166,12 @@ def _available_staged_plugins(mod_dir: Path) -> set[str]:
     found = set()
     if not mod_dir.is_dir():
         return found
-    required_dirs = {"00 core", "00 data files"}
     excluded = {"off", "docs", "screenshots", "openmw", "bugreports", "grass"}
     for base, dirs, files in os.walk(mod_dir):
         relative = os.path.relpath(base, mod_dir).casefold().split(os.sep)
         active = "extras" not in relative
-        required = not active and "unused-at-install" not in relative and any(
-            re.sub(r"[_-]+", " ", part).strip() in required_dirs
-            or part in {"00 - core", "00 - data files"} for part in relative
-        )
+        required = (not active and "unused-at-install" not in relative
+                    and any(_is_core_folder(part) for part in relative))
         dirs[:] = [name for name in dirs if name.casefold() not in excluded]
         if active or required:
             found.update(name.casefold() for name in files
@@ -1921,7 +1912,6 @@ def _discover_plugin_choices(mod_dir: Path, installed: set[str],
     nested_records = []
     lone_wrapper = _lone_plugin_wrapper(mod_dir)
     excluded_parts = {"off", "docs", "screenshots", "bugreports", "openmw", "grass", "fomod", "unused-at-install"}
-    required_parts = {"00 core", "00 data files", "00 - core", "00 - data files"}
     for path in sorted(_safe_rglob(mod_dir), key=lambda item: str(item).casefold()):
         if not path.is_file() or path.suffix.casefold() not in {".esp", ".esm"}:
             continue
@@ -1935,11 +1925,9 @@ def _discover_plugin_choices(mod_dir: Path, installed: set[str],
         # choice. Tidy flattens that wrapper into the root after the options, so the plugin installs with the mod.
         if lone_wrapper and len(relative.parts) == 2 and relative.parts[0] == lone_wrapper:
             continue
-        normalized_parts = {re.sub(r"[_-]+", " ", part).strip().casefold() for part in relative.parts[:-1]}
         if any(part.casefold() in excluded_parts for part in relative.parts[:-1]):
             continue
-        if normalized_parts & required_parts or (any(_is_core_folder(part) for part in relative.parts[:-1])
-                                                 and path.stat().st_nlink > 1):     # a kept 00 copy, already active
+        if any(_is_core_folder(part) for part in relative.parts[:-1]):
             continue
         if represented and path.resolve() in represented:
             continue

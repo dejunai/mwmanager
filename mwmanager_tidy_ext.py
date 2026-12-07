@@ -31,6 +31,7 @@ from pathlib import Path
 import mwdialog_offlayout as OL
 import mwdialog_check as _scanner
 from workflow_safety import tidy_batch_dirs
+from mwmanager_bain import CORE_OPTION, NUMBERED_OPTION
 
 OUTPUT_DIR = _scanner.OUTPUT_DIR
 MANAGER_DIR = _scanner.MANAGER_DIR
@@ -55,8 +56,6 @@ PLUGIN_FILE_EXT = {".esp", ".esm"}
 LINK_PREFIX = "link: "              # a planned 00 Core file: hard-linked into the root, the 00 folder kept in Extras
 STAGING_DIRS = OUR_DIRS | {"screenshots", "grass"}
 OPENMW_DIRS = {"openmw", "scripts", "l10n", "playlists", "animations"}
-CORE_OPTION = re.compile(r"^00(?:\s*-\s*|\s+).+$", re.I)
-NUMBERED_OPTION = re.compile(r"^(\d{2})(?:\s*-\s*|\s+)(.+)$", re.I)
 VORTEX_FILES = {"__folder_managed_by_vortex", ".mwmanager-stage.json"}
 
 

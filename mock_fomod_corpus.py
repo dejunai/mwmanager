@@ -18,11 +18,12 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from mwmanager_bain import OPTION_RE
+
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE / "outputs" / "mock_fomod_corpus"
 GOLDEN = HERE / "tests" / "mock_fomod_golden.json"
 ARCHIVE_EXTS = (".7z", ".zip", ".rar")
-OPTION_RE = re.compile(r"^(\d{1,3})(?:\s*[-_.:)]\s*|\s+)(.+)$")
 DATA_DIRS = {"meshes", "textures", "icons", "sound", "sounds", "music", "bookart", "splash", "mwse", "fonts", "video",
              "distantland", "shaders", "data files"}
 PLUGIN_EXTS = (".esp", ".esm", ".omwaddon", ".omwscripts", ".bsa")
