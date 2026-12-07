@@ -127,6 +127,10 @@ function validator.validateSave(filePath)
 
 	-- Traverse all records to EOF
 	local offset = 16 + hdrDataSize
+	if offset > fileSize then           -- a header size past the end: the loop would never run and the file pass
+		f:close()
+		return false, string.format("Save was truncated in the TES3 header: header requires %d bytes, but file ends at %d", offset, fileSize)
+	end
 	while offset < fileSize do
 		f:seek("set", offset)
 		if fileSize - offset < 16 then

@@ -113,7 +113,7 @@ local function onMenuMessage(e)
     end
 
     local exitPrompt = tes3.findGMST(tes3.gmst.sExitGame)
-    local targetText = exitPrompt and exitPrompt.value:lower() or "exit"
+    local targetText = exitPrompt and type(exitPrompt.value) == "string" and exitPrompt.value:lower() or "exit"
 
     local msgElem = e.element:findChild(tes3ui.registerID("MenuMessage_message"))
     local text = msgElem and msgElem.text or ""
@@ -126,7 +126,8 @@ local function onMenuMessage(e)
         end
     end
 
-    if text:lower():find(targetText, 1, true) or text:lower():find("sure you want to exit", 1, true) then
+    -- an empty sExitGame would match every message box: then only the vanilla wording counts
+    if (targetText ~= "" and text:lower():find(targetText, 1, true)) or text:lower():find("sure you want to exit", 1, true) then
         local btn0 = e.element:findChild(tes3ui.registerID("MenuMessage_button_0"))
         if btn0 then
             btn0:register("mouseClick", function()

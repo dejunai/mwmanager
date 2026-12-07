@@ -4,6 +4,7 @@ local logInfo = require("suitelog").info
 -- reaches 15, he is disabled when he is out of the player's sight, or at once
 -- if his cell is not loaded. He is not disabled while his dialogue is open or
 -- while he is in combat. A save already past that stage is caught on load.
+-- The MCM switch is read at run time: off stops the poll at once, on arms it again (mcm.lua calls onToggle).
 -- The plugin is not edited. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
@@ -135,12 +136,17 @@ function this.disableHim(ref)
     return true
 end
 
+local function switchedOn()
+    return config.enabled == true and config.cleanTalesDazaghEnabled == true
+end
+
 function this.check()
     if this.flagSet() then
         this.disarmPending()
         return
     end
-    if not (config.enabled and config.cleanTalesDazaghEnabled) then
+    if not switchedOn() then
+        this.disarmPending()
         return
     end
     if this.journalIndex() < this.DONE then
@@ -179,7 +185,7 @@ function this.arm()
 end
 
 function this.onJournal(e)
-    if this.flagSet() then return end
+    if this.flagSet() or not switchedOn() then return end
     local id = e and e.topic and e.topic.id
     if type(id) ~= "string" or id:lower() ~= this.QUEST then return end
     if (e.index or 0) >= this.DONE then
@@ -189,7 +195,7 @@ end
 
 function this.onLoaded()
     this.disarmPending()
-    if this.flagSet() then return end
+    if this.flagSet() or not switchedOn() then return end
     if this.journalIndex() < this.DONE then return end
     local ref = tes3.getReference(this.NPC)
     if ref and ref.disabled then
@@ -203,9 +209,16 @@ function this.isArmed()
     return armed == true
 end
 
+--- the MCM switch changed mid-game: off disarms, on checks the current save as a load would
+function this.onToggle()
+    if not ready then return end
+    if not tes3.player then return end
+    this.onLoaded()
+end
+
 function this.init()
     if ready then return true end
-    if not (config.enabled and config.cleanTalesDazaghEnabled) then
+    if not config.enabled then
         return false
     end
     if type(config.isCleanTalesActive) == "function" and not config.isCleanTalesActive() then

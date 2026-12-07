@@ -60,7 +60,7 @@ end
 
 local OT = {
   npc = 1, creature = 2, container = 3, faction = 4,
-  alchemy = 10, ammo = 11, apparatus = 12, armor = 13, book = 14,
+  alchemy = 10, ammunition = 11, apparatus = 12, armor = 13, book = 14,
   clothing = 15, ingredient = 16, leveledItem = 17, light = 18,
   lockpick = 19, miscItem = 20, probe = 21, repairItem = 22, weapon = 23,
 }
@@ -109,6 +109,9 @@ check(rows[1].opts and rows[1].opts.filter == "MenuDialog", "filtered to MenuDia
 check(rows[1].opts.priority == patch.MENU_PRIORITY, "runs after the button exists")
 check(patch.init() == true and #(handlers["uiActivated"] or {}) == 1, "init is once-only")
 
+-- tes3.objectType names arrows and bolts "ammunition" (not "ammo"): they count as stock
+check(patch.isItemType({ id = "iron arrow", objectType = OT.ammunition }), "ammunition is a sellable item type")
+check(patch.ITEM_TYPES.ammo == nil, "no 'ammo' key: tes3.objectType has none")
 local potion = { id = "p_restore_health_s", objectType = OT.alchemy, name = "Restore Health" }
 local shirt = { id = "common_shirt_01", objectType = OT.clothing, name = "Common Shirt" }
 local gold = { id = "gold_001", objectType = OT.miscItem, isGold = true, name = "Gold" }

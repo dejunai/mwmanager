@@ -41,6 +41,7 @@ end
 
 function this.check()
     this.release()
+    if not (config.enabled and config.intruderKeyholderEnabled) then return end   -- the MCM switch, read now
     local c = intruderConfig()
     local cell = tes3.player and tes3.getPlayerCell()
     if not (c and cell and cell.isInterior) or c.blacklist[cell.id] then return end   -- the player's own entry wins

@@ -132,7 +132,7 @@ stage = 10
 inventory["AM_Warehouse_log"] = 1
 local e = fire("infoFilter", { dialogue = topic, info = prompt, passes = false, reference = raflod })
 check(e.passes == true, "prompt offered for the office AM copy")
-check((inventory["bk_Warehouse_log"] or 0) == 1 and inventory["AM_Warehouse_log"] == nil, "AM copy converted on the prompt")
+check(inventory["AM_Warehouse_log"] == 1 and inventory["bk_Warehouse_log"] == nil, "nothing converted while the prompt is only filtered")
 
 inventory = { ["AM_Warehouse_log"] = 1 }
 stage = 0

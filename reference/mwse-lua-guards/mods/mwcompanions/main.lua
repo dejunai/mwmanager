@@ -616,6 +616,8 @@ local function collapse(mob, attacker)
     end
     mob.fatigue.currentRaw = -16000
     scheduleRecover(ref.id, config.collapseSeconds)
+    -- health bars that show 10000 for this actor are told (mwpluginpatches koCompanionBars)
+    event.trigger("mwcompanions:collapsed", { reference = ref })
 end
 
 -- the collapsed reference itself: tes3.getReference finds the first reference of an object, which is another
@@ -647,6 +649,7 @@ local function recover(e)
     local waiting, keep = ref.data.mwcompanionsCollapsedWaiting, ref.data.mwcompanionsCollapsedOrder
     ref.data.mwcompanionsCollapsed, ref.data.mwcompanionsCollapsedWaiting = nil, nil
     ref.data.mwcompanionsCollapsedOrder = nil
+    event.trigger("mwcompanions:recovered", { reference = ref })
     local h = ref.mobile.health
     h.current = math.max(1, math.min(h.current, h.base * config.collapseHealth / 100))
     note(ref.mobile, waiting and "got up after collapsing (fatigue restored, still waiting)"
@@ -659,8 +662,10 @@ end
 -- the recovery timer is not always in the save (2026-12-01: Jiub's saves kept the collapsed mark but no timer, and
 -- he stood where he fell for good), so a collapsed actor gets it again whenever it is loaded into the world
 local function rearmRecovery(ref)
-    if ref and ref.data and ref.data.mwcompanionsCollapsed and not recoverPending(ref.id) then
-        scheduleRecover(ref.id, 3)
+    if ref and ref.data and ref.data.mwcompanionsCollapsed then
+        -- loaded back into the world still down (after a save load or a cell change): bars are told again
+        event.trigger("mwcompanions:collapsed", { reference = ref })
+        if not recoverPending(ref.id) then scheduleRecover(ref.id, 3) end
     end
 end
 

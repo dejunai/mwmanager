@@ -105,16 +105,22 @@ local function sanitizeWarningsFile()
         return
     end
 
+    -- "N - name" lines are pruned only inside the shutdown dump, right after a Texture or ModelList line;
+    -- the same shape anywhere else in Warnings.txt is a real warning and stays
     local lines = {}
     local pruned = 0
+    local inDump = false
     for line in file:lines() do
         if line:find('^Texture ".*" count %d+%.') then
             pruned = pruned + 1
+            inDump = true
         elseif line:find("^ModelList still has %d+ %a+ files%.") then
             pruned = pruned + 1
-        elseif line:find("^%s*%d+ %- ") then
+            inDump = true
+        elseif inDump and line:find("^%s*%d+ %- ") then
             pruned = pruned + 1
         else
+            inDump = false
             table.insert(lines, line)
         end
     end
@@ -125,13 +131,21 @@ local function sanitizeWarningsFile()
             os.remove(path)
             logInfo("[mwwarnsuppression] Pruned %d shutdown leak spam lines from Warnings.txt (file was otherwise clean).", pruned)
         else
-            local outFile = io.open(path, "w")
-            if outFile then
-                for _, l in ipairs(lines) do
-                    outFile:write(l, "\n")
-                end
-                outFile:close()
+            -- written to a temporary file first, so a failed write never leaves Warnings.txt half written
+            local tmp = path .. ".mwws.tmp"
+            local outFile = io.open(tmp, "w")
+            if not outFile then return end
+            local ok = true
+            for _, l in ipairs(lines) do
+                if not outFile:write(l, "\n") then ok = false break end
+            end
+            outFile:close()
+            if not ok then os.remove(tmp) return end
+            os.remove(path)
+            if os.rename(tmp, path) then
                 logInfo("[mwwarnsuppression] Pruned %d shutdown leak spam lines from Warnings.txt; retained %d genuine warnings.", pruned, #lines)
+            else
+                logInfo("[mwwarnsuppression] Could not replace Warnings.txt; the pruned copy is in %s.", tmp)
             end
         end
     end

@@ -140,19 +140,41 @@ local cats = {}
 for _, c in ipairs(components) do
     if c.kind == "createCategory" then cats[#cats + 1] = c.data.label end
 end
-assert(cats[1] == "Memory" and cats[2] == "Hang log", table.concat(cats, ", "))
+assert(cats[1] == "Memory" and cats[2] == "Hang log" and cats[3] == "MWSE.log", table.concat(cats, ", "))
 local enable, style
 for _, c in ipairs(components) do
-    if c.data and c.data.label == "Enable timestamps" then enable = c end
-    if c.data and c.data.label == "Timestamp style" then style = c end
+    if c.data and c.data.label == "Timestamp MWSE.log Lines" then enable = c end
+    if c.data and c.data.label == "MWSE.log Timestamp Style" then style = c end
 end
-assert(enable and enable.data.description:find("Off until", 1, true), "enable timestamps description")
+assert(enable and enable.data.description:find("Off until", 1, true)
+    and enable.data.description:find("not the Lua profiler", 1, true),
+    "enable timestamps description")
 assert(style and style.kind == "createDropdown", "timestamp style is not a dropdown")
 local values = {}
 for _, opt in ipairs(style.data.options or {}) do values[#values + 1] = opt.value end
 assert(values[1] == "wallclock" and values[2] == "elapsed", table.concat(values, ", "))
 assert(style.data.description:find("%[17:42:33%]", 1) and style.data.description:find("%[000042%]", 1),
     "timestamp style description")
+print("OK")
+""")
+
+
+def test_log_timestamps_are_on_first_tab(tmp_path):
+    run(tmp_path, r"""
+local function hasId(node, id)
+    for _, c in ipairs(node.components or {}) do
+        local v = c.data and c.data.variable
+        if v and v.id == id then return true end
+        if hasId(c, id) then return true end
+    end
+    return false
+end
+assert(registered.components[1].data.label == "Memory & Hang Log", registered.components[1].data.label)
+assert(registered.components[2].data.label == "Lua Profiler", registered.components[2].data.label)
+assert(hasId(registered.components[1], "EnableLogTimestamps"), "timestamps missing from first tab")
+assert(hasId(registered.components[1], "logTimestampMode"), "timestamp style missing from first tab")
+assert(not hasId(registered.components[2], "EnableLogTimestamps"), "timestamps still on Lua Profiler tab")
+assert(not hasId(registered.components[2], "logTimestampMode"), "timestamp style still on Lua Profiler tab")
 print("OK")
 """)
 

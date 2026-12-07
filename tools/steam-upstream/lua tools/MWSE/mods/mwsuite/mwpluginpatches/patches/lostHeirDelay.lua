@@ -23,13 +23,18 @@ local function onReferenceActivated(e)
     if kind ~= tes3.objectType.npc and kind ~= tes3.objectType.creature then return end
     local src = e.reference.sourceMod
     if src and (src:lower() == sourceMod or src:lower() == "lostheir.esp") then
+        -- Only references this patch disabled are enabled again: The Lost Heir's own scripts and dialogue
+        -- disable some of its actors, and those stay as the plugin left them. The mark lives in the save.
+        local ref = e.reference
+        if not ref.supportsLuaData then return end
         if not journalRequirementsAreMet() then
-            e.reference:disable()
-        elseif e.reference.disabled and not (e.reference.data and e.reference.data.enabledAfterJournalUpdate) then
-            if e.reference.supportsLuaData then
-                e.reference.data.enabledAfterJournalUpdate = true
+            if not ref.disabled then
+                ref.data.mwpp_lostHeirDisabled = true
+                ref:disable()
             end
-            e.reference:enable()
+        elseif ref.data.mwpp_lostHeirDisabled then
+            ref.data.mwpp_lostHeirDisabled = nil
+            if ref.disabled then ref:enable() end
         end
     end
 end

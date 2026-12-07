@@ -55,7 +55,7 @@ equipped = nil
 stolenMarks = {}
 globalsv = { CharGenState = { value = -1 } }
 playerCell = { sourceMod = "Morrowind.esm" }
-player = { object = { inventory = inv } }
+player = { object = { inventory = inv }, data = {} }
 equips = {}
 removeHook = nil
 tes3 = {
@@ -235,7 +235,7 @@ print("ok")
 """)
 
 
-def test_loaded_scan_equipped_pole_stolen_mark_and_owner_are_carried():
+def test_loaded_scan_stolen_mark_and_owner_are_carried_and_no_equip_call():
     run_uninit(r"""
 -- a pole already in the pack when a save loads
 give(pole, 2)
@@ -244,7 +244,8 @@ equipped = { object = pole }
 trigger("loaded", {})
 assert(count(rod) == 1 and count(pole) == 1)
 assert(stolenMarks[rod] and stolenMarks[rod][1] == "fargoth")
-assert(equips[1] == "ab01wlFishingRod")
+-- poles are misc items with no equip slot: the patch never calls equip
+assert(#equips == 0)
 -- item data owner and requirement go on to the rod
 inv[#inv].count = 0
 for i = #inv, 1, -1 do if inv[i].count <= 0 then table.remove(inv, i) end end
@@ -318,3 +319,71 @@ def test_files_are_utf8_lf_without_bom():
         data = f.read()
     assert not data.startswith(b"\xef\xbb\xbf") and b"\r\n" not in data
     data.decode("ascii")
+
+def test_cyrodiil_pole_stays_a_pole_after_a_reload():
+    # L1: the held-back count is kept in tes3.player.data, so a reload does not turn it into the rod
+    run_uninit(r"""
+pickup(pole, "Cyr_Main.esm")
+assert(count(pole) == 1 and count(rod) == 0)
+assert(player.data.mwpp_cyrPoles.misc_de_fishing_pole == 1)
+trigger("cellChanged", {})
+trigger("loaded", {})
+assert(count(pole) == 1 and count(rod) == 0)
+-- a second pole from Vvardenfell after the reload still swaps, the Cyr_Main one stays
+trigger("loaded", {})
+pickup(pole, "Morrowind.esm")
+assert(count(pole) == 1 and count(rod) == 1)
+assert(player.data.mwpp_cyrPoles.misc_de_fishing_pole == 1)
+-- the held-back count only goes down when the player has fewer poles
+for i = #inv, 1, -1 do if inv[i].object == pole then table.remove(inv, i) end end
+trigger("menuExit", {})
+assert(player.data.mwpp_cyrPoles.misc_de_fishing_pole == nil)
+print("ok")
+""")
+
+
+def test_a_throwing_add_puts_the_pole_back_with_its_item_data():
+    # L2(a): tes3.addItem is wrapped; a throw after the removal re-adds the pole
+    run_uninit(r"""
+local data = { owner = "someone" }
+inv[#inv + 1] = { object = pole, count = 1, variables = { data } }
+local realAdd = tes3.addItem
+local readded = nil
+tes3.addItem = function(p)
+  if p.item == rod then error("boom") end
+  if p.item == pole then readded = p.itemData end
+  return realAdd(p)
+end
+trigger("loaded", {})
+tes3.addItem = realAdd
+assert(count(pole) == 1 and count(rod) == 0)
+assert(readded == data)
+print("ok")
+""")
+
+
+def test_a_lone_owned_copy_is_removed_by_its_item_data_and_the_owner_moves():
+    # L2(b): when every copy carries item data, the copy is named in removeItem and its owner read first
+    run_uninit(r"""
+local data = { owner = "someone", requirement = 2 }
+inv[#inv + 1] = { object = pole, count = 1, variables = { data } }
+local createdData = {}
+tes3.addItemData = function() return createdData end
+local passed = "unset"
+local realRemove = tes3.removeItem
+tes3.removeItem = function(p) passed = p.itemData; return realRemove(p) end
+trigger("loaded", {})
+tes3.removeItem = realRemove
+assert(passed == data)
+assert(count(rod) == 1 and createdData.owner == "someone" and createdData.requirement == 2)
+-- a stack with a plain copy: the generic removal takes the plain one and no owner is copied
+inv[1].count = 0; for i = #inv, 1, -1 do if inv[i].count <= 0 then table.remove(inv, i) end end
+for i = #inv, 1, -1 do table.remove(inv, i) end
+createdData = {}
+inv[#inv + 1] = { object = pole, count = 2, variables = { { owner = "x" } } }
+tes3.removeItem = function(p) passed = p.itemData; return realRemove(p) end
+trigger("loaded", {})
+tes3.removeItem = realRemove
+assert(passed == nil and count(rod) == 1 and createdData.owner == nil)
+print("ok")
+""")

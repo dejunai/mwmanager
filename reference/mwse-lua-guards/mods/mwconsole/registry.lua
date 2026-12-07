@@ -223,6 +223,8 @@ registry.depth = 0
 function registry.dispatch(text, context, io)
     io = io or {}
     local out = io.print or function() end
+    -- ordinary lua that only starts with a command word ("killall = 0") is left to the lua console
+    if context == "lua" and parser.looksLikeLua(text) then return false end
     local name, words = parser.split(text)
     if not name then return false end
     -- the plain console (no UI Expansion) runs mwscript: a vanilla function name there is the game's

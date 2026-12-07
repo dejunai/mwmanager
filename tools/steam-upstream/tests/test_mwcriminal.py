@@ -82,7 +82,7 @@ tes3 = {
     sounds[#sounds + 1] = (type(s) == "table" and s.id) or s
     soundAt[#soundAt + 1] = p.reference
   end,
-  addItem = function(p) added[#added + 1] = p end,
+  addItem = function(p) added[#added + 1] = p; return p.count or 1 end,   -- MWSE returns the count added
   setItemIsStolen = function() end,
   triggerCrime = function(p) crimes[#crimes + 1] = p end,
   makeSafeObjectHandle = function(r) return { valid = function() return true end, getObject = function() return r end } end,

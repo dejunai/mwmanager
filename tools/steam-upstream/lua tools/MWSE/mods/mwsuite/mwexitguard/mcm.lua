@@ -52,7 +52,7 @@ page:createYesNoButton({
 
 page:createSlider({
     label = "Exit saves to keep: %s",
-    description = "After each exit save is written, the oldest exit saves (exitsave_*.ess) past this many are deleted. Your other saves are never touched.",
+    description = "After each exit save is written, the oldest exit saves (exitsave_*.ess) past this many are deleted. Your other saves are never touched, but a save you name yourself like an exit save (exitsave_ followed by a date and time) counts as one and is deleted along with them.",
     min = 1, max = 100, step = 1, jump = 10,
     variable = mwse.mcm.createTableVariable({
         id = "exitSaveKeep",

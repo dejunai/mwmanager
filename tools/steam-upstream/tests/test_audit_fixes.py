@@ -470,6 +470,38 @@ assert(ran:find('then go"', 1, true), ran)
 
 
 @needs_lua
+def test_save_validation_rejects_a_header_size_past_the_end(tmp_path):
+    # L7: a corrupt TES3 header size larger than the file used to skip the record loop and pass
+    hedr = struct.pack("<fI", 1.3, 32) + b"\0" * 288 + struct.pack("<I", 0)
+    data = bytearray(rec("TES3", sub("HEDR", hedr) + sub("GMDT", b"\0" * 124)))
+    data[4:8] = struct.pack("<I", 100000)
+    (tmp_path / "s.ess").write_bytes(bytes(data))
+    lua(tmp_path, """
+local v = assert(loadfile("MODS/mwsaveguard/validator.lua"))()
+local ok, why = v.validateSave("s.ess")
+assert(ok == false and why:find("TES3 header", 1, true), tostring(why))
+""")
+
+
+@needs_lua
+def test_teleportguard_ignores_positioncell_inside_quotes(tmp_path):
+    # L18: a MessageBox quoting a PositionCell is not a teleport; a real one after it still is, and the box stays
+    lua(tmp_path, r"""
+package.preload["mwteleportguard.config"] = function() return { enabled = true } end
+assert(loadfile("MODS/mwteleportguard/main.lua"))()
+local ran = ""
+tes3.runLegacyScript = function(p) ran = ran .. p.command end
+fire("initialized")
+local function blocks(cmd) return fire("infoResponse", { command = cmd }).block == true end
+assert(not blocks('MessageBox "Player->PositionCell 1 2 3 0 Balmora"'), "quoted only")
+ran = ""
+assert(blocks('MessageBox "Player->PositionCell 1 2 3 0 Balmora"\nPlayer->PositionCell 4 5 6 90 "Ald-ruhn"'), "real one after")
+assert(ran:find('MessageBox "Player->PositionCell 1 2 3 0 Balmora"', 1, true), ran)
+assert(not ran:find("Ald-ruhn", 1, true), ran)
+""")
+
+
+@needs_lua
 @pytest.mark.parametrize("receipt", [0, 1])
 def test_personaleffects_fills_and_empties_once(tmp_path, receipt):
     lua(tmp_path, r"""

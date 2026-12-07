@@ -305,24 +305,33 @@ end
     describe    function(entry, cellKey, cellList) -> the object's line (default: its name and id)
     note        optional text shown first, at the top of the page (a header for the list)
     summary     function(data, total, nMods, nCells) -> the text above the list
+    page        an existing page to put the list on (the Typos page, under its setting) instead of making one
+    read        optional function() -> the data table (nil: missing) for a source that is not a JSON file; the
+                parse is kept until stamp() changes
+    stamp       optional function() -> a string that changes when that source does (with read)
     missing     text when the file isn't there or can't be read
     empty       text when it lists nothing
     noun        what an object is called on the buttons ("objects")
 ]]
 function M.createListPage(template, opts)
-    local page = template:createPage({ label = opts.label })
+    local page = opts.page or template:createPage({ label = opts.label })
     local noun = opts.noun or "objects"
     local state = { page = 1, stamp = nil, entries = {}, data = nil, nMods = 0, nCells = 0 }
     local summaryInfo, pageInfo, prevBtn, nextBtn, listHost
 
     local function load()
-        local stamp = fileStamp(opts.configName)
+        local stamp = opts.stamp and tostring(opts.stamp()) or fileStamp(opts.configName)
         if not opts.fresh and state.stamp ~= nil and state.stamp == stamp then return end
         state.stamp, state.page = stamp, 1
-        local ok, data = pcall(mwse.loadConfig, opts.configName)
+        local ok, data
+        if opts.read then
+            ok, data = pcall(opts.read)
+        else
+            ok, data = pcall(mwse.loadConfig, opts.configName)
+        end
         if not (ok and type(data) == "table" and (type(data.cells) == "table" or opts.cells or opts.entries)) then
             state.data, state.entries, state.nMods, state.nCells = nil, {}, 0, 0
-            if not ok then mwse.log("[suitelistpages] %s.json could not be read: %s", opts.configName, tostring(data)) end
+            if not ok then mwse.log("[suitelistpages] %s could not be read: %s", tostring(opts.configName or opts.label), tostring(data)) end
             return
         end
         local entries, nMods, nCells
@@ -425,7 +434,7 @@ function M.createListPage(template, opts)
         postCreate = function()
             local ok, err = pcall(load)
             if not ok then
-                mwse.log("[suitelistpages] reading %s failed: %s", opts.configName, tostring(err))
+                mwse.log("[suitelistpages] reading %s failed: %s", tostring(opts.configName or opts.label), tostring(err))
                 state.data, state.entries = nil, {}
             end
             apply()

@@ -134,8 +134,9 @@ package.loaded["mwpluginpatches.config"].isCleanTalesActive = function() return 
 package.loaded["mwpluginpatches.config"].cleanTalesDazaghEnabled = false
 package.loaded["mwpluginpatches.patches.cleanTalesDazagh"] = nil
 local off = assert(loadfile([[@@MOD@@/patches/cleanTalesDazagh.lua]]))()
-assert(off.init() == false)
-assert(live() == 0)
+-- switched off in the MCM: the handlers go in (the switch is read at run time), nothing is armed
+assert(off.init() == true)
+assert(live() == 0 and not off.isArmed())
 print("ok")
 """)
 
@@ -275,9 +276,10 @@ assert(patch.isArmed() and live() == 1 and not dazagh.disabled)
 package.loaded["mwpluginpatches.config"].cleanTalesDazaghEnabled = false
 los = false
 tick()
-assert(not dazagh.disabled and live() == 1, "toggle off: no disable, timer can sit")
+assert(not dazagh.disabled and live() == 0 and not patch.isArmed(), "toggle off: no disable, the poll stops")
+-- toggled on again mid-game (the MCM callback): armed again without a restart
 package.loaded["mwpluginpatches.config"].cleanTalesDazaghEnabled = true
-tick()
+patch.onToggle()
 assert(dazagh.disabled and flag() and live() == 0 and not patch.isArmed())
 assert(logCount("den_dazagh is gone after the russula quest") == 1)
 tick()
@@ -308,6 +310,7 @@ def test_wired_into_main_mcm_config_and_docs():
     assert 'require("mwpluginpatches.patches.cleanTalesDazagh")' in main
     assert "cleanTalesDazagh" in main
     assert 'id = "cleanTalesDazaghEnabled"' in read(MOD, "mcm.lua")
+    assert "patch.onToggle" in read(MOD, "mcm.lua"), "the switch works without a restart (L16)"
     config = read(MOD, "config.lua")
     assert "isCleanTalesActive" in config
     assert "cleanTalesDazaghEnabled" in config

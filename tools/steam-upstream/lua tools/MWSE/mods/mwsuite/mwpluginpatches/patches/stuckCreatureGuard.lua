@@ -201,29 +201,44 @@ function this.check(ref)
                 refId(ref), cellName(ref), describe(result))
             return "left"
         end
-        writeCount(ref, n)
-        local ok = pcall(tes3.setEnabled, { reference = ref, enabled = false })
-        if not ok then ok = pcall(function() ref:disable() end) end
+        -- a strike counts only once the disable went through (setEnabled returns false when refused)
+        local okE, done = pcall(tes3.setEnabled, { reference = ref, enabled = false })
+        local ok = okE and done ~= false
+        if not okE then ok = pcall(function() ref:disable() end) end
         settleUntil[ref] = now() + this.SETTLE_SECONDS
+        if not ok then
+            logInfo("[mwpluginpatches] Stuck creature %s in %s flagged a second time (%s): disabling was refused, left.",
+                refId(ref), cellName(ref), describe(result))
+            return "left"
+        end
+        writeCount(ref, n)
         logInfo("[mwpluginpatches] Stuck creature %s in %s flagged a second time (%s): disabled.",
             refId(ref), cellName(ref), describe(result))
-        return ok and "disabled" or "left"
+        return "disabled"
     end
-    writeCount(ref, n)
     local node, index = this.findSpot(ref)
     if node == nil then
+        writeCount(ref, n)    -- as before: no point to move to still counts, so a second flag disables
         settleUntil[ref] = now() + this.SETTLE_SECONDS
         logInfo("[mwpluginpatches] Stuck creature %s in %s flagged (%s): no free path grid point, left in place.",
             refId(ref), cellName(ref), describe(result))
         return "left"
     end
     local pos = node.position
-    local ok = pcall(tes3.positionCell, { reference = ref, cell = ref.cell, position = pos:copy(),
+    local okP, executed = pcall(tes3.positionCell, { reference = ref, cell = ref.cell, position = pos:copy(),
         orientation = ref.orientation })
+    local ok = okP and executed ~= false
     settleUntil[ref] = now() + this.SETTLE_SECONDS
+    if not ok then
+        logInfo("[mwpluginpatches] Stuck creature %s in %s flagged (%s): the move was refused, left in place.",
+            refId(ref), cellName(ref), describe(result))
+        return "left"
+    end
+    -- a strike counts only after a completed move
+    writeCount(ref, n)
     logInfo("[mwpluginpatches] Stuck creature %s in %s flagged (%s): moved to path grid point %d (%.0f, %.0f, %.0f).",
         refId(ref), cellName(ref), describe(result), index, pos.x, pos.y, pos.z)
-    return ok and "moved" or "left"
+    return "moved"
 end
 
 -- the work queue: a few creatures a tick -------------------------------------------------------------
@@ -310,9 +325,13 @@ function this.onCombatStopped(e)
     if mobile then inCombat[mobile] = nil end
 end
 
+-- MWSE cancels every timer right before `loaded`, so a pending tick or sweep never runs: clear both flags
+-- (or enqueue/startSweep would never start a timer again this session), then queue the active cells again.
 function this.onLoaded()
     queue, queued, inCombat = {}, {}, {}
+    tickRunning, sweepRunning = false, false
     ignored = setmetatable({}, { __mode = "k" })
+    this.onCellChanged()
 end
 
 function this.isRegistered()

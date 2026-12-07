@@ -36,7 +36,10 @@ SCHEMA = "mwdialog-play-hashes"
 VERSION = 1
 CORE = ("Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm", "Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa")
 OPTIONAL = frozenset(n.lower() for n in CORE if not n.lower().startswith("morrowind."))
-OUR_AUTHOR = b"mwdialog_check"          # the TES3 header author of every plugin these tools generate
+OUR_AUTHOR = b"mwdialog_check"          # the TES3 header author of every plugin these tools generate (a caller may
+                                        # set one name or a list; see our_authors)
+EXTRA_AUTHORS = ()                      # a caller's further authors that count as ours (e.g. b"mwmanager.py")
+OUR_AUTHORS_ENV = "MWDIALOG_OUR_AUTHORS"   # or these, separated by ";" or ","
 CHUNK = 1 << 20
 SHORT = 12                              # hex digits of a hash shown in messages
 REFUSED = 4                             # --play's exit code when the hash check fails
@@ -167,13 +170,29 @@ def _get(table, name):
     return None, None
 
 
+def our_authors():
+    """The TES3 header authors that count as ours, as lowercase bytes matched at the start of the field: OUR_AUTHOR
+    (one name, bytes or str, or a list of them; b"mwdialog_check" by default), EXTRA_AUTHORS and the names in
+    $MWDIALOG_OUR_AUTHORS, so a wrapper's plugins (author "mwmanager.py") count in our_plugins."""
+    base = list(OUR_AUTHOR) if isinstance(OUR_AUTHOR, (list, tuple, set, frozenset)) else [OUR_AUTHOR]
+    env = [a for a in re.split(r"[;,]", os.environ.get(OUR_AUTHORS_ENV, "")) if a.strip()]
+    out = []
+    for a in base + list(EXTRA_AUTHORS or ()) + env:
+        if isinstance(a, str):
+            a = a.encode("cp1252", "replace")
+        a = (a or b"").strip().lower()
+        if a and a not in out:
+            out.append(a)
+    return tuple(out) or (b"mwdialog_check",)
+
+
 def is_ours(data):
-    """Do these plugin bytes come from these tools? (the TES3 header's author field)"""
+    """Do these plugin bytes come from these tools (or a caller's authors)? (the TES3 header's author field)"""
     head = bytes(data[:16 + 8 + 300])
     if head[:4] != b"TES3" or head[16:20] != b"HEDR":
         return False
     author = head[24 + 8:24 + 8 + 32].split(b"\0", 1)[0].strip().lower()
-    return author.startswith(OUR_AUTHOR)
+    return author.startswith(our_authors())
 
 
 def record_patch(path, data_dir=None, sha=None, size=None):

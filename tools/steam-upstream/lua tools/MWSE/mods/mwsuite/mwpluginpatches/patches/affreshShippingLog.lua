@@ -172,7 +172,9 @@ local function onInfoFilter(e)
     if not journalReady() then return end
     local info = e.info
     if not isOurs(info) then return end
-    if this.combinedCount() >= 1 then
+    -- the give-one / give-two lines need the converted book to pass their own conditions; the prompt only needs
+    -- the combined count, so filtering the prompt converts nothing before the player answers
+    if not this.isPromptInfo(info) and this.combinedCount() >= 1 then
         this.convertAliases()
     end
     if e.passes then return end

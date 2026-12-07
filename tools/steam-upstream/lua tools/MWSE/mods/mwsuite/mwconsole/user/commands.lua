@@ -84,7 +84,7 @@ local function registerOne(name, entry)
     return true
 end
 
--- Snippet keys: entry.key = { keyCode, isShiftDown, isAltDown, isControlDown }, run like the quick toggle keys:
+-- Snippet keys: entry.key = { keyCode, isShiftDown, isAltDown, isControlDown }, run like the console macro keys:
 -- exact modifiers, never in a menu or while typing (tes3.menuMode covers the console), only in a loaded game.
 local keysRegistered = false
 

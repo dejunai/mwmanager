@@ -98,7 +98,17 @@ function this.sync()
     if toHud > 0 then
         mwse.saveConfig(HUD_SAVE, hud.mcm)
     end
-    mwse.saveConfig(STATE, { hud = lowerSet(list), mwc = M })
+    -- the state file is written only when it changed (this runs on every menu close)
+    local newHud = lowerSet(list)
+    local function same(a, b)
+        if type(a) ~= "table" or type(b) ~= "table" then return false end
+        for k in pairs(a) do if not b[k] then return false end end
+        for k in pairs(b) do if not a[k] then return false end end
+        return true
+    end
+    if first or toComp + toHud > 0 or not same(state.hud, newHud) or not same(state.mwc, M) then
+        mwse.saveConfig(STATE, { hud = newHud, mwc = M })
+    end
     if toComp + toHud > 0 then
         logInfo("[mwpluginpatches] HUD Companion Health Bar mirror: %d change(s) to mwcompanions, %d to HUD Companion "
             .. "Health Bar", toComp, toHud)

@@ -158,9 +158,9 @@ function mcm.build(main)
         description = "Immediately removes active magic effects from your character, including effects you wanted to keep. Requires a loaded game.",
         callback = function() guard.run("purge active effects", window.purge, tes3.player) end })
 
-    local tog = page:createCategory("Quick toggle keys")
-    tog:createOnOffButton({ label = "Quick toggle keys (master switch)",
-        description = "Lets the keys below run ResetActors, ToggleCollision, ToggleMenus and clear stuck combat. They never fire while you're typing or in a menu.",
+    local tog = page:createCategory("Console Macros")
+    tog:createOnOffButton({ label = "Console Macros",
+        description = "Turns on the console macro keys below: each runs a console command (ResetActors, ToggleCollision, ToggleMenus) or clears stuck combat without opening the console. They are not Morrowind's quick keys (the 1-9 item and spell slots), and they never fire while you're typing or in a menu.",
         variable = var(config.toggles, "on"), callback = function() toggles.update() end })
     for _, t in ipairs(toggles.LIST) do
         tog:createKeyBinder({ label = "Key: " .. t.label,

@@ -178,7 +178,9 @@ function pandsfixes.companionsWarp()
     local ok, cc = pcall(require, "mwcompanions.config")
     if ok and type(cc) == "table" and cc.enabled and cc.warp then return true end
     local okCore, core = pcall(require, "mwcompanions.core")
-    return okCore and type(core) == "table" and core.attendMeHandlesWarping() or false
+    if not (okCore and type(core) == "table" and type(core.attendMeHandlesWarping) == "function") then return false end
+    local okW, warps = pcall(core.attendMeHandlesWarping)
+    return okW and warps == true
 end
 
 function pandsfixes.onInfoFilter(e)

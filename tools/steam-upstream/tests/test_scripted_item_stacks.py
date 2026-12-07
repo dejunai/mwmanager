@@ -57,3 +57,15 @@ later()
 assert(#removed == 2, "scanned after the pickup")
 print("ok")
 """)
+
+
+def test_a_partly_burned_light_and_temporary_lua_data_are_kept():
+    # L5: timeLeft below the light's full time, or non-empty tempData, is not "holds nothing"
+    run(r"""
+local torch = { script = { shortVariableCount = 0, longVariableCount = 0, floatVariableCount = 0 }, time = 600 }
+local burned, fresh, temp = { timeLeft = 120, data = {} }, { timeLeft = 600, data = {} }, { tempData = { y = 2 } }
+tes3.player.object.inventory = { { object = torch, variables = { burned, fresh } }, { object = vial, variables = { temp } } }
+handlers.loaded()
+assert(#removed == 1 and removed[1] == fresh, "only the full torch's empty data")
+print("ok")
+""")

@@ -53,9 +53,20 @@ local function extractTeleport(cmd)
     end
 
     local pattern = "[Pp][Ll][Aa][Yy][Ee][Rr]%s*->%s*[Pp][Oo][Ss][Ii][Tt][Ii][Oo][Nn][Cc][Ee][Ll][Ll]%s+([%-%d%.]+)[%s,]+([%-%d%.]+)[%s,]+([%-%d%.]+)[%s,]+([%-%d%.]+)[%s,]+([^\r\n;]+)"
-    -- every PositionCell comes out below; the player ends up at the last one, so that is the one kept
+    -- every PositionCell comes out below; the player ends up at the last one, so that is the one kept.
+    -- The search runs on a copy whose quoted text is masked (same length), so a MessageBox "Player->PositionCell
+    -- ..." is never taken for a command; the values and the cut are read from the real text at the same offsets.
+    local masked = uncommented:gsub('"([^"\r\n]*)"', function(inner) return '"' .. string.rep("x", #inner) .. '"' end)
     local x, y, z, rot, rawCell
-    for a, b, c, d, f in uncommented:gmatch(pattern) do x, y, z, rot, rawCell = a, b, c, d, f end
+    local spans = {}
+    for from, _, _, _, _, _, to in masked:gmatch("()" .. pattern .. "()") do
+        spans[#spans + 1] = { from, to }
+    end
+    for _, span in ipairs(spans) do
+        local line = uncommented:sub(span[1]):match("^[^\r\n]*")
+        local a, b, c, d, f = line:match("^" .. pattern)
+        if a then x, y, z, rot, rawCell = a, b, c, d, f end
+    end
 
     if not (x and y and z and rot and rawCell) then
         return nil, cmd
@@ -72,8 +83,14 @@ local function extractTeleport(cmd)
         cell = cleanCell,
     }
 
-    -- Remove the PositionCell line from the command string so the rest can run immediately
-    local remaining = uncommented:gsub(pattern, ""):gsub("^%s+", ""):gsub("%s+$", "")
+    -- Remove the PositionCell commands (only the real ones) so the rest can run immediately
+    local pieces, at = {}, 1
+    for _, span in ipairs(spans) do
+        pieces[#pieces + 1] = uncommented:sub(at, span[1] - 1)
+        at = span[2]
+    end
+    pieces[#pieces + 1] = uncommented:sub(at)
+    local remaining = table.concat(pieces):gsub("^%s+", ""):gsub("%s+$", "")
 
     return tp, remaining
 end

@@ -62,11 +62,12 @@ local fakeGoldCoin = require("mwpluginpatches.patches.fakeGoldCoin")
 local readBooksTake = require("mwpluginpatches.patches.readBooksTake")
 local stAlchemyMossWebs = require("mwpluginpatches.patches.stAlchemyMossWebs")
 local cleanTalesDazagh = require("mwpluginpatches.patches.cleanTalesDazagh")
-local abotFishQuickLoot = require("mwpluginpatches.patches.abotFishQuickLoot")
+local quickLootScriptedCorpses = require("mwpluginpatches.patches.quickLootScriptedCorpses")
 local stuckCreatureGuard = require("mwpluginpatches.patches.stuckCreatureGuard")
 local jiubCliffRacers = require("mwpluginpatches.patches.jiubCliffRacers")
 local alchemyChanceRefresh = require("mwpluginpatches.patches.alchemyChanceRefresh")
 local abotFishingRod = require("mwpluginpatches.patches.abotFishingRod")
+local koCompanionBars = require("mwpluginpatches.patches.koCompanionBars")
 
 -- OAAB and Garden of Dreams call include("MWCA.interop") at file scope when their
 -- main.lua is loaded. That is after this file (load-priority 4500) and before
@@ -99,6 +100,16 @@ for _, patch in ipairs({ wtsMetadataLog, partyAlchemyModuleBox, kegDripCadence, 
     end
 end
 
+-- One patch that throws while starting must not stop the patches after it: every init below goes through here.
+local function safeInit(name, fn)
+    local ok, result = pcall(fn)
+    if not ok then
+        mwse.log("[mwpluginpatches] %s failed to start: %s", name, tostring(result))
+        return false
+    end
+    return result
+end
+
 local function onInitialized()
     if not config.enabled then
         logInfo("[mwpluginpatches] Off: no patch is applied (turn it on in its MCM, then restart).")
@@ -108,35 +119,35 @@ local function onInitialized()
 
     -- 1. AutoStartup (MCA & Ebonheart Underworks)
     if (config.mcaEnabled and config.isMcaActive()) or (config.euEnabled and config.isEbonheartUnderworksActive()) then
-        autoStartup.init()
+        safeInit("autoStartup", function() return autoStartup.init() end)
     end
 
     -- 2. Privileges & Services Fixes (Guard Cell Black Screen & Target Topic Filter)
-    if (config.pAndSFixesEnabled or config.psGuardFixEnabled) and config.isPAndSActive() then
-        pandsfixes.init()
+    if config.pAndSFixesEnabled and config.isPAndSActive() then
+        safeInit("pandsfixes", function() return pandsfixes.init() end)
     end
 
     -- 3. Ysmir Combat Shield (YARR)
     if config.ysmirShieldEnabled and config.isYsmirActive() then
-        ysmirShield.init()
+        safeInit("ysmirShield", function() return ysmirShield.init() end)
     end
 
     -- 4. Friends & Frens Jiub Companion Delayer
     if config.jiubDelayEnabled and config.isFriendsAndFrensActive() then
-        jiubDelay.init()
+        safeInit("jiubDelay", function() return jiubDelay.init() end)
     end
     if config.friendsAndFrensLoreEnabled and config.isFriendsAndFrensActive() then
-        friendsAndFrensLore.init()
+        safeInit("friendsAndFrensLore", function() return friendsAndFrensLore.init() end)
     end
 
     -- 5. The Lost Heir Delayer
     if config.lostHeirDelayEnabled and config.isLostHeirActive() then
-        lostHeirDelay.init()
+        safeInit("lostHeirDelay", function() return lostHeirDelay.init() end)
     end
 
     -- 6. Mabrigash Distribution Popup Suppression
     if config.mabrDistSuppressionEnabled and config.isMabrDistActive() then
-        mabrDist.init()
+        safeInit("mabrDist", function() return mabrDist.init() end)
     end
 
     -- Looping sound scripts (Cave Drips, Yet Another Better Sounds Patch, Expanded Sounds) are left to
@@ -144,31 +155,31 @@ local function onInitialized()
 
     -- 10. Quest tidy (every quest plugin, from mwdialog_check's quest data)
     if config.questTidyEnabled or config.questListHideEnabled then
-        questTidy.init(config)
+        safeInit("questTidy", function() return questTidy.init(config) end)
     end
 
     -- 11. Trainer Log: Auto-Unlock Training Topics
     if config.trainerLogUnlockEnabled and config.isTrainerLogActive() then
-        trainerLogUnlock.init()
+        safeInit("trainerLogUnlock", function() return trainerLogUnlock.init() end)
     end
 
     if config.coastGuardContrabandEnabled then
-        coastGuardContraband.init()
+        safeInit("coastGuardContraband", function() return coastGuardContraband.init() end)
     end
     if config.graphicHerbalismRespawnEnabled and config.isGraphicHerbalismActive() then
-        graphicHerbalismRespawn.init()
+        safeInit("graphicHerbalismRespawn", function() return graphicHerbalismRespawn.init() end)
     end
     if config.musicalInstrumentsEnabled and config.isBardicInspirationActive() then
-        bardicInstruments.init()
+        safeInit("bardicInstruments", function() return bardicInstruments.init() end)
     end
     if config.aiVoicesConsoleEnabled and config.isAiVoicesActive() then
-        aiVoicesConsole.init()
+        safeInit("aiVoicesConsole", function() return aiVoicesConsole.init() end)
     end
     if config.uiExpansionTopicsEnabled and config.isUIExpansionActive() then
-        uiExpansionTopics.init()
+        safeInit("uiExpansionTopics", function() return uiExpansionTopics.init() end)
     end
     if config.personalEffectsEnabled and config.isPersonalEffectsActive() then
-        personalEffects.init()
+        safeInit("personalEffects", function() return personalEffects.init() end)
     end
     if config.aotcEquipOnceEnabled and config.isAheadOfTheClassesInstalled() then
         local ok, err = pcall(aheadOfTheClassesEquip.init)
@@ -179,13 +190,13 @@ local function onInitialized()
         if not ok then mwse.log("[mwpluginpatches] HUD Companion Health Bar mirror failed to start: %s", tostring(err)) end
     end
     if config.storeEntranceChimesExitEnabled and config.isStoreEntranceChimesActive() then
-        storeEntranceChimesExit.init()
+        safeInit("storeEntranceChimesExit", function() return storeEntranceChimesExit.init() end)
     end
     if config.affreshShippingLogEnabled and config.isAFFreshActive() then
-        affreshShippingLog.init()
+        safeInit("affreshShippingLog", function() return affreshShippingLog.init() end)
     end
     if config.killMertaFixEnabled and config.isGuildOfVampireHuntersActive() then
-        killMertaFix.init()
+        safeInit("killMertaFix", function() return killMertaFix.init() end)
     end
     -- Immersive Travel creates its Take me to... button in a default-priority
     -- MenuDialog hook; this registers afterward at priority -100 so the button exists.
@@ -219,7 +230,7 @@ local function onInitialized()
     end
 
     -- Dialogue typo fixes: each is tied to its plugin, topic, info id and broken passage.
-    textFixes.init()
+    safeInit("textFixes", function() return textFixes.init() end)
 
     -- Morrowind Comes Alive sitters: facing kept around Small QoL's activate turn
     -- (priority 10000 / -10000) and MCA eaters lifted onto their seat once per actor.
@@ -234,54 +245,57 @@ local function onInitialized()
     local okLtbd, errLtbd = pcall(ltbdRebuiltCells.init)
     if not okLtbd then mwse.log("[mwpluginpatches] Let There Be Darkness patch failed to start: %s", tostring(errLtbd)) end
 
-    ssqnIcons.init()
-    animatedDialogueCamera.init()
-    qcvlSemperioHello.init()
-    if intruderKeyholder.init() then
+    safeInit("ssqnIcons", function() return ssqnIcons.init() end)
+    safeInit("animatedDialogueCamera", function() return animatedDialogueCamera.init() end)
+    safeInit("qcvlSemperioHello", function() return qcvlSemperioHello.init() end)
+    if safeInit("intruderKeyholder", function() return intruderKeyholder.init() end) then
         logInfo("[mwpluginpatches] Intruder: a key you carry to a door in a cell makes you no trespasser there.")
     end
-    if plantLights.init() then
+    if safeInit("plantLights", function() return plantLights.init() end) then
         logInfo("[mwpluginpatches] Plant lights: a glowing plant group's light dims with each plant picked.")
     end
-    alchemySearch.init()
-    scriptedItemStacks.init()
-    hiddenRobeArmorParts.init()
-    if config.diseasesRestoredStatsEnabled and diseasesRestoredStats.init() then
+    safeInit("alchemySearch", function() return alchemySearch.init() end)
+    safeInit("scriptedItemStacks", function() return scriptedItemStacks.init() end)
+    safeInit("hiddenRobeArmorParts", function() return hiddenRobeArmorParts.init() end)
+    if config.diseasesRestoredStatsEnabled and safeInit("diseasesRestoredStats", function() return diseasesRestoredStats.init() end) then
         logInfo("[mwpluginpatches] Diseases Restored: a diseased creature's attribute bonus does not pile up.")
     end
-    if config.shipyardsTombDoorEnabled and shipyardsTombDoor.init() then
+    if config.shipyardsTombDoorEnabled and safeInit("shipyardsTombDoor", function() return shipyardsTombDoor.init() end) then
         logInfo("[mwpluginpatches] Shipyards: the quest's Thelas tomb door goes once the kidnap quest is done.")
     end
-    if commandHandOff.init() then
+    if safeInit("commandHandOff", function() return commandHandOff.init() end) then
         logInfo("[mwpluginpatches] Command spells: an actor a script took over stays put when the command ends.")
     end
-    if shrineMenus.init() then
+    if safeInit("shrineMenus", function() return shrineMenus.init() end) then
         logInfo("[mwpluginpatches] Shrines: blessing boxes get a Cancel and spell tooltips.")
     end
-    if cleanTalesDazagh.init() then
+    if safeInit("cleanTalesDazagh", function() return cleanTalesDazagh.init() end) then
         logInfo("[mwpluginpatches] Clean Tales: den_dazagh leaves after the russula quest, once he is out of sight.")
     end
-    if abotFishQuickLoot.init() then
-        logInfo("[mwpluginpatches] More QuickLoot stays off dead Abot's Water Life fish, so a normal activation takes the fish.")
+    if safeInit("quickLootScriptedCorpses", function() return quickLootScriptedCorpses.init() end) then
+        logInfo("[mwpluginpatches] More QuickLoot stays off an empty dead creature whose script has an OnActivate block, so a normal activation reaches its script.")
     end
-    if stuckCreatureGuard.init() then
+    if safeInit("stuckCreatureGuard", function() return stuckCreatureGuard.init() end) then
         logInfo("[mwpluginpatches] Stuck creatures: one in the ceiling or off the floor is moved to the nearest path grid point, then disabled if it happens again.")
     end
-    if jiubCliffRacers.init() then
+    if safeInit("jiubCliffRacers", function() return jiubCliffRacers.init() end) then
         logInfo("[mwpluginpatches] Friends & Frens: every kind of cliff racer counts toward Jiub's twenty.")
     end
-    if alchemyChanceRefresh.init() then
+    if safeInit("alchemyChanceRefresh", function() return alchemyChanceRefresh.init() end) then
         logInfo("[mwpluginpatches] Visible Alchemy: the success chance updates while the Alchemy menu is open.")
     end
-    if abotFishingRod.init() then
+    if safeInit("abotFishingRod", function() return abotFishingRod.init() end) then
         logInfo("[mwpluginpatches] Abot's Water Life: a fishing pole that comes into your inventory becomes Abot's fishing rod (one rod only).")
     end
+    if safeInit("koCompanionBars", function() return koCompanionBars.init() end) then
+        logInfo("[mwpluginpatches] Seph's Enemy Bars / HUD Companion Health Bar: a knocked-out companion's bar shows 1 health, not mwcompanions' 10000.")
+    end
     if config.uiExpansionStatDamageEnabled and config.isUIExpansionActive() then
-        uiExpansionStatDamage.init()
+        safeInit("uiExpansionStatDamage", function() return uiExpansionStatDamage.init() end)
         logInfo("[mwpluginpatches] UI Expansion: stat tooltips list damage left after its spell ended.")
     end
-    fakeGoldCoin.init()
-    readBooksTake.init()
+    safeInit("fakeGoldCoin", function() return fakeGoldCoin.init() end)
+    safeInit("readBooksTake", function() return readBooksTake.init() end)
     logInfo("[mwpluginpatches] Unified plugin compatibility patches initialized.")
 end
 

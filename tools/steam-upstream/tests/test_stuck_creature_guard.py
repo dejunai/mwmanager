@@ -432,14 +432,16 @@ print("ok")
 def test_a_loaded_save_forgets_the_queue_and_the_fights():
     run(r"""
 assert(patch.init())
-local r = creature({ inCombat = true })
+local other = mkCell_("Other", nil)
+local r = creature({ x = 500, inCombat = true })   -- on clear ground in the active cell
 fire("combatStarted", { actor = r.mobile })
 lowCeiling(30)
-fire("mobileActivated", { reference = creature({ x = 20 }) })
+fire("mobileActivated", { reference = creature({ x = 20, cell = other }) })
+timers = {}                 -- MWSE cancels every timer right before `loaded`
 fire("loaded", {})
-local before = rays
 runTimers()
-assert(rays == before and #logs == 0)
+-- the stale queue entry (a creature in a cell no longer active) is gone, the fight is forgotten
+assert(#logs == 0 and #timers == 0)
 print("ok")
 """)
 
@@ -467,3 +469,54 @@ def test_files_are_utf8_lf_without_bom():
             data = f.read()
         assert not data.startswith(b"\xef\xbb\xbf") and b"\r\n" not in data
         data.decode("ascii")
+
+
+def test_a_load_while_a_tick_or_sweep_is_pending_starts_timers_again():
+    # L4: MWSE cancels every timer right before `loaded`; the guard must not stay stopped for the session
+    run(r"""
+assert(patch.init())
+lowCeiling(30)
+local r = creature({ x = 20 })
+fire("mobileActivated", { reference = r })
+assert(#timers == 1)
+local c = creature({ x = 500 }); c.mobile.inCombat = true
+fire("combatStarted", { actor = c.mobile })
+assert(#timers == 2)
+timers = {}                 -- the engine drops both pending timers at load
+fire("loaded", {})
+assert(#timers == 1, "the active cell is queued again at load")
+runTimers()
+assert(r.position.x == 300)
+local r2 = creature({ x = 20 })
+fire("mobileActivated", { reference = r2 })
+assert(#timers == 1)
+runTimers()
+assert(r2.position.x == 300)
+fire("combatStarted", { actor = c.mobile })
+assert(#timers == 1, "the combat sweep starts again after a load")
+print("ok")
+""")
+
+
+def test_a_refused_move_or_disable_is_not_a_strike():
+    # L27: tes3.positionCell and tes3.setEnabled return false when refused; only a completed one counts
+    run(r"""
+lowCeiling(30)
+local r = creature({ x = 20 })
+local realMove = tes3.positionCell
+tes3.positionCell = function() return false end
+assert(patch.check(r) == "left" and r.position.x == 20 and r.data.mwStuckFlags == nil)
+assert(logs[#logs]:find("refused", 1, true))
+tes3.positionCell = realMove
+clock = clock + 5
+assert(patch.check(r) == "moved" and r.data.mwStuckFlags == 1)
+r.position = V.new(20, 0, 0)
+clock = clock + 5
+local realEnable = tes3.setEnabled
+tes3.setEnabled = function() return false end
+assert(patch.check(r) == "left" and r.disabled == false and r.data.mwStuckFlags == 1)
+tes3.setEnabled = realEnable
+clock = clock + 5
+assert(patch.check(r) == "disabled" and r.disabled == true and r.data.mwStuckFlags == 2)
+print("ok")
+""")

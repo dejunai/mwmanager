@@ -32,7 +32,7 @@ this.MENU_PRIORITY = -100
 
 this.ITEM_TYPES = {
     alchemy = true,
-    ammo = true,
+    ammunition = true,
     apparatus = true,
     armor = true,
     book = true,

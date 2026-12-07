@@ -84,8 +84,9 @@ local function vanillaEnter(input)
     input:registerBefore("keyEnter", function()
         if not config.enabled or not config.commands.on then return end
         local text = (input.text or ""):gsub("|", "")
-        if registry.dispatch(text, "lua", { print = out, ref = tes3ui.getConsoleReference(), onRun = onRun,
-            vanillaConsole = true }) then
+        -- the plain console (no UI Expansion) runs mwscript, so it follows "Also accept them in mwscript mode"
+        if registry.dispatch(text, "mwscript", { print = out, ref = tes3ui.getConsoleReference(), onRun = onRun,
+            inMwscript = config.commands.inMwscript, vanillaConsole = true }) then
             input.text = ""
             return false
         end

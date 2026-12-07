@@ -515,13 +515,14 @@ retryTick = function()
 	if retrying == r then armRetry(r) end
 end
 
-local function startRetry(missed)
+local function startRetry(missed, renamed)
 	if config.retrySwallowedSaves == false or not tes3.player then return end
 	local r = retrying
 	if r and r.tries > 0 and r.filename == missed.filename then return end      -- our own try, held back again: it goes on
 	if r and missed.filename == "autosave" then return end                       -- an autosave never replaces a save you asked for
 	if r then stopRetry() end
-	r = { filename = missed.filename, name = missed.name, menu = missed.menu, since = os.clock(), tries = 0 }
+	r = { filename = missed.filename, name = missed.name, menu = missed.menu, since = os.clock(), tries = 0,
+		renamedTo = renamed and renamed.filename or nil }
 	retrying = r
 	armRetry(r)
 	if retrying == r and missed.filename ~= "autosave" then
@@ -558,7 +559,7 @@ local function checkSaveReached()
 		#handlers > 0 and table.concat(handlers, "; ") or "(MWSE's event table could not be read)")
 	logMsg("[mwsaveguard] Save swallowed by another mod: file='%s' (requested name; renamers reached: %s) (handlers: %s)",
 		asked, renamers, #handlers > 0 and table.concat(handlers, "; ") or "?")
-	startRetry(missed)
+	startRetry(missed, renamed)
 end
 
 expectSave = function(e)
@@ -569,6 +570,12 @@ expectSave = function(e)
 	if not ok then awaitingSave = nil end
 end
 
+-- the same save file, ignoring case and a trailing .ess
+local function sameSave(a, b)
+	if type(a) ~= "string" or type(b) ~= "string" or a == "" or b == "" then return false end
+	return (a:lower():gsub("%.ess$", "")) == (b:lower():gsub("%.ess$", ""))
+end
+
 local function onSaved(e)
 	logMsg(
 		"[mwsaveguard] Save completed: file='%s', name='%s'",
@@ -576,7 +583,10 @@ local function onSaved(e)
 		tostring(e.name)
 	)
 	local r = retrying
-	if r then
+	-- only our own retry, or the very save being retried (as asked or as a renamer left it), ends the retry;
+	-- an unrelated save (an autosave in between) leaves it armed
+	if r and ((isExecutingDeferredSave and r.tries > 0) or sameSave(e.filename, r.filename)
+		or sameSave(e.filename, r.renamedTo)) then
 		stopRetry()
 		if isExecutingDeferredSave and r.tries > 0 then
 			logMsg("[mwsaveguard] The save went through on try %d.", r.tries)

@@ -85,6 +85,11 @@ Rules (thresholds come from MWSE\\config\\mwguard.json when it exists - the same
      from tes3.iterateObjects / nonDynamicData in the same file) -> drawn 100 at a time, with a "show
      the next" entry; a loop body with break / return / goto / ... stays a report                    fix
   M1 an enterFrame handler (it also fires in menus) with no UI work -> returns in menu mode            fix
+  HK1 a keyDown / keyUp / mouseButtonDown / mouseButtonUp / mouseWheel handler that does world work (tes3.*
+     queries and actions: teleports, spawns, closest-reference searches...) with no menu guard, so a key
+     pressed in a menu or the MCM (binding a key) runs it -> returns in menu mode. Left alone: a handler
+     that already checks menuMode, one that does menu work or binds keys, and one that also serves
+     other events                                                                                    fix
   S1 tes3.getSoundPlaying{ reference = <not the player> }: on a non-actor the engine can say "not
      playing" while a loop plays, so a restart on that answer repeats (mwsoundguard caps it)          report
   V1 number * vector, number + vector, number - vector (MWSE binds these with the vector first, so the
@@ -342,6 +347,22 @@ MESSAGE_EVENTS = {"damage", "damaged", "damageHandToHand", "damagedHandToHand", 
 TEXT_ELEMENT_CREATORS = {"createLabel", "createBlock"}
 SELF_TIMED = {"os.clock", "os.time", "tes3.getSimulationTimestamp", "mwse.simulateTimers.clock",
               "mwse.realTimers.clock", "tes3.getRealTimestamp"}
+# HK1: the input events that still fire while a menu or the MCM is open (a key pressed to bind it in the MCM,
+# a click or a wheel turn in any menu). mouseAxis is per-frame: G2/M1 territory, not a hotkey.
+HOTKEY_EVENTS = ("keyDown", "keyUp", "mouseButtonDown", "mouseButtonUp", "mouseWheel")
+# HK1: tes3 calls that read no world state and change none (a handler making only these, and log or math calls, is
+# harmless in a menu and is left alone; any other tes3.* call is world work)
+HK_HARMLESS = frozenset({
+    "tes3.messageBox", "tes3.playSound", "tes3.getSound", "tes3.getObject", "tes3.getGlobal", "tes3.menuMode",
+    "tes3.isInitialized", "tes3.findGMST", "tes3.getSkill", "tes3.getFaction", "tes3.getScript",
+    "tes3.isModActive", "tes3.isLuaModActive", "tes3.getInputBinding", "tes3.isKeyEqual", "tes3.getSimulationTimestamp",
+    "tes3.getRealTimestamp", "tes3.getDaysInMonth", "tes3.getCumulativeDaysForMonth", "tes3.getLegacyScriptRunning",
+    "tes3.getRegion", "tes3.getCell", "tes3.getDataHandler", "tes3.getWorldController", "tes3.getMobilePlayer"})
+# HK1: evidence that a hotkey handler is about menus or key binding (any mention in the handler or what it calls,
+# comments aside): such a handler is meant to run in a menu and is never guarded
+HK_MENU_PURPOSE = re.compile(r"(?i)menu|tes3ui|binder|rebind|keybind|awaitinginput|listening\s*for|acquireTextInput|"
+                             r"updateLayout|createBlock|createLabel|createButton|findChild|\.visible|buttons\s*=")
+HK_GUARD = re.compile(r"\btes3(ui)?\.menuMode\s*\(|\btes3\.onMainMenu\s*\(|\btes3ui\.getMenuOnTop\s*\(")
 QUERIES = {
     "tes3.getGlobal", "tes3.getJournalIndex", "tes3.getItemCount", "tes3.getPlayerCell", "tes3.getCurrentWeather",
     "tes3.getPlayerTarget", "tes3.getCurrentAIPackageId", "tes3.isAffectedBy", "tes3.hasOwnershipAccess",
@@ -406,8 +427,9 @@ REF_FIELDS = {"reference", "target", "mobile", "attacker", "attackerReference", 
               "targetReference", "targetMobile", "actor", "current", "previous"}
 NON_ACTOR_TYPES = {"activator", "alchemy", "ammunition", "apparatus", "armor", "book", "clothing", "container",
                    "door", "ingredient", "light", "lockpick", "miscItem", "probe", "repairItem", "static", "weapon"}
-RULES_REV = 8                  # bump when a rule changes, so cached findings are worked out again
+RULES_REV = 9                  # bump when a rule changes, so cached findings are worked out again
                                # (6: the I1 image-path rule is gone: icons and textures stay as the mod ships them)
+                               # (9: HK1, the hotkey menu guard)
 # console-only commands; replacement suggestions follow the guide's table where it has one
 CONSOLE_ONLY = {"togglepov": "tes3.togglePOV() (or tes3.force1stPerson() / tes3.force3rdPerson())",
                 "tcl": "console only (no script command)", "tai": "console only (no script command)",
@@ -1008,7 +1030,7 @@ class FileAnalysis:
         for r in (self.r_priority, self.r_per_frame, self.r_timers, self.r_one_shot, self.r_data_guard,
                   self.r_keycode, self.r_lookups, self.r_event_fields, self.r_object_fields, self.r_cell_region, self.r_event_mobile, self.r_destroy, self.r_console, self.r_info_filter, self.r_reregister,
                   self.r_reload_timers, self.r_globals, self.r_toplevel, self.r_loops, self.r_logger_level,
-                  self.r_log_triggers, self.r_loggers, self.r_save_safe, self.r_while_caps, self.r_ui_lists, self.r_menu_exit,
+                  self.r_log_triggers, self.r_loggers, self.r_save_safe, self.r_while_caps, self.r_ui_lists, self.r_menu_exit, self.r_hotkey_menu,
                   self.r_vector_order, self.r_sound_query, self.r_frequent_lookups,
                   self.r_timer_refs, self.r_ref_data_modified, self.r_message_repeat, self.r_text_rewrite,
                   self.r_split_calls, self.r_log_concat):
@@ -1434,6 +1456,67 @@ class FileAnalysis:
             self.add("M1", c, f"enterFrame handler {name} also runs while a menu is open"
                      + (f" (calls {self.text(opaque[0].func)[:30]}, which may do UI work)" if opaque else ""),
                      "return in menu mode", "medium" if opaque else "high", [(fn.params_end, fn.params_end, " if tes3.menuMode() then return end", (0, 0))])
+
+    def hotkey_verdict(self, fn):
+        """HK1's decision for one handler function: (verdict, detail). Verdicts: 'high' / 'medium' (patch it; detail
+        is what it calls), or the reason it is left alone: 'mcm-file', 'other-event', 'guarded' (it already
+        returns in menu mode, or checks the menu state somewhere), 'menu-work' (detail: the word that shows it
+        works with menus or key binding), 'harmless' (nothing a menu could hurt)."""
+        if re.search(r"(?:^|/)mcm(?:[/.]|[^/]*\.lua$)", self.rel.lower().replace("\\", "/")):
+            return "mcm-file", ""
+        if self.events_of_function(fn) - set(HOTKEY_EVENTS):
+            return "other-event", ", ".join(sorted(self.events_of_function(fn) - set(HOTKEY_EVENTS)))
+        if self.menu_guarded(fn):
+            return "guarded", "leading return"
+        funcs = self.closure(fn)
+        body = re.sub(r"--[^\n]*", "", "".join(self.text(g.body) for g in funcs))
+        body = body.replace("tes3ui.showNotifyMenu", "notify")      # a corner message, like tes3.messageBox: not menu work
+        m = HK_GUARD.search(body)
+        if m:
+            return "guarded", m.group(0).rstrip(" (")
+        m = HK_MENU_PURPOSE.search(body)
+        if m:
+            return "menu-work", m.group(0)
+        known = ("string.", "math.", "table.", "os.", "event.", "timer.", "mwse.", "tes3.", "tes3ui.")
+        world, opaque = [], []
+        for g in funcs:
+            for x in L.walk(g.body):
+                if x.kind == "Call":
+                    d = L.dotted(x.func) or ""
+                    if d.startswith("tes3.") and d not in HK_HARMLESS:
+                        world.append(d)
+                    elif not (d.startswith(known) or d in LOGS or d in QUERIES or self.func_of(x.func)):
+                        opaque.append(d or self.text(x.func)[:30])
+                elif x.kind == "Method" and x.name not in SAFE_METHODS and x.name not in LOG_METHODS:
+                    opaque.append(":" + x.name)
+        if world:
+            return "high", ", ".join(sorted(set(world))[:2])
+        if opaque:
+            return "medium", ", ".join(sorted(set(opaque))[:2])
+        return "harmless", ""
+
+    def r_hotkey_menu(self):
+        """HK1: a keyDown / keyUp / mouseButton / mouseWheel handler that does world work (any tes3.* call that is
+        not a plain read; or code luafix can't see: medium) and never asks whether a menu is open. Keyboard and
+        mouse events fire in menu mode too, so a key pressed to bind it in a mod's MCM runs the hotkey in the
+        middle of the menu (Abot's Smart Intervention, Shift+Z: tes3.findClosestExteriorReferenceOfObject
+        access-violated, MWSE.log 2026-12-06). The fix is a return at the top of the handler in menu mode.
+        Left alone (hotkey_verdict): a handler already checking menuMode (or leading with the guard, so a second
+        run adds nothing), one that works with menus or key binding (a hotkey meant to act inside a menu), a file
+        of an MCM, one whose function also serves a non-input event, and one that does nothing a menu could hurt."""
+        seen = set()
+        for c, ev, fn, harg, _opts in self.registrations:
+            if ev not in HOTKEY_EVENTS or fn is None or id(fn) in seen:
+                continue
+            seen.add(id(fn))
+            verdict, calls = self.hotkey_verdict(fn)
+            if verdict not in ("high", "medium"):
+                continue
+            name = harg.id if harg.kind == "Name" else "(inline function)"
+            self.add("HK1", c, f"{ev} handler {name} runs while a menu or the MCM is open (pressing a key to bind it "
+                     f"in an MCM fires it; it calls {calls})",
+                     "return in menu mode", verdict,
+                     [(fn.params_end, fn.params_end, " if tes3ui.menuMode() then return end", (0, 0))])
 
     def vector_evidence(self, n, depth=0):
         """'high' / 'medium' when n is known to be a vector (MWSE's docs give it a vector type, or it's a local
@@ -4889,7 +4972,7 @@ def check_paths(paths, cfg, include_own=False, checker=None, level="high", data_
             try:
                 st = os.stat(p)
             except OSError as e:
-                ent["error"] = str(e)
+                ent["error"] = f"could not be read: {e}"
                 continue
             ckey = "luafix2:" + os.path.normcase(os.path.abspath(p))
             if cache is not None and (mroot, key) not in kb_only:     # a cached finding has no edits to patch with
@@ -4904,8 +4987,12 @@ def check_paths(paths, cfg, include_own=False, checker=None, level="high", data_
                                shim_state=hit["ss"],
                                findings=[Finding(f, edits=[], needs=set(f.get("needs", []))) for f in hit["f"]])
                     continue
-            with open(p, "rb") as f:
-                b = f.read()
+            try:
+                with open(p, "rb") as f:
+                    b = f.read()
+            except OSError as e:
+                ent["error"] = f"could not be read: {e}"
+                continue
             ent["sha"] = sha(b)
             try:
                 raw = b.decode("latin-1")
@@ -4917,10 +5004,12 @@ def check_paths(paths, cfg, include_own=False, checker=None, level="high", data_
                            shim_state=a.shim_state,
                            mcalls=a.module_calls(), mfields=a.module_fields(), tstart=tstart, treg=sorted(treg),
                            loads=a.load_refs(), etrig=a.event_triggers())
+            except UnicodeDecodeError as e:
+                ent["error"] = f"decode error: {e}"
             except L.LuaSyntaxError as e:
-                ent["error"] = f"can't be parsed ({e}); left alone"
+                ent["error"] = f"parse error: {e}"
             except RecursionError:
-                ent["error"] = "too deeply nested to analyse; left alone"
+                ent["error"] = "too deeply nested to analyse"
             if cache is not None:
                 cache.put(ckey, ah.stamp_of(st), {
                     "cfg": ch, "err": ent["error"], "logs": ent["logs"], "req": ent["requires"], "sha": ent["sha"],
@@ -5005,13 +5094,23 @@ def check_paths(paths, cfg, include_own=False, checker=None, level="high", data_
                 continue
             a = analyses.get(p)
             if a is None:                              # from the cache: read it again to build the patch
-                with open(p, "rb") as fh:
-                    b = fh.read()
+                try:
+                    with open(p, "rb") as fh:
+                        b = fh.read()
+                except OSError as e:
+                    ent["error"] = f"could not be read: {e}"
+                    continue
                 ent["sha"] = sha(b)
                 try:
                     a = _analyse(unbrand(b.decode("latin-1")), key, rel, cfg)
-                except (L.LuaSyntaxError, RecursionError) as e:
-                    ent["error"] = f"can't be parsed ({e}); left alone"
+                except UnicodeDecodeError as e:
+                    ent["error"] = f"decode error: {e}"
+                    continue
+                except L.LuaSyntaxError as e:
+                    ent["error"] = f"parse error: {e}"
+                    continue
+                except RecursionError:
+                    ent["error"] = "too deeply nested to analyse"
                     continue
                 # F1 is decided per mod above (shim or not, and the fix text naming the budgets, the log and why):
                 # the fresh analysis only has the analyser's defaults ("log shim"), so each F1 finding takes the
@@ -5461,11 +5560,9 @@ def format_report(rep, show_info=False, indent="  ", done=None, refused=None):
         for f in e["findings"]:
             counts[(f["rule"], f["conf"])] = counts.get((f["rule"], f["conf"]), 0) + 1
         fs = [f for f in e["findings"] if show_info or f["conf"] not in ("info",)]
-        if not fs and not e["error"] and not e.get("patch"):
+        if not fs and not e.get("patch"):
             continue
         lines.append(f"{indent}lua {e['rel']}")
-        if e["error"]:
-            lines.append(f"{indent}    ! {e['error']}")
         for f in sorted(fs, key=lambda f: (CONF_ORDER.get(f["conf"], 9), f["line"])):
             label = f"{known_label(f['rule'])} {f['rule']}:" if known_label(f["rule"]) else f"{f['rule']} {f['conf']:<11}"
             lines.append(f"{indent}    {label} line {f['line']}: {f['what']}"
@@ -5476,7 +5573,25 @@ def format_report(rep, show_info=False, indent="  ", done=None, refused=None):
                                                f"[{sha(pt['text'].encode('latin-1'))[:8]}]" if pt["ok"]
                                                else f"NOT patched: {pt['why']}"))
     lines += dead_lines(rep, indent)
+    lines += unparsed_lines(rep, indent)
     return lines, counts
+
+
+def unparsed_entries(rep):
+    """(rel, reason) for every Lua file that could not be read, decoded or parsed, in report order.
+    rel is the path relative to the MWSE mods (or core) root the file was found under."""
+    return [(e["rel"], e["error"]) for p, e in sorted(rep.files.items(),
+             key=lambda x: (x[1]["mod"].lower(), x[1]["rel"].lower())) if e.get("error")]
+
+
+def unparsed_lines(rep, indent="  "):
+    """A section after the findings (and after unreferenced files), or nothing when every file parsed."""
+    got = unparsed_entries(rep)
+    if not got:
+        return []
+    out = [f"{indent}could not be parsed ({len(got)}):"]
+    out += [f"{indent}  {rel}: {reason}" for rel, reason in got]
+    return out
 
 
 def dead_lines(rep, indent="  "):
@@ -5497,11 +5612,9 @@ def _format_applied(rep, show_info, indent, done, refused):
             counts[(f["rule"], f["conf"])] = counts.get((f["rule"], f["conf"]), 0) + 1
         fs = [f for f in e["findings"] if show_info or f["conf"] not in ("info",)]
         pt = e.get("patch")
-        if not fs and not e["error"] and not pt:
+        if not fs and not pt:
             continue
         lines.append(f"{indent}lua {e['rel']}")
-        if e["error"]:
-            lines.append(f"{indent}    ! {e['error']}")
         for f in sorted(fs, key=lambda f: (CONF_ORDER.get(f["conf"], 9), f["line"])):
             label = f"{known_label(f['rule'])} {f['rule']}:" if known_label(f["rule"]) else f"{f['rule']}"
             lines.append(f"{indent}    {finding_status(f, pt, p in done)}: {label} line {f['line']}: {f['what']}"
@@ -5511,6 +5624,7 @@ def _format_applied(rep, show_info, indent, done, refused):
             lines.append(f"{indent}    => " + (f"PATCHED ({', '.join(pt['rules'])}) [{sha(pt['text'].encode('latin-1'))[:8]}]"
                                                if p in done else f"NOT PATCHED: {why}"))
     lines += dead_lines(rep, indent)
+    lines += unparsed_lines(rep, indent)
     return lines, counts
 
 
@@ -5954,8 +6068,10 @@ def _main_staged(args, staged):
     write_known_bug_report(rep)
     lines, counts = format_report(rep, args.all)
     n_ok = sum(1 for e in rep.files.values() if e.get("patch") and e["patch"]["ok"])
+    n_err = sum(1 for e in rep.files.values() if e.get("error"))
     head = [f"mwdialog_luafix plan, {time.strftime('%Y-%m-%d %H:%M')}: {len(rep.files)} Lua file(s) checked, "
-            f"{n_ok} to patch, {len(rep.skipped)} left alone (MWSE's own code / your mods)"] + summary_lines(counts)
+            f"{n_ok} to patch, {len(rep.skipped)} left alone (MWSE's own code / your mods), "
+            f"{n_err} could not be parsed"] + summary_lines(counts)
     fresh = "\n".join(head + lines) + "\n"
     if args.apply:                                # enact only the plan that was reviewed
         added, removed = PF.compare(reviewed, fresh)
@@ -6018,11 +6134,16 @@ def diff_lines(rep):
 
 
 def report_json(rep):
-    return {p: {"rel": e["rel"], "mod": e["mod"], "error": e["error"],
-                "findings": [{k: (sorted(v) if isinstance(v, set) else v) for k, v in x.items() if k != "edits"}
-                             for x in e["findings"]],
-                "patch": ({k: v for k, v in e["patch"].items() if k != "text"} if e.get("patch") else None)}
-            for p, e in rep.files.items()}
+    """Findings by file path, plus the collected unparsed list (the same files, after the findings in the text)."""
+    return {
+        "files": {p: {"rel": e["rel"], "mod": e["mod"], "error": e["error"],
+                      "findings": [{k: (sorted(v) if isinstance(v, set) else v)
+                                    for k, v in x.items() if k != "edits"}
+                                   for x in e["findings"]],
+                      "patch": ({k: v for k, v in e["patch"].items() if k != "text"} if e.get("patch") else None)}
+                  for p, e in rep.files.items()},
+        "unparsed": [{"rel": rel, "reason": reason} for rel, reason in unparsed_entries(rep)],
+    }
 
 
 if __name__ == "__main__":

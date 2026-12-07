@@ -2,7 +2,7 @@ local logInfo = require("suitelog").info
 -- An item with a script gets its own item data in the world, and a carried item with item data never stacks.
 -- When the script has no variables (Bitter and Blighted's empty vials only disable themselves once the mine is
 -- fixed), that data holds nothing: here it is dropped from carried items so they stack. Data with anything in it
--- (a soul, wear, charge, an owner, Lua data) is kept. Checked on load, after a pickup and when a menu closes.
+-- (a soul, wear, charge, a partly burned light, an owner, Lua or temporary Lua data) is kept. Checked on load, after a pickup and when a menu closes.
 -- No mod's files are edited. By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
@@ -18,8 +18,15 @@ local function holdsNothing(item, data)
     if data.soul or data.owner then return false end
     if item.maxCondition and data.condition and data.condition < item.maxCondition then return false end
     if item.enchantment and data.charge and data.charge < (item.enchantment.maxCharge or 0) then return false end
-    local ok, lua = pcall(function() return data.data end)
-    return not (ok and type(lua) == "table" and next(lua) ~= nil)
+    -- a light's burn time left: removing the data would refill it
+    local okT, left = pcall(function() return data.timeLeft end)
+    local okM, full = pcall(function() return item.time end)
+    if okT and type(left) == "number" and okM and type(full) == "number" and left < full then return false end
+    for _, key in ipairs({ "data", "tempData" }) do
+        local ok, lua = pcall(function() return data[key] end)
+        if ok and type(lua) == "table" and next(lua) ~= nil then return false end
+    end
+    return true
 end
 
 -- Returns how many item data were dropped.

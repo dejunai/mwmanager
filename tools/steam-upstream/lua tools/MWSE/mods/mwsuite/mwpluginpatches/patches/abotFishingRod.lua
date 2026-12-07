@@ -9,15 +9,17 @@ local logInfo = require("suitelog").info
 -- in it: the player activating a pole in the world (one-shot next-frame timer), a container or contents menu
 -- closing, leaving or entering menu mode (barter, companion share, inventory), a dialogue result that runs
 -- AddItem, a cell change, and loading a save (which also covers poles already carried). Nothing runs per frame.
--- Only a rise in the pole count since the previous look counts as a pole the player just got, except on the
--- first look after a load, when every pole counts.
+-- Only a rise in the pole count since the previous look counts as a pole the player just got. On the first look
+-- after a load every pole counts, except the ones held back for Cyr_Main.esm (below).
 --   * One rod only: Abot's rod script refuses a second rod, so one pole becomes a rod only when the player has
 --     no rod; the rest of the stack stays poles.
 --   * Never swapped: AF_galyn_fishing_pole, TR_m4_q_grumpole, PC_m1_Anv_WorkOrc_Pole, AM_FishingPole.
 --   * Cyr_Main.esm: nothing is swapped while the player is in a Cyr_Main.esm cell, or when the pole came from a
---     reference, container or NPC that Cyr_Main.esm placed (the Anvil quests ask for the plain pole). The pole
---     count is still noted, so such a pole stays a pole when the player leaves.
---   * An equipped pole's rod is equipped; the stolen mark and any item owner of the pole go on to the rod.
+--     reference, container or NPC that Cyr_Main.esm placed (the Anvil quests ask for the plain pole). How many
+--     poles were held back this way is kept in the save (tes3.player.data.mwpp_cyrPoles), so such a pole stays a
+--     pole when the player leaves and after a reload. The count only goes down when the player has fewer poles.
+--   * The stolen mark and any item owner of the pole go on to the rod. If adding the rod fails or throws, the
+--     pole is put back with its item data.
 --   * Not during character creation. A guard keeps the patch's own remove and add from running it again.
 -- No mod's files are edited and nothing in the plugins is changed. By MW Conflict Tools Team.
 
@@ -124,35 +126,57 @@ local function look(player, rod)
     return poles, counts, rods
 end
 
-local function wasEquipped(player, item)
-    local ok, eq = pcall(tes3.getEquippedItem, { actor = player, objectType = get(item, "objectType") })
-    return ok and eq ~= nil and get(eq, "object") == item
+--- how many copies in a stack carry item data (0 when none or unreadable)
+local function dataCount(stack)
+    local vars = get(stack, "variables")
+    if vars == nil then return 0 end
+    local ok, n = pcall(function()
+        local c = 0
+        for _ in pairs(vars) do c = c + 1 end
+        return c
+    end)
+    if ok then return n end
+    return 0
+end
+
+--- the persistent table of held-back Cyr_Main.esm poles (lower-case pole id -> count), created on demand
+function this.protectedPoles(player)
+    local data = get(player, "data")
+    if type(data) ~= "table" then return {} end
+    if type(data.mwpp_cyrPoles) ~= "table" then data.mwpp_cyrPoles = {} end
+    return data.mwpp_cyrPoles
+end
+
+local function putBack(player, pole, data)
+    pcall(tes3.addItem, { reference = player, item = pole, itemData = data, count = 1, playSound = false,
+        updateGUI = false })
+    pcall(tes3ui.forcePlayerInventoryUpdate)
 end
 
 --- One pole becomes one rod. Returns true when it did; on any failure the pole is put back.
 local function swapOne(player, rod, entry)
     local pole = entry.item
-    local equipped = wasEquipped(player, pole)
     local isStolen, stolenFrom = false, nil
     local okS, a, b = pcall(tes3.getItemIsStolen, { item = pole })
     if okS then isStolen, stolenFrom = a, b end
 
+    -- tes3.removeItem takes copies without item data first. When every copy carries item data, name the copy
+    -- to remove, and read its owner before it is gone.
     local data = nil
-    local removed = tes3.removeItem({ reference = player, item = pole, count = 1, playSound = false, updateGUI = false })
-    if (removed or 0) < 1 then
+    local count = get(entry.stack, "count") or 0
+    if dataCount(entry.stack) >= count then
         data = firstData(entry.stack)
         if data == nil then return false end
-        removed = tes3.removeItem({ reference = player, item = pole, itemData = data, count = 1, playSound = false,
-            updateGUI = false })
-        if (removed or 0) < 1 then return false end
     end
     local owner, requirement = get(data, "owner"), get(data, "requirement")
+    local okR, removed = pcall(tes3.removeItem, { reference = player, item = pole, itemData = data, count = 1,
+        playSound = false, updateGUI = false })
+    if not okR or (removed or 0) < 1 then return false end
 
-    local added = tes3.addItem({ reference = player, item = rod, count = 1, playSound = false, updateGUI = false })
-    if (added or 0) < 1 then
-        tes3.addItem({ reference = player, item = pole, itemData = data, count = 1, playSound = false,
-            updateGUI = false })
-        tes3ui.forcePlayerInventoryUpdate()
+    local okA, added = pcall(tes3.addItem, { reference = player, item = rod, count = 1, playSound = false,
+        updateGUI = false })
+    if not okA or (added or 0) < 1 then
+        putBack(player, pole, data)
         return false
     end
 
@@ -169,25 +193,40 @@ local function swapOne(player, rod, entry)
         end
     end
     tes3ui.forcePlayerInventoryUpdate()
-    if equipped then
-        pcall(function() tes3.mobilePlayer:equip({ item = rod, playSound = false }) end)
-    end
     return true
 end
 
 local function run(player, rod)
     local poles, counts, rods = look(player, rod)
     local cyr = lastCyr or inCyrodiilCell()
+    local held = this.protectedPoles(player)
+    local function base(key)
+        if snapshot then return snapshot[key] or 0 end
+        return held[key] or 0
+    end
     local swapped = 0
-    if rods == 0 and not cyr then
+    if cyr then
+        for key, n in pairs(counts) do
+            local rise = n - base(key)
+            if rise > 0 then held[key] = (held[key] or 0) + rise end
+        end
+    elseif rods == 0 then
         for _, entry in ipairs(poles) do
-            local rise = counts[entry.key] - ((snapshot and snapshot[entry.key]) or 0)
+            local rise = counts[entry.key] - base(entry.key)
             if rise > 0 and swapOne(player, rod, entry) then
                 counts[entry.key] = counts[entry.key] - 1
                 swapped = 1
                 logInfo("[mwpluginpatches] Abot's Water Life: a fishing pole (%s) became the fishing rod.", entry.item.id)
                 break
             end
+        end
+    end
+    for key, n in pairs(held) do
+        local have = counts[key] or 0
+        if type(n) ~= "number" or have <= 0 then
+            held[key] = nil
+        elseif n > have then
+            held[key] = have
         end
     end
     snapshot = counts

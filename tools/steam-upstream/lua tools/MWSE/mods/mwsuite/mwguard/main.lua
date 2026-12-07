@@ -23,8 +23,8 @@
        wrapped once, as mwguard loads (before other mods). The style is logTimestampMode (default
        "wallclock"): wall clock ("[17:42:33] ") or "elapsed" whole seconds since start ("[000042] ",
        six digits; the width stays fixed until 999999 s, about 11.5 days, then the number grows).
-       Nothing else about a line changes. The Mod Config menu is "Guard & Hang Watch", shared with
-       mwhangwatch.
+       Nothing else about a line changes. The settings are on the Memory & Hang Log page of the
+       "Guard & Hang Watch" Mod Config menu, shared with mwhangwatch (not on the Lua Profiler page).
 ]]
 
 local logInfo = require("suitelog").info
@@ -45,7 +45,8 @@ local defaults = {
         "mwguard", "mwcriminal", "mwcompanions", "mwhangwatch", "mwfloatfix", "mwstranded", "mwcollide",
         "mwperformers", "mwinfoloop", "mwsoundguard", "mwscriptfix", "mwsaveguard", "mwwarnsuppression",
         "mwpersonaleffects", "mwpluginpatches", "mwconsole", "mwmouseguard",
-        "mwteleportguard", "mwexitguard", "mwcustomclasspersistence", "mwquicktoggle", "mwdialogtrace"
+        "mwteleportguard", "mwexitguard", "mwcustomclasspersistence", "mwquicktoggle", "mwdialogtrace",
+        "mwmanagermenu", "mwsuite"
     },
     perFrameHints = {
         "e%.delta", "camera", "velocity", "orientation", "position%s*=", "rotation", "animat",
@@ -481,7 +482,9 @@ event.register(tes3.event.modConfigReady, function()
             .. "The hang log writes what the game is doing to Data Files\\MWSE\\logs\\mwhangwatch.log, "
             .. "so a freeze, slowdown or sound problem can be tracked down.\n\n"
             .. "Memory tools work even with the hang log off. Hang log changes apply right away. "
-            .. "The hang log starts fresh each time the game starts.",
+            .. "The hang log starts fresh each time the game starts.\n\n"
+            .. "Timestamp MWSE.log Lines prefixes every MWSE.log line with a time. That setting is for "
+            .. "MWSE.log, not the Lua profiler.",
     })
     local memory = page1:createCategory("Memory")
     memory:createOnOffButton({
@@ -497,6 +500,29 @@ event.register(tes3.event.modConfigReady, function()
     if hang and hang.addHangLog and hang.config then
         hang.addHangLog(page1)
     end
+
+    local mwselog = page1:createCategory("MWSE.log")
+    mwselog:createOnOffButton({
+        label = "Timestamp MWSE.log Lines",
+        description = "Prefixes every MWSE.log line with a timestamp. This is for the game's MWSE.log, "
+            .. "not the Lua profiler. Off until you turn it on. Restart the game after turning this on "
+            .. "or off.\n\n"
+            .. "The style is set below: wall clock ([17:42:33]) or whole seconds since launch ([000042]).",
+        variable = mwse.mcm.createTableVariable({ id = "EnableLogTimestamps", table = config }),
+    })
+    mwselog:createDropdown({
+        label = "MWSE.log Timestamp Style",
+        description = "Wall clock writes the time of day, as [17:42:33]. Seconds since launch writes whole seconds "
+            .. "since the game started, zero-padded to six digits ([000042]); the width stays fixed until "
+            .. "999999 seconds (about 11.5 days), then the number grows.\n\n"
+            .. "If timestamps are already on, a change of style applies to the next log line. Turning timestamps "
+            .. "on or off still needs a restart.",
+        options = {
+            { label = "Wall clock", value = "wallclock" },
+            { label = "Seconds since launch", value = "elapsed" },
+        },
+        variable = mwse.mcm.createTableVariable({ id = "logTimestampMode", table = config }),
+    })
 
     local page2 = template:createSideBarPage({
         label = "Lua Profiler",
@@ -536,26 +562,6 @@ event.register(tes3.event.modConfigReady, function()
         label = "Log slow-handler notices",
         description = "Also writes a short note to MWSE\\logs\\mwsuite.log whenever a slow mod is found.",
         variable = mwse.mcm.createTableVariable({ id = "logNoticeToMWSE", table = config }),
-    })
-    page2:createOnOffButton({
-        label = "Enable timestamps",
-        description = "Prefixes every MWSE.log line with a timestamp. Off until you turn it on. Restart the game "
-            .. "after turning this on or off.\n\n"
-            .. "The style is set below: wall clock ([17:42:33]) or whole seconds since launch ([000042]).",
-        variable = mwse.mcm.createTableVariable({ id = "EnableLogTimestamps", table = config }),
-    })
-    page2:createDropdown({
-        label = "Timestamp style",
-        description = "Wall clock writes the time of day, as [17:42:33]. Seconds since launch writes whole seconds "
-            .. "since the game started, zero-padded to six digits ([000042]); the width stays fixed until "
-            .. "999999 seconds (about 11.5 days), then the number grows.\n\n"
-            .. "If timestamps are already on, a change of style applies to the next log line. Turning timestamps "
-            .. "on or off still needs a restart.",
-        options = {
-            { label = "Wall clock", value = "wallclock" },
-            { label = "Seconds since launch", value = "elapsed" },
-        },
-        variable = mwse.mcm.createTableVariable({ id = "logTimestampMode", table = config }),
     })
     template:register()
 end)

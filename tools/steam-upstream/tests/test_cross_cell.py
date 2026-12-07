@@ -232,7 +232,7 @@ def test_moves_and_unmove_exclude_each_other(tmp_path, capsys):
 
 def test_all_and_full_include_moves():
     assert "--cross-cell-moves" in m.INCLUDES["--all"] and "--cross-cell-moves" in m.INCLUDES["--full"]
-    assert '["--fix", "--multipatch", "--cross-cell-moves"]' in inspect.getsource(m.run_full)
+    assert '["--fix", "--multipatch", "--cross-cell-moves"]' in inspect.getsource(m.full_steps)
     args = m.parse_check_argv(["x", "--all"], m.check_parser())
     for flag in m.INCLUDES["--all"]:                                      # as main() expands --all
         setattr(args, flag[2:].replace("-", "_"), True)

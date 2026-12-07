@@ -226,3 +226,11 @@ assert(nameField.data.checkDisabled() and codeField.data.checkDisabled() and sav
 config.userScripts.on = true
 assert(not nameField.data.checkDisabled() and not save.data.checkDisabled())
 ''')
+
+
+def test_the_toggle_keys_are_called_console_macros_not_quick_keys():
+    # Dej: "enable quick keys" is easily confused with Morrowind's quick keys; the config key stays "toggles"
+    src = (Path(__file__).resolve().parents[1] / "lua tools" / "MWSE" / "mods" / "mwsuite" / "mwconsole" / "mcm.lua").read_text(encoding="utf-8")
+    assert 'createCategory("Console Macros")' in src and 'label = "Console Macros"' in src
+    assert "Quick toggle keys" not in src
+    assert 'variable = var(config.toggles, "on")' in src

@@ -449,12 +449,17 @@ end
 -- ---------------------------------------------------------------- fail-open wrapper
 local registered = false
 local onSound
+local summaryTimer = nil                -- the once-a-minute summary (started below); turned off with the guard
 
 local function disableSelf(err)
     if registered then
         pcall(event.unregister, tes3.event.addSound, onSound, { priority = -100 })
         pcall(event.unregister, tes3.event.addTempSound, onSound, { priority = -100 })
         registered = false
+    end
+    if summaryTimer then
+        pcall(function() summaryTimer:cancel() end)
+        summaryTimer = nil
     end
     pcall(mwse.log, "[mwsoundguard] turned itself off after repeated errors; last: %s", tostring(err))
 end
@@ -488,7 +493,6 @@ local function reset()
     refs = setmetatable({}, { __mode = "k" })
 end
 
-local summaryTimer = nil
 
 local function startSummaryTimer()
     if summaryTimer then

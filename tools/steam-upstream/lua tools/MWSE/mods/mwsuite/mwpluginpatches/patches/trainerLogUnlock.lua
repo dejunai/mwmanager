@@ -190,13 +190,14 @@ local function onInfoFilter(e)
             local key = tostring(base and base.id) .. tostring(refusalId(refusal) or "noreply")
             if not reported[key] then
                 reported[key] = true
-                local src, excerpt = "the training service", "refused"
+                -- never read the refusal's text: that raises infoGetText, and other mods' handlers (Hide the Skooma) act on it
+                local src, rid = "the training service", "refused"
                 if type(refusal) == "table" or type(refusal) == "userdata" then
                     src = tostring(refusal.sourceMod)
-                    excerpt = tostring(refusal.text):sub(1, 60)
+                    rid = tostring(refusalId(refusal) or "?")
                 end
-                logInfo("[mwpluginpatches] Trainer Log: %s's training topics are hidden: a refusal from %s passes (\"%s\").",
-                    tostring(base and base.id), src, excerpt)
+                logInfo("[mwpluginpatches] Trainer Log: %s's training topics are hidden: a refusal from %s passes (info %s).",
+                    tostring(base and base.id), src, rid)
             end
         end
     end

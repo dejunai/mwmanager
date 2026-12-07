@@ -122,6 +122,36 @@ print("OK")
 
 
 @need_lua
+def test_an_unrelated_save_does_not_cancel_the_retry(tmp_path):
+    # L8: only our own retry, or the save being retried, ends it; an autosave that goes through in between does not
+    run(tmp_path, SAVEGUARD + RETRY + r'''
+holding = false
+local holdQuick = true
+event.register("save", function(e) if holdQuick and e.filename == "quiksave" then return false end end, { priority = 9146 })
+press("quiksave")
+assert(#timers == 1, "a retry is waiting")
+local e = event.trigger("save", { filename = "autosave", name = "Autosave" })
+assert(not e.block)
+event.trigger("saved", { filename = "autosave", name = "Autosave" })
+nextFrame()
+assert(#timers == 1 and not timers[1].cancelled, "the quicksave retry is still armed")
+CLOCK = 101
+holdQuick = false
+tick(); nextFrame()
+assert(boxes[#boxes] == "mwsaveguard: saved.", tostring(boxes[#boxes]))
+assert(#timers == 0, "nothing left to retry")
+-- the save being retried, written some other way (same name, other case, with .ess), also ends it
+holdQuick = true
+press("quiksave")
+assert(#timers == 1)
+event.trigger("saved", { filename = "QuikSave.ess", name = "Quicksave" })
+assert(timers[1].cancelled, "the same save going through ends the retry")
+print("OK")
+''')
+    assert "The save went through on try 1." in own_log(tmp_path, "mwsaveguard.log")
+
+
+@need_lua
 def test_a_save_that_stays_held_back_is_given_up_with_a_message(tmp_path):
     run(tmp_path, SAVEGUARD + RETRY + r'''
 press("quiksave")

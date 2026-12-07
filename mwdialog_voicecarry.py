@@ -40,6 +40,8 @@ from mwdialog_tes3 import (  # noqa: E402
 import mwdialog_paths as MPATH  # noqa: E402
 
 RULES_FILE = "companion_copies.txt"
+RULES_DIR = None                            # a caller's folder for RULES_FILE (else MWDIALOG_COMPANION_COPIES_DIR, else
+RULES_DIR_ENV = "MWDIALOG_COMPANION_COPIES_DIR"   # beside the load order list), like mwdialog_hashes.RECORD_DIR
 NEAR_RATIO = 0.90          # (b): a copy's response this close to the voiced text (and clearly the best) is voiced
 SAME_ID_RATIO = 0.80       # (a): a re-saved response further from the voiced text than this is someone else's line
 NEAR_MARGIN = 0.05         # (b): the best near match must beat the next one by this much
@@ -84,17 +86,23 @@ def parse_rules(text):
 
 
 def rules_path(game_dir):
+    """companion_copies.txt: in RULES_DIR or $MWDIALOG_COMPANION_COPIES_DIR (a caller's choice, such as MWManager's),
+    else beside the load order list (mwdialog_paths.state_path of the game folder)."""
+    chosen = RULES_DIR or os.environ.get(RULES_DIR_ENV)
+    if chosen:
+        return os.path.join(str(chosen), RULES_FILE)
     return MPATH.state_path(game_dir, RULES_FILE) if game_dir else None
 
 
 def read_rules(game_dir, create=False):
-    """The rules file beside the load order list, written with its comments when missing and create is set."""
+    """The rules file (rules_path), written with its comments when missing and create is set."""
     path = rules_path(game_dir)
     if path and os.path.isfile(path):
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             return parse_rules(f.read())
     if path and create and not MPATH.READ_ONLY:
         try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(DEFAULT_RULES_TEXT)
         except OSError:

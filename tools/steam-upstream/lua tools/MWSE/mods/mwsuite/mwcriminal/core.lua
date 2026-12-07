@@ -329,7 +329,8 @@ end
 
 
 -- true when no one is left who should keep this door night-locked: a dead, disabled or deleted
--- NPC owner; a faction owner with no living member in a loaded destination; or, with no owner
+-- NPC owner; a faction owner whose members in a loaded destination are all dead, disabled or deleted
+-- (at least one member there); or, with no owner
 -- on the door, a destination whose household is all dead (core.householdDead).
 function core.nightLockOwnerGone(door)
     local dest = door.destination and door.destination.cell
@@ -339,15 +340,14 @@ function core.nightLockOwnerGone(door)
     end
     if owner and owner.objectType == tes3.objectType.faction then
         if not dest or not cellIsActive(dest) then return false end
-        local living, dead = 0, 0
+        local living, gone = 0, 0
         for ref in dest:iterateReferences(tes3.objectType.npc) do
             local fac = ref.object and ref.object.faction
             if fac == owner then
-                if alive(ref) then living = living + 1
-                elseif ref.isDead == true then dead = dead + 1 end
+                if alive(ref) then living = living + 1 else gone = gone + 1 end
             end
         end
-        return living == 0 and dead > 0
+        return living == 0 and gone > 0
     end
     return dest ~= nil and core.householdDead(dest)
 end
@@ -358,8 +358,8 @@ end
     "lock"   lock it if it isn't
     nil      not a door mwcriminal manages
     A blacklisted door is never night-locked (nil), so only a lock mwcriminal placed is removed.
-    If the owner NPC is dead, disabled or deleted, or a faction owner has no living member in the
-    loaded destination, or an unowned door's destination household is all dead, the door is not
+    If the owner NPC is dead, disabled or deleted, or every member of a faction owner in the loaded
+    destination is dead, disabled or deleted, or an unowned door's destination household is all dead, the door is not
     night-locked (nil), so only a lock mwcriminal placed is removed; an ESP or script lock stays.
     This is decided before Intruder's trespass check and before the fallback rules.
     With Intruder installed and useIntruderHours on, the door is locked exactly when entering its
@@ -667,7 +667,11 @@ function core.takeAsPaper(ref, book)
     -- the item data goes with the item: a world object left holding it is written twice by a save, which can crash it
     local itemData = ref.itemData
     ref.itemData = nil
-    tes3.addItem({ reference = tes3.player, item = book, count = count, itemData = itemData })
+    local ok, added = pcall(tes3.addItem, { reference = tes3.player, item = book, count = count, itemData = itemData })
+    if not ok or (added or 0) < 1 then
+        ref.itemData = itemData          -- nothing reached the inventory: the world book stays as it was
+        return false
+    end
     ref:delete()
     if owner then
         tes3.setItemIsStolen({ item = book, from = owner, stolen = true })

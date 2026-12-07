@@ -18,9 +18,10 @@ local logInfo = require("suitelog").info
 -- The intercept is not kept loaded after it has done its job. It arms only when CharGenState is pending (the same
 -- global AotC watches, value ~= -1) and removes its timer.start wrap, tes3.equip wrap and simulate handler once the
 -- equip callback has finished (or failed), or 1 s after chargen ends if that callback never ran, or immediately on
--- a save load where chargen is already done. A thin loaded handler stays so a new game started later in the same
--- session can re-arm. timer.start and tes3.equip are restored only when our wrapper is still the current function;
--- if something else wrapped after us, we leave it and our function becomes a pass-through.
+-- a save load where chargen is already done. The loaded handler goes too (on purpose, see disarm): mwexitguard
+-- blocks a second New Game in one session by default, so nothing later in the session needs to re-arm.
+-- timer.start and tes3.equip are restored only when our wrapper is still the current function; if something else
+-- wrapped after us, we leave it and our function becomes a pass-through.
 
 local config = require("mwpluginpatches.config")
 local intercept = require("mwpluginpatches.intercept")

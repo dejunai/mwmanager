@@ -110,3 +110,28 @@ altF4()
 assert(#removed == 0, table.concat(removed, ","))
 print("ok")
 """, config="{ enabled = true, enableAltF4 = true, skipConfirmation = true, exitSave = true, exitSaveKeep = 1 }")
+
+
+@needs_luajit
+def test_an_empty_exit_gmst_does_not_turn_every_message_box_into_exit():
+    run(r"""
+tes3.findGMST = function() return { value = "" } end
+local registered = 0
+local function box(text)
+  return { findChild = function(_, id)
+    if id == "MenuMessage_message" then return { text = text } end
+    if id == "MenuMessage_button_0" then return { register = function() registered = registered + 1 end } end
+  end, children = {} }
+end
+handlers.uiActivated({ element = box("Do you want to rest?") })
+assert(registered == 0, "an unrelated message box is left alone")
+handlers.uiActivated({ element = box("Are you sure you want to exit?") })
+assert(registered == 1)
+print("ok")
+""")
+
+
+def test_mcm_warns_that_saves_named_like_exit_saves_are_deleted():
+    with open(os.path.join(GUARD, "mcm.lua"), encoding="utf-8") as f:
+        mcm = f.read()
+    assert "a save you name yourself like an exit save (exitsave_ followed by a date and time)" in mcm

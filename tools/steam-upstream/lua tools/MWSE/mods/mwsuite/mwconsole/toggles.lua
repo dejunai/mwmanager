@@ -1,5 +1,5 @@
 --[[
-    mwconsole quick toggles: ResetActors, ToggleCollision, ToggleMenus and clearing stuck combat on keys. Off by default with no keys bound.
+    mwconsole console macros (MCM: Console Macros; config key toggles): ResetActors, ToggleCollision, ToggleMenus and clearing stuck combat on keys. Off by default with no keys bound.
     Never fire while typing or in any menu (tes3.menuMode() covers the console and every text field), and only on an
     exact modifier match. Style "press": one press runs the command. Style "hold": key-down runs it, key-up runs it
     again (collision and menus only), so the state can't drift.

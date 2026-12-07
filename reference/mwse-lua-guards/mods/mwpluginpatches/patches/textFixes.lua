@@ -7,7 +7,8 @@ local logInfo = require("suitelog").info
 --   overwritten. The topic is the dialogue topic, greeting or service-refusal group, or the quest id of a
 --   journal entry; * matches any. A fix only touches a line that still comes from that plugin and still holds
 --   the wrong text exactly, so a mod update that fixes or rewrites the line leaves it alone.
--- Switched off with "Fix dialogue and journal typos" (Plugin Patches, Quests page). By MW Conflict Tools Team.
+-- Switched off with "Fix dialogue and journal typos" (Plugin Patches, Typos page, which also lists every known fix by
+-- mod, read from these two files when the page opens). By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 
@@ -82,6 +83,72 @@ function textFixes.load()
         end
     end
     return count
+end
+
+--- the fixes as the Typos page lists them, read from both files now (not kept): { plugin, topic, wrong, right,
+--- yours } in file order, shipped list first. found is false when neither file could be read.
+function textFixes.listEntries()
+    local rows, found = {}, false
+    for _, source in ipairs({ { textFixes.SHIPPED, false }, { textFixes.USER, true } }) do
+        local text = readFile(source[1])
+        if text then
+            found = true
+            for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+                local t = trim(line)
+                if t ~= "" and t:sub(1, 1) ~= "#" then
+                    local plugin, topic, wrong, right = t:match("^([^|]+)|([^|]+)|([^|]+)|(.*)$")
+                    if plugin and trim(wrong) ~= "" then
+                        rows[#rows + 1] = { trim(plugin), trim(topic), trim(wrong), trim(right), source[2] }
+                    end
+                end
+            end
+        end
+    end
+    return rows, found
+end
+
+--- listEntries() rows as suitelistpages rows { group = plugin, sub = topic, line = "wrong" -> "right" }, by plugin,
+--- then topic, then wrong text. isActive(plugin lower case) -> false marks a plugin that is not in the load order.
+function textFixes.pageRows(rows, isActive)
+    local list, topicLabel = {}, {}
+    for i, r in ipairs(rows) do
+        local tkey = r[1]:lower() .. "\0" .. r[2]:lower()
+        topicLabel[tkey] = topicLabel[tkey] or (r[2] == "*" and "Any topic" or r[2])
+        list[i] = { plugin = r[1], tkey = tkey, wrong = r[3], right = r[4], yours = r[5], n = i }
+    end
+    table.sort(list, function(a, b)
+        local ap, bp = a.plugin:lower(), b.plugin:lower()
+        if ap ~= bp then return ap < bp end
+        if a.tkey ~= b.tkey then return a.tkey < b.tkey end
+        local aw, bw = a.wrong:lower(), b.wrong:lower()
+        if aw ~= bw then return aw < bw end
+        return a.n < b.n
+    end)
+    local out, groupName = {}, {}
+    for _, e in ipairs(list) do
+        local key = e.plugin:lower()
+        if not groupName[key] then
+            local suffix = ""
+            if isActive and isActive(key) == false then suffix = " [Not detected]" end
+            groupName[key] = e.plugin .. suffix
+        end
+        out[#out + 1] = {
+            group = groupName[key],
+            sub = topicLabel[e.tkey],
+            line = string.format('"%s" -> "%s"%s', e.wrong, e.right, e.yours and "  (yours)" or ""),
+        }
+    end
+    return out
+end
+
+--- changes when either list file does (the Typos page keeps what it read until then)
+function textFixes.stamp()
+    local parts = {}
+    for _, path in ipairs({ textFixes.SHIPPED, textFixes.USER }) do
+        local ok, attr = pcall(function() return lfs and lfs.attributes(path) end)
+        parts[#parts + 1] = (ok and type(attr) == "table") and (tostring(attr.modification) .. ":" .. tostring(attr.size)) or "none"
+    end
+    return table.concat(parts, "|")
 end
 
 local function dialogueForTopic(topic)

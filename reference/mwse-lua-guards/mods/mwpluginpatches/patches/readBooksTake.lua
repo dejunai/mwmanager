@@ -63,20 +63,32 @@ local function recordScroll(book)
     end
 end
 
+-- currentBook is the book whose text was asked for last; it is cleared once recorded and when menu mode ends,
+-- so a scroll window opened for one note never records an earlier book
 function this.onBookGetText(e)
     currentBook = e.book
     -- the scroll window can finish building before bookGetText, leaving currentBook empty in onScrollMenu
     if scrollMenuOpen() then
         recordScroll(e.book)
+        currentBook = nil
     end
 end
 
 function this.onScrollMenu()
-    recordScroll(currentBook)
-    if currentBook or not (timer and timer.delayOneFrame) then return end
+    if currentBook then
+        recordScroll(currentBook)
+        currentBook = nil
+        return
+    end
+    if not (timer and timer.delayOneFrame) then return end
     timer.delayOneFrame(function()
         recordScroll(currentBook)
+        currentBook = nil
     end)
+end
+
+function this.onMenuExit()
+    currentBook = nil
 end
 
 -- drop trailing " (Read)" Book Worm appends; case and extra spaces allowed
@@ -165,6 +177,7 @@ function this.init()
     event.register(tes3.event.activate, this.onActivate, { priority = 9400 })   -- before mwcriminal (9300)
     event.register(tes3.event.bookGetText, this.onBookGetText, { priority = 1000 })
     event.register(tes3.event.uiActivated, this.onScrollMenu, { filter = "MenuScroll" })
+    event.register(tes3.event.menuExit or "menuExit", this.onMenuExit)
     logInfo("[mwpluginpatches] Read books: a read book goes to the inventory without its window.")
     return true
 end

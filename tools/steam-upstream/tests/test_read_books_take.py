@@ -30,7 +30,7 @@ mwse = { log = function() end, loadConfig = function() return { prefixReadSkillB
 event = { register = function(name, fn, opts) handlers[name .. (opts and opts.filter or "")] = fn end }
 tes3ui = { registerID = function(id) return id end, findMenu = function() return nil end }
 tes3 = {
-    event = { activate = "activate", bookGetText = "bookGetText", uiActivated = "uiActivated" },
+    event = { activate = "activate", bookGetText = "bookGetText", uiActivated = "uiActivated", menuExit = "menuExit" },
     objectType = { book = 1, miscItem = 2 }, bookType = { book = 0, scroll = 1 },
     worldController = { inputController = { isKeyDown = function(_, k) return keyDown and k == 42 end } },
     objects = {},
@@ -95,6 +95,18 @@ assert(#list == 3 and list[3].id == "bk_a1_1_elone_to_Balmora" and list[3].name 
 handlers.uiActivatedMenuScroll({})
 assert(#list == 3, "the same note is not added twice")
 function tes3ui.findMenu() return nil end
+-- L20: a book whose text was read with no scroll window, then menu mode ended, is not recorded by the next window
+handlers.bookGetText({ book = { id = "note_stale", name = "Stale", type = 1, text = "Old news." } })
+handlers.menuExit({})
+handlers.uiActivatedMenuScroll({})
+assert(#list == 3, "a stale book is not recorded")
+-- and once recorded, the next window without its own book records nothing
+handlers.bookGetText({ book = { id = "note_b", name = "B", type = 1, text = "Dear B," } })
+handlers.uiActivatedMenuScroll({})
+assert(#list == 4 and list[4].id == "note_b")
+table.remove(list, 4)
+handlers.uiActivatedMenuScroll({})
+assert(#list == 3, "currentBook is cleared after it was recorded")
 print("ok")
 """).replace("[[PATCH]]", "[[" + PATCH.as_posix() + "]]").replace("[[SUITE]]", "[[" + SUITE.as_posix() + "]]"))
 
@@ -185,7 +197,7 @@ tes3 = {
     player = {}, mobilePlayer = {},
     hasOwnershipAccess = function(o) return o.target.owner == nil end,
     getOwner = function(o) return o.reference.owner end,
-    addItem = function(o) added[#added + 1] = o end,
+    addItem = function(o) added[#added + 1] = o; if addFails then return 0 end return o.count end,
     setItemIsStolen = function(o) stolen[#stolen + 1] = o end,
     triggerCrime = function(o) crimes[#crimes + 1] = o end,
 }
@@ -207,6 +219,11 @@ sneaking = true
 assert(interop.takeAsPaper(owned) == true and crimes[1].value == 20 and stolen[1].from == owner, "theft when sneaking")
 cfg.enabled, sneaking = false, false
 assert(interop.takeAsPaper(ref(owner)) == true and #crimes == 2, "mwcriminal off: vanilla theft rules")
+-- L19: an add that puts nothing in the inventory leaves the world book, its item data and the crime alone
+addFails = true
+local kept = ref(owner)
+assert(interop.takeAsPaper(kept) == false and not kept.deleted and kept.itemData == "data" and #crimes == 2)
+addFails = false
 print("ok")
 """.replace("[[CORE]]", "[[" + CORE.as_posix() + "]]").replace("[[INTEROP]]", "[[" + INTEROP.as_posix() + "]]").replace("[[SUITE]]", "[[" + SUITE.as_posix() + "]]"))
 
