@@ -378,6 +378,17 @@
           "message": "The Buying Game stops the drug refusals Hide the Skooma reacts to - Hide the Skooma does nothing with it; enable only one"
         }
       ]
+    },
+    {
+      "name": "Shalk Armor",
+      "nexus_id": 55961,
+      "packages": ["Shalk Armor*"],
+      "options": {
+        "*": {
+          "note": "Use the cleaned VA_ShalkArmor.ESP from the Urshilaku Outskirts optional files (Nexus 60815), not the ESP that ships in this package. MWManager deploys that cleaned plugin when the Cleaned ESP ShalkArmor archive is in your downloads; otherwise download it from that Nexus page.",
+          "requires": [{"name": "VA_ShalkArmor.ESP", "nexus_id": 60815}]
+        }
+      }
     }
   ]
 }

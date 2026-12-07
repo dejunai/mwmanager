@@ -3250,6 +3250,7 @@ class ManagerGUI(tk.Tk):
                                     index_deployment, record_deployment, remove_superseded_plugins)
         from major_master_deploy import register_archives
         from core_addons import extraction_status
+        import needed_mods
 
         staging_root = APP_DIR / "staging" / "plugins"
         game_dir = Path(self.settings["game_dir"])
@@ -3650,6 +3651,25 @@ class ManagerGUI(tk.Tk):
                             if first:
                                 index -= len(first)
                                 continue
+                            later, required_missing = needed_mods.plan_required_companion_archives(
+                                item["_stage"][0], Path(self.settings.get("archive_downloads_dir") or ""),
+                                APP_DIR, current_archive=Path(item["archive"]), progress=progress)
+                            for gap in required_missing:
+                                if missing_needs is not None:
+                                    missing_needs.append(gap)
+                            insert_at = index + 1
+                            for dependency in later:
+                                key = str(Path(dependency["archive"]).resolve()).casefold()
+                                if key in reviewed or key == archive_key:
+                                    continue
+                                existing = archive_keys.get(key)
+                                if existing is not None:
+                                    items.remove(existing)
+                                    dependency = existing
+                                else:
+                                    archive_keys[key] = dependency
+                                items.insert(insert_at, dependency)
+                                insert_at += 1
                         index += 1
                     progress(f"Options chosen for {index - batch_start} archive(s) in this batch; staging them now.")
 

@@ -332,3 +332,57 @@ def test_family_pattern_skips_tamriel_rebuilt_base_and_mid_string_names():
     assert family_required_mods("Tamriel Data") == []
     assert family_required_mods("Tamrielic Integrations") == []
 
+
+class RequiredCompanionArchivesTests(unittest.TestCase):
+    """A package-wide notes require is resolved to the other Nexus file, not this package or a sibling file."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.downloads = self.root / "downloads"
+        self.downloads.mkdir()
+        self.mod = self.root / "Shalk Armor-55961-1-1-1739384301"
+        self.mod.mkdir()
+        self.cleaned = self.downloads / "Cleaned ESP ShalkArmor 60815 1.0 2026-11-01T03-19Z DBQdBeMF.rar"
+        self.outskirts = self.downloads / "Urshilaku Outskirts - Glass And Shalk 60815 1.0 2026-11-01T03-17Z 3aD5aufC.rar"
+        self.main = self.downloads / "Shalk Armor-55961-1-1-1739384301.7z"
+        for path in (self.cleaned, self.outskirts, self.main):
+            path.write_bytes(b"PK\x03\x04")
+        self.index = {
+            self.cleaned.name: ["VA_ShalkArmor.ESP"],
+            self.outskirts.name: ["Urshilaku Outskirts - Glass and Shalk.ESP"],
+            self.main.name: ["VA_ShalkArmor.ESP"],
+        }
+        self.req = {"name": "VA_ShalkArmor.ESP", "nexus_id": 60815}
+
+    def test_the_cleaned_60815_archive_is_chosen_over_the_main_shalk_armor_archive(self):
+        found = needed_mods.find_requirement_archive(
+            self.req, self.downloads, self.root, index=self.index, vortex={})
+        self.assertEqual(found, self.cleaned)
+
+    def test_a_missing_cleaned_archive_is_reported(self):
+        self.cleaned.unlink()
+        found = needed_mods.find_requirement_archive(
+            self.req, self.downloads, self.root, index=self.index, vortex={})
+        self.assertIsNone(found)
+        messages = []
+        items, missing = needed_mods.plan_required_companion_archives(
+            self.mod, self.downloads, self.root, current_archive=self.main,
+            index=self.index, progress=messages.append, vortex={})
+        self.assertEqual(items, [])
+        self.assertEqual(missing[0]["need"], "VA_ShalkArmor.ESP")
+        self.assertEqual(missing[0]["nexus_id"], 60815)
+        self.assertTrue(any("not in your downloads" in line for line in messages))
+
+    def test_the_companion_is_queued_after_the_package(self):
+        messages = []
+        items, missing = needed_mods.plan_required_companion_archives(
+            self.mod, self.downloads, self.root, current_archive=self.main,
+            index=self.index, progress=messages.append, vortex={})
+        self.assertEqual(missing, [])
+        self.assertEqual(len(items), 1)
+        self.assertEqual(Path(items[0]["archive"]), self.cleaned)
+        self.assertEqual(items[0]["plugins"], ["VA_ShalkArmor.ESP"])
+        self.assertTrue(items[0]["required_companion"])
+        self.assertTrue(any("staging" in line and "after this package" in line for line in messages))

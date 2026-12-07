@@ -2115,6 +2115,40 @@ def _maintainer_requirements(item: dict) -> list[dict]:
             for requirement in entry.get("requires", [])]
 
 
+def package_maintainer_requirements(mod_dir: Path) -> list[dict]:
+    """Package-wide mock_fomod_notes requires (the "*" option): another Nexus file this package needs."""
+    try:
+        data = json.loads(MAINTAINER_NOTES.read_text(encoding="utf-8"))
+        mods = data.get("mods", [])
+    except (OSError, ValueError):
+        return []
+    try:
+        mod_id = _nexus_mod_id(Path(mod_dir))
+    except Exception:
+        mod_id = ""
+    found, seen = [], set()
+    for mod in mods:
+        if not ((mod_id and str(mod.get("nexus_id", "")) == str(mod_id))
+                or any(fnmatch.fnmatch(Path(mod_dir).name.casefold(), pattern.casefold())
+                       for pattern in mod.get("packages") or [])):
+            continue
+        for pattern, value in (mod.get("options") or {}).items():
+            if pattern.replace("\\", "/").casefold() != "*" or not isinstance(value, dict):
+                continue
+            for requirement in value.get("requires") or []:
+                if not isinstance(requirement, dict):
+                    continue
+                name = requirement.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                key = (name.casefold(), requirement.get("nexus_id"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                found.append(requirement)
+    return found
+
+
 def _mark_maintainer_needs(records: list[dict], installed: set[str]) -> None:
     """An option whose notes name a plugin it needs that isn't installed waits for it, like a missing master: the
     batch holds it and looks for that mod's archive."""
@@ -2219,6 +2253,10 @@ def _attach_requires(records: list[dict], mod_dir: Path, manager_dir: Path) -> N
     """Each record's "requires": [{"name", "nexus_id", "archive"}], shown first in its description."""
     from needed_mods import requirement_sources
     own = {path.name.casefold() for path in _safe_rglob(mod_dir) if path.suffix.casefold() in PLUGIN_EXTS}
+    try:
+        package_id = str(_nexus_mod_id(mod_dir) or "")
+    except Exception:
+        package_id = ""
     # REMOVE BEFORE SHIPPING: load developer-only per-option requirement overrides.
     try:
         option_overrides = _read_option_requirement_overrides(manager_dir)
@@ -2233,8 +2271,12 @@ def _attach_requires(records: list[dict], mod_dir: Path, manager_dir: Path) -> N
             for requirement in _maintainer_requirements(record):
                 name = requirement["name"]
                 key = name.casefold()
-                if key in BASE_GAME_MASTERS or key in own:
+                if key in BASE_GAME_MASTERS:
                     continue
+                if key in own:
+                    req_id = requirement.get("nexus_id")
+                    if req_id is None or str(req_id) == package_id:
+                        continue
                 curated[key] = requirement
                 if key not in known:
                     needs.append(name)

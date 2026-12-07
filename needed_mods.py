@@ -411,6 +411,107 @@ def archives_for_need(need: str, downloads: Path, manager_dir: Path | None = Non
     return [max(matches, key=lambda path: path.stat().st_mtime_ns)] if matches else []
 
 
+def find_requirement_archive(requirement: dict, downloads: Path, manager_dir: Path,
+                             index=None, vortex=None) -> Path | None:
+    """The download that supplies a notes requirement {name, nexus_id, archive}, or None if it is missing."""
+    import fnmatch
+    downloads = Path(downloads)
+    named = str(requirement.get("archive") or "").strip()
+    if named:
+        exact = downloads / Path(named).name
+        if exact.is_file():
+            return exact
+        try:
+            matches = [path for path in downloads.iterdir()
+                       if path.is_file() and fnmatch.fnmatch(path.name, named)]
+        except OSError:
+            matches = []
+        if matches:
+            return max(matches, key=lambda path: path.stat().st_mtime_ns)
+    nexus_id = requirement.get("nexus_id")
+    want_id = int(nexus_id) if str(nexus_id or "").isdigit() else None
+    name = str(requirement.get("name") or "").strip()
+    if index is None and manager_dir is not None:
+        index = _cached_index(Path(manager_dir))
+    index = index or {}
+    try:
+        files = list(downloads.iterdir())
+    except OSError:
+        return None
+    candidates = []
+    for path in files:
+        if not path.is_file() or path.suffix.casefold() not in ARCHIVE_EXTS:
+            continue
+        if want_id is not None and archive_nexus_mod_id(path, vortex={} if vortex is None else vortex) != want_id:
+            continue
+        if name.casefold().endswith(" (mod)"):
+            if names_mod(name, path.stem, archive=path, manager_dir=manager_dir, nexus_id=want_id):
+                candidates.append(path)
+            continue
+        plugins = index.get(path.name) or index.get(path.name.casefold()) or []
+        if name and any(plugin.casefold() == name.casefold() for plugin in plugins):
+            candidates.append(path)
+        elif not name and want_id is not None:
+            candidates.append(path)
+    if not candidates:
+        return None
+    return max(candidates, key=lambda path: path.stat().st_mtime_ns)
+
+
+def plan_required_companion_archives(mod_dir: Path, downloads: Path, manager_dir: Path,
+                                     current_archive=None, index=None, progress=None,
+                                     vortex=None) -> tuple[list[dict], list[dict]]:
+    """Archives named by a package-wide notes require that come from a different Nexus mod than this package.
+
+    They should be staged after the package so their plugins replace copies this package also ships.
+    Missing requires are returned for an actionable prompt; detail goes to an MWMANAGER-DETAIL line.
+    """
+    import mock_fomod
+    reqs = mock_fomod.package_maintainer_requirements(Path(mod_dir))
+    current = Path(current_archive) if current_archive else None
+    try:
+        current_id = archive_nexus_mod_id(current, vortex={} if vortex is None else vortex) if current else None
+    except Exception:
+        current_id = None
+    items, missing = [], []
+    seen = set()
+    for requirement in reqs:
+        req_id = requirement.get("nexus_id")
+        if req_id is not None and current_id is not None and int(req_id) == int(current_id):
+            continue
+        found = find_requirement_archive(requirement, Path(downloads), Path(manager_dir),
+                                         index=index, vortex=vortex)
+        name = str(requirement.get("name") or "").strip()
+        nexus = requirement.get("nexus_id")
+        if found is None:
+            gap = {"package": Path(mod_dir).name, "need": name, "nexus_id": nexus,
+                   "users": [Path(mod_dir).name]}
+            missing.append(gap)
+            line = (f"{Path(mod_dir).name}: {name} is required from Nexus {nexus} and is not in your "
+                    f"downloads. Download it and install this package again.")
+            if progress:
+                progress(line)
+            print(f"MWMANAGER-DETAIL: {Path(mod_dir).name} requires {name} from Nexus {nexus}; "
+                  f"no matching archive was in the downloads", flush=True)
+            continue
+        key = str(found.resolve()).casefold()
+        if current is not None and key == str(current.resolve()).casefold():
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        plugins = []
+        if index:
+            plugins = index.get(found.name) or index.get(found.name.casefold()) or []
+        items.append({"archive": str(found), "plugins": list(plugins),
+                      "needed_by": Path(mod_dir).name, "required_companion": True})
+        if progress:
+            progress(f"{Path(mod_dir).name}: staging {found.name} after this package so {name} comes from Nexus {nexus}")
+        print(f"MWMANAGER-DETAIL: {Path(mod_dir).name} requires {name} from Nexus {nexus}; "
+              f"using {found.name}", flush=True)
+    return items, missing
+
+
 def names_mod(needed: str, name: str, *, archive=None, manager_dir=None, nexus_id=None) -> bool:
     """Does this archive or staged folder name hold the mod an installer option names ("Epic Plants (mod)")?
 

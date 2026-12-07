@@ -183,6 +183,21 @@ class ShippedNotesTests(unittest.TestCase):
         with mock.patch.object(mock_fomod, "_nexus_mod_id", return_value="52013"):
             self.assertIn("NPC Outfit Diversity (NOD - Core.esm, Nexus 52091)", mock_fomod._maintainer_notes(item))
 
+
+    def test_shalk_armor_requires_the_cleaned_esp_from_outskirts(self):
+        """The cleaned VA_ShalkArmor.ESP is an optional file of Urshilaku Outskirts (Nexus 60815)."""
+        mod = Path("staging/plugins/Shalk Armor-55961-1-1-1739384301")
+        item = {"path": mod / "00 Core", "label": "00 Core", "key": "bain:00-core", "mod_dir": mod}
+        with mock.patch.object(mock_fomod, "_nexus_mod_id", return_value="55961"):
+            note = mock_fomod._maintainer_notes(item)
+            reqs = mock_fomod._maintainer_requirements(item)
+            package_reqs = mock_fomod.package_maintainer_requirements(mod)
+        self.assertIn("cleaned VA_ShalkArmor.ESP", note)
+        self.assertIn("Nexus 60815", note)
+        self.assertEqual([(r["name"], r["nexus_id"]) for r in reqs], [("VA_ShalkArmor.ESP", 60815)])
+        self.assertEqual([(r["name"], r["nexus_id"]) for r in package_reqs], [("VA_ShalkArmor.ESP", 60815)])
+
+
 class NeededModTests(unittest.TestCase):
     """A note can name a plugin an option needs that its files don't say (a meshes-only patch for another mod):
     chosen without it, the option waits like one with a missing master."""
@@ -219,6 +234,27 @@ class NeededModTests(unittest.TestCase):
         self.assertNotIn("needs_mods", records[0])
         self.assertEqual(records[0]["missing_masters"], [])
         self.assertEqual(records[0]["targets"], ["x.esp"])          # its arrival re-offers the option
+
+
+
+class ForeignSourceRequireTests(unittest.TestCase):
+    """A notes require can name a plugin the package also ships when the needed copy is a different Nexus file."""
+
+    def test_a_foreign_nexus_require_is_kept_when_the_package_already_contains_the_plugin(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        mod = Path(tmp.name) / "Shalk Armor-55961-1-1-1739384301"
+        (mod / "00 Core").mkdir(parents=True)
+        (mod / "00 Core" / "VA_ShalkArmor.ESP").write_bytes(b"TES3")
+        manager = Path(tmp.name) / "manager"
+        (manager / "outputs").mkdir(parents=True)
+        record = {"key": "core", "label": "00 Core", "path": mod / "00 Core", "mod_dir": mod, "targets": []}
+        with mock.patch.object(mock_fomod, "_nexus_mod_id", return_value="55961"), \
+                mock.patch.object(mock_fomod, "_option_requirements", return_value=[]):
+            mock_fomod._attach_requires([record], mod, manager)
+        self.assertEqual([(r["name"], r["nexus_id"]) for r in record["requires"]],
+                         [("VA_ShalkArmor.ESP", 60815)])
+
 
 
 if __name__ == "__main__":
