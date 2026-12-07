@@ -33,7 +33,7 @@ from mwdialog_multipatch import MERGE_TAGS, NOT_A_MOD  # noqa: E402
 from mwdialog_redundant import (  # noqa: E402
     OUR_PATCHES, lua_named_plugins, plugin_profile)
 from mwdialog_state import read_merge_record  # noqa: E402
-from mwdialog_tes3 import FormatError, cell_key, cstr, first_sub, iter_records, iter_subs  # noqa: E402
+from mwdialog_tes3 import FormatError, cell_key, cstr, first_sub, iter_records, iter_subs, read_plugin_bytes  # noqa: E402
 import mwdialog_paths as MP  # noqa: E402
 
 PLAN_TXT = "mwdialog_merge_plan.txt"
@@ -48,8 +48,7 @@ KINDS = (("patch", "Small patches"), ("dungeon", "Dungeons and interiors"),
 def cell_footprint(path):
     """{"interiors": names, "exteriors": grids it edits (cells, land, pathgrids, moved references),
     "exits": exterior grids its doors lead to}."""
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     fp = {"interiors": set(), "exteriors": set(), "exits": set()}
     for off, tag, _flags, body in iter_records(data):
         if tag == "LAND":

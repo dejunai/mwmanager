@@ -14,7 +14,7 @@ from mwdialog_loadorder import (  # noqa: E402
     LOAD_ORDER_FILE, sort_vanilla)
 from mwdialog_tes3 import (  # noqa: E402
     FormatError, MW_ERRORS, cstr, iter_records, iter_subs, pack_sub,
-    read_header_masters, set_hedr_count, write_plugin_bytes)
+    read_header_masters, read_plugin_bytes, set_hedr_count, write_plugin_bytes)
 
 
 def check_masters_for_play(args, names):
@@ -89,8 +89,7 @@ def write_inplace(path, out, backup=True, read_as=None):
     A master (.esm) is never edited: its fixes go into the ESM fixes patch, so this refuses one."""
     if str(path).lower().endswith(".esm"):
         raise OSError(f"{os.path.basename(path)} is a master; a master is never edited (its fixes go in the patch)")
-    with open(path, "rb") as f:
-        original = f.read()
+    original = read_plugin_bytes(path)
     if read_as is not None:                     # read_as: content_id() of what `out` was made from
         _T.check_unchanged({path: read_as}, path, original)
     if len(out) != sum(1 for _ in iter_records(original)):
@@ -110,8 +109,7 @@ def write_inplace(path, out, backup=True, read_as=None):
 def add_master(path, master_name, master_path):
     """Append `master_name` to a plugin's master list (MAST + DATA size), in place (.bak first, date kept).
     Appending keeps every existing master's index, so the plugin's references don't change."""
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     recs = list(iter_records(data))
     off, tag, flags, body = recs[0]
     if tag != "TES3":
@@ -141,8 +139,7 @@ def _refs_use_master(recs, idx, n_masters):
 
 def added_master_in_use(path, master_name):
     """Would remove_master refuse? (a reference uses that master's index). False when it isn't a master."""
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     recs = list(iter_records(data))
     names = [cstr(d) for n, d in iter_subs(recs[0][3]) if n == "MAST"]
     low = [x.lower() for x in names]
@@ -154,8 +151,7 @@ def added_master_in_use(path, master_name):
 def remove_master(path, master_name):
     """Take a master this tool added back out of a plugin (in place, .bak first). Refused when any
     reference in the plugin uses that master's index."""
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     recs = list(iter_records(data))
     off, tag, flags, body = recs[0]
     subs = list(iter_subs(body))

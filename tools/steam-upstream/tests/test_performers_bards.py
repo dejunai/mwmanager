@@ -606,3 +606,119 @@ def test_a_listed_performer_who_is_not_there_is_logged_once():
     out = _known('{ cells = { ["balmora, eight plates"] = { { id = "raflod" }, { id = "ghost_bard", from = "Bards.esp" } } } }')
     assert out.count("ghost_bard is listed (placed by Bards.esp) but isn't here") == 1
     assert "raflod is listed" not in out
+
+
+BOB_MUSIC_SCRIPT = r"""
+local handlers, timers, streamed = {}, {}, {}
+event = {
+  register = function(name, fn, opts)
+    handlers[name] = handlers[name] or {}; table.insert(handlers[name], { fn = fn, priority = opts and opts.priority or 0 })
+    table.sort(handlers[name], function(a, b) return a.priority > b.priority end)
+  end,
+  unregister = function() end, isRegistered = function() return false end,
+}
+local function fire(name, e)             -- highest priority first; a claim stops the lower ones
+  e = e or {}
+  for _, h in ipairs(handlers[name] or {}) do
+    h.fn(e)
+    if e.claim then break end
+  end
+  return e
+end
+local function check(ok, what) if not ok then error(what, 2) end end
+local active, here = true, nil
+local function npc(script, o)
+  o = o or {}
+  local base = { objectType = 1, id = "someone", script = script and { id = script } }
+  return { disabled = o.disabled or false, deleted = false, mobile = { isDead = o.dead or false },
+           object = { id = "someone", baseObject = base, objectType = 1 } }
+end
+local function cell(isInterior, refs)
+  return { isInterior = isInterior, id = "Some Inn", iterateReferences = function()
+    local i = 0; return function() i = i + 1; return refs[i] end end }
+end
+tes3 = { objectType = { npc = 1 }, musicSituation = { explore = 1, combat = 2 },
+         event = setmetatable({}, { __index = function(_, k) return k end }),
+         isModActive = function(name) return active and name == "Bards of Bardenfell.esp" end,
+         getPlayerCell = function() return here end, mobilePlayer = { inCombat = false },
+         streamMusic = function(p) streamed[#streamed + 1] = p.path end,
+         getActiveCells = function() return {} end, getPlayerTarget = function() end,
+         iterateObjects = function() return function() end end,
+         removeSound = function() end,
+         makeSafeObjectHandle = function(r) return { valid = function() return true end, getObject = function() return r end } end }
+tes3ui = { getServiceActor = function() end, findMenu = function() end }
+timer = { real = 1, delayOneFrame = function() end,
+          start = function(t) local h = { t = t, cancelled = false }; h.cancel = function() h.cancelled = true end
+                  timers[#timers + 1] = h; return h end }
+include = function() end
+mwse = { log = function() end, saveConfig = function() end,
+         loadConfig = function(name, d) if name == "mwperformers_data" then return { cells = {} } end
+                                        d.enabled = ENABLED; d.log = false; return d end }
+dofile([[MOD]])
+fire("initialized")
+local SILENCE = "abot\\10sec_silence.mp3"
+local function pending() local n, last = 0, nil
+  for _, h in ipairs(timers) do if not h.cancelled and not h.ran then n = n + 1; last = h end end return n, last end
+local function runTimer() local _, h = pending(); h.ran = true; h.t.callback() end
+
+check(#(handlers.enterFrame or {}) == 0 and #(handlers.simulate or {}) == 0, "nothing per frame")
+
+-- an interior with a living, enabled Bards of Bardenfell bard
+here = cell(true, { npc("patron_script"), npc("DM_Bard_script") })
+fire("loaded")
+check(pending() == 1 and #streamed == 0, "one silence re-stream is waiting, nothing yet")
+here = cell(true, { npc("patron_script"), npc("DM_Bard_script") })   -- still the same place after the delay
+runTimer()
+check(#streamed == 0, "the player is in another cell object by then: no stream")
+here = cell(true, { npc("VD_Bathmar_Bard_script") })
+fire("cellChanged", { cell = here })
+check(pending() == 1, "a cell change schedules again")
+runTimer()
+check(#streamed == 1 and streamed[1] == SILENCE, "about half a second later the silence is streamed once")
+local e = fire("musicSelectTrack", { situation = tes3.musicSituation.explore, music = "Explore/x.mp3" })
+check(e.music == SILENCE and e.claim == true, "the next track is the silence, claimed")
+local c = fire("musicSelectTrack", { situation = tes3.musicSituation.combat, music = "Battle/x.mp3" })
+check(c.music == "Battle/x.mp3" and not c.claim, "combat music is left alone")
+
+-- a second change replaces the waiting stream
+fire("cellChanged", { cell = here })
+fire("cellChanged", { cell = here })
+check(pending() == 1, "never more than one stream waiting")
+
+-- no bard that sings: a dead one, a disabled one, a script that is not a bard script, an exterior
+for _, who in ipairs({ npc("DM_Bard_script", { dead = true }), npc("DM_Bard_script", { disabled = true }),
+                       npc("some_quest_script"), npc(nil) }) do
+  here = cell(true, { who })
+  fire("cellChanged", { cell = here })
+  check(pending() == 0, "no waiting stream without a living bard")
+  e = fire("musicSelectTrack", { situation = tes3.musicSituation.explore, music = "Explore/x.mp3" })
+  check(e.music == "Explore/x.mp3" and not e.claim, "the music is left to the music mods")
+end
+here = cell(false, { npc("DM_Bard_script") })
+fire("cellChanged", { cell = here })
+e = fire("musicSelectTrack", { situation = tes3.musicSituation.explore, music = "Explore/x.mp3" })
+check(pending() == 0 and not e.claim, "an exterior bard is left alone")
+
+-- leaving the bard's place gives the music back
+here = cell(true, { npc("DM_Bard_script") })
+fire("cellChanged", { cell = here })
+here = cell(true, {})
+fire("cellChanged", { cell = here })
+e = fire("musicSelectTrack", { situation = tes3.musicSituation.explore, music = "Explore/x.mp3" })
+check(pending() == 0 and not e.claim, "after leaving, the music is not claimed")
+
+-- Bards of Bardenfell not in the load order: never
+active = false
+here = cell(true, { npc("DM_Bard_script") })
+fire("loaded")
+e = fire("musicSelectTrack", { situation = tes3.musicSituation.explore, music = "Explore/x.mp3" })
+check(pending() == 0 and not e.claim, "without Bards of Bardenfell it does nothing")
+print("ok")
+"""
+
+
+@pytest.mark.parametrize("enabled", ["true", "false"])
+def test_bards_of_bardenfell_bard_keeps_the_music_silent_whatever_the_setting(enabled):
+    script = BOB_MUSIC_SCRIPT.replace("ENABLED", enabled).replace("[[MOD]]", "[[" + MOD + "]]")
+    out = subprocess.run([LUAJIT, "-"], input=script, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr + out.stdout

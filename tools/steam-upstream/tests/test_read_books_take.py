@@ -95,18 +95,15 @@ assert(#list == 3 and list[3].id == "bk_a1_1_elone_to_Balmora" and list[3].name 
 handlers.uiActivatedMenuScroll({})
 assert(#list == 3, "the same note is not added twice")
 function tes3ui.findMenu() return nil end
--- L20: a book whose text was read with no scroll window, then menu mode ended, is not recorded by the next window
-handlers.bookGetText({ book = { id = "note_stale", name = "Stale", type = 1, text = "Old news." } })
+-- an unclaimed bookGetText is a real read, even if MenuScroll never follows
+handlers.bookGetText({ book = { id = "note_solo", name = "A Letter", type = 1, text = "Meet me at the silt strider." } })
+assert(#list == 4 and list[4].id == "note_solo" and list[4].name == "A Letter",
+    "a note is recorded from bookGetText without a scroll menu")
 handlers.menuExit({})
 handlers.uiActivatedMenuScroll({})
-assert(#list == 3, "a stale book is not recorded")
--- and once recorded, the next window without its own book records nothing
-handlers.bookGetText({ book = { id = "note_b", name = "B", type = 1, text = "Dear B," } })
-handlers.uiActivatedMenuScroll({})
-assert(#list == 4 and list[4].id == "note_b")
-table.remove(list, 4)
-handlers.uiActivatedMenuScroll({})
-assert(#list == 3, "currentBook is cleared after it was recorded")
+assert(#list == 4, "a later scroll window does not add a second copy")
+handlers.bookGetText({ book = { id = "sc_blank_now", name = "Sheet", type = 1, text = "<BR>  " } })
+assert(#list == 4, "plain paper still stays off the list")
 print("ok")
 """).replace("[[PATCH]]", "[[" + PATCH.as_posix() + "]]").replace("[[SUITE]]", "[[" + SUITE.as_posix() + "]]"))
 
@@ -229,6 +226,81 @@ print("ok")
 
 
 @pytest.mark.skipif(not LUAJIT.is_file(), reason="LuaJIT not available")
+def test_real_read_of_a_note_reaches_book_worm_and_keeps_its_suffix():
+    """The engine's bookGetText has no `text`: reading a note must not file it as plain paper (Elone's directions)."""
+    run(r"""
+local handlerList, handlers = {}, {}
+package.path = [[SUITE]] .. "/?.lua;" .. package.path
+event = {
+    register = function(name, fn, opts)
+        local key = name .. (opts and opts.filter or "")
+        handlerList[key] = handlerList[key] or {}
+        handlerList[key][#handlerList[key] + 1] = { fn = fn, priority = (opts and opts.priority) or 0 }
+        table.sort(handlerList[key], function(a, b) return a.priority > b.priority end)
+        handlers[key] = function(e)
+            for _, h in ipairs(handlerList[key]) do
+                h.fn(e)
+                if e and e.claim then break end
+            end
+        end
+    end,
+}
+tes3 = {
+    event = { bookGetText = "bookGetText", activate = "activate", uiActivated = "uiActivated", menuExit = "menuExit" },
+    objectType = { book = 1 }, bookType = { book = 0, scroll = 1 },
+    objects = {}, getObject = function(id) return tes3.objects[id] end,
+    iterateObjects = function() return function() end end,
+    worldController = { inputController = { isKeyDown = function() return false end } },
+}
+tes3ui = { registerID = function(id) return id end, findMenu = function() return nil end }
+package.loaded["suitelog"] = { info = function() end }
+package.loaded["mwpluginpatches.config"] = { enabled = true, readBooksTakeEnabled = true, readBooksOpenKey = { keyCode = 42 } }
+package.loaded["mwcriminal.interop"] = { takeAsPaper = function() return true end }
+lfs = { fileexists = function() return false end }
+mwse = { log = function() end, loadConfig = function() return {} end }
+tes3.player = { data = { bookIndicator = { booksRead = {} } } }
+local list = tes3.player.data.bookIndicator.booksRead
+
+local paper = require("plainpaper")
+local patch = assert(loadfile([[PATCH]]))()
+assert(patch.init())
+
+local ELONE = '<DIV ALIGN="LEFT"><FONT COLOR="000000" SIZE="3" FACE="Magic Cards"><BR>\r\nFrom Seyda Neen to Balmora by Road<BR>\r\n'
+local function scroll(id, name)
+    return { objectType = 1, type = 1, id = id, name = name }
+end
+-- what the engine fires: book and loadOriginalText only, never text
+local function realRead(book, raw)
+    handlers.bookGetText({ book = book, loadOriginalText = function() return raw end })
+end
+
+local elone = scroll("bk_a1_1_elone_to_Balmora", "Elone's Directions to Balmora")
+realRead(elone, ELONE)
+assert(paper.isBlankSheet(elone) == false, "a note that was read is not plain paper")
+assert(#list == 1 and list[1].id == "bk_a1_1_elone_to_Balmora", "the note joins Book Worm's list")
+-- Book Worm adds the suffix to the tooltip; our paper cleanup must leave it on a note
+local tipName = { name = "HelpMenu_name", text = "Elone's Directions to Balmora (Read)", children = {} }
+local tip = { children = { tipName } }
+function tip:findChild(id) if id == "HelpMenu_name" then return tipName end end
+handlers.uiObjectTooltip({ object = elone, tooltip = tip })
+assert(tipName.text == "Elone's Directions to Balmora (Read)", "the (Read) tag stays on a note")
+elone.name = "Elone's Directions to Balmora (Read)"
+patch.cleanPlainPaper()
+assert(elone.name == "Elone's Directions to Balmora (Read)", "a note's name keeps the suffix")
+
+-- plain paper read the same way stays off the list
+local blank = scroll("sc_blank_real", "Sheet of Paper")
+realRead(blank, "<BR>  ")
+assert(paper.isBlankSheet(blank) == true and #list == 1, "a blank sheet is still paper")
+-- an event that cannot give its text files nothing
+local odd = scroll("sc_odd", "Odd")
+handlers.bookGetText({ book = odd })
+assert(#list == 1, "an unreadable text is not recorded")
+print("ok")
+""".replace("[[PATCH]]", "[[" + PATCH.as_posix() + "]]").replace("[[SUITE]]", "[[" + SUITE.as_posix() + "]]"))
+
+
+@pytest.mark.skipif(not LUAJIT.is_file(), reason="LuaJIT not available")
 def test_luajit_loadfile_read_books_and_plainpaper():
     for path in (PLAIN, PATCH, CORE, INTEROP):
         out = subprocess.run(
@@ -298,9 +370,9 @@ local function arm(book, raw)
         __index = function(t, k)
             if k == "text" then
                 textReads = textReads + 1
-                lastEvent = { book = t, text = raw }
+                lastEvent = { book = t, loadOriginalText = function() return raw end }   -- the real event has no text
                 if handlers.bookGetText then handlers.bookGetText(lastEvent) end
-                return lastEvent.text
+                return lastEvent.text or raw
             end
         end,
     })
@@ -328,12 +400,12 @@ assert(paper.isBlankSheet(note) == false, "armed note with words is not paper")
 assert(textReads == 2 and lastEvent.claim == true and #quests == 0, "a note scan is also claimed")
 
 -- a real read (the engine opening the book) still reaches other mods and fills the cache
-local mage = sheet("bk_mage", { name = "A Mage", text = "A mage is trapped in the pocket." })
-lastEvent = { book = mage, text = mage.text }
+local mage = sheet("bk_mage", { name = "A Mage", text = nil })
+lastEvent = { book = mage, loadOriginalText = function() return "A mage is trapped in the pocket." end }
 handlers.bookGetText(lastEvent)
 assert(not lastEvent.claim and #quests == 1 and quests[1] == "bk_mage", "a real read is not claimed")
-local farmers = sheet("bk_farmers", { name = "Evidence", text = "planted evidence among the farmers" })
-lastEvent = { book = farmers, text = farmers.text }
+local farmers = sheet("bk_farmers", { name = "Evidence", text = nil })
+lastEvent = { book = farmers, loadOriginalText = function() return "planted evidence among the farmers" end }
 handlers.bookGetText(lastEvent)
 assert(not lastEvent.claim and #quests == 2 and quests[2] == "bk_farmers", "another real read is not claimed")
 

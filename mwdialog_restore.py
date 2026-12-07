@@ -23,7 +23,7 @@ from mwdialog_patchfile import (  # noqa: E402
 from mwdialog_redundant import (  # noqa: E402
     OUR_PATCHES)
 from mwdialog_tes3 import (  # noqa: E402
-    safe_write_bytes)
+    read_plugin_bytes, safe_write_bytes)
 import mwdialog_paths as MP  # noqa: E402
 
 
@@ -48,8 +48,7 @@ def restore_backups(names, data_dir):
             data = f.read()
         try:
             safe_write_bytes(path, data, keep_times=st)     # in place, so hard links (Vortex) stay intact
-            with open(path, "rb") as f:
-                ok = f.read() == data
+            ok = read_plugin_bytes(path) == data
         except OSError as e:
             print(f"  {n}: NOT restored ({e}); the backup {os.path.basename(bak)} is kept")
             code = 1
@@ -607,16 +606,14 @@ def restore_all(data_dir, assume_yes, fix_log, dry_run=False):
             st = os.stat(oldest)                   # copy2 kept the plugin's original date on it
             with open(oldest, "rb") as f:
                 data = f.read()
-            with open(path, "rb") as f:
-                now = f.read()
+            now = read_plugin_bytes(path)
             if now == data:
                 continue
             bak = backup_path(path)
             shutil.copy2(path, bak)
             safe_write_bytes(path, data, keep_times=st)     # in place, so hard links (Vortex) stay intact
-            with open(path, "rb") as f:
-                if f.read() != data:
-                    raise OSError("the restored copy doesn't match the backup")
+            if read_plugin_bytes(path) != data:
+                raise OSError("the restored copy doesn't match the backup")
             done += 1
             lines.append(f"{os.path.basename(path)}: restored from {os.path.basename(oldest)} "
                          f"(what was there: {os.path.basename(bak)})")

@@ -114,12 +114,19 @@ _READ_CACHE = OrderedDict()            # normcase path -> (size, mtime_ns, bytes
 _READ_CACHE_BYTES = 0
 _READ_CACHE_LOCK = Lock()
 
-_READ_CACHE_MAX = 256 * 1024 * 1024    # keeps the big masters of one run in memory (Morrowind.esm is ~80 MB)
+_READ_CACHE_MAX = 640 * 1024 * 1024    # all of one run's masters (TR_Mainland.esm is about 233 MB)
+_CACHEABLE_EXT = (".esm", ".omwgame")
+
+
+def _cacheable_plugin(path):
+    """True for a master the read cache may keep (.esm, or OpenMW's .omwgame)."""
+    return os.path.splitext(path)[1].lower() in _CACHEABLE_EXT
 
 
 def read_plugin_bytes(path):
-    """The bytes of a plugin, from a small cache when nothing changed it since (size and date, and every
-    write these tools make goes through safe_write_bytes, which drops the cached copy)."""
+    """The bytes of a plugin. Masters (.esm and .omwgame) are kept in a cache when nothing
+    changed them since (size and date, and every write these tools make goes through
+    safe_write_bytes, which drops the cached copy). Other plugin types are read but not kept."""
     global _READ_CACHE_BYTES
     key = os.path.normcase(os.path.abspath(path))
     st = os.stat(path)
@@ -134,9 +141,10 @@ def read_plugin_bytes(path):
         if previous is not None:
             _READ_CACHE_BYTES -= len(previous[2])
         # no eviction: every pass reads the plugins in load order, so dropping the oldest to make room drops each
-        # file just before the next pass wants it (no hits at all once the load order is bigger than the cap);
-        # kept until full, the first files read (the big masters) are hits on every later pass
-        if _READ_CACHE_BYTES + len(data) <= _READ_CACHE_MAX:
+        # file just before the next pass wants it (no hits at all once the masters are bigger than the cap).
+        # Only .esm / .omwgame are kept, so a late large master (TR_Mainland) is not crowded out by ESPs;
+        # kept until full, the masters that fit are hits on every later pass
+        if _cacheable_plugin(path) and _READ_CACHE_BYTES + len(data) <= _READ_CACHE_MAX:
             _READ_CACHE[key] = (st.st_size, st.st_mtime_ns, data)
             _READ_CACHE_BYTES += len(data)
     return data

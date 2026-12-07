@@ -236,8 +236,20 @@ end
 function core.isFollower(mobile) return core.followerKind(mobile) > 0 end
 function core.isCompanion(mobile) return core.followerKind(mobile) == 2 end
 
---- the player and their followers are one side
-local function onPlayerSide(mobile) return mobile == tes3.mobilePlayer or core.isFollower(mobile) end
+--- a companion this mod knocked out (mwcompanions:collapsed): it is on a wander package then, which followerKind reads
+--- as "told to wait" (not a follower), but it is still the player's
+function core.isCollapsed(mobile)
+    local ok, yes = pcall(function() return mobile.reference.data.mwcompanionsCollapsed end)
+    return ok and yes and true or false
+end
+
+--- a follower, or a companion that is down right now
+function core.isPartySide(mobile)
+    return mobile ~= nil and (core.isFollower(mobile) or core.isCollapsed(mobile))
+end
+
+--- the player and their followers (down or up) are one side
+local function onPlayerSide(mobile) return mobile == tes3.mobilePlayer or core.isPartySide(mobile) end
 function core.areFriends(a, b)
     return a ~= nil and b ~= nil and a ~= b and onPlayerSide(a) and onPlayerSide(b)
 end

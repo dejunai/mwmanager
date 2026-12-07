@@ -26,6 +26,16 @@
     MWSE throws "Animation file failed to load" for a plain animation (it has no override layer) AFTER it has
     swapped the model, so that throw counts as loaded and the restore (tes3.loadAnimation{reference}) always
     runs; menuExit / cellChanged are a backstop for any performer left plain.
+
+    Always on, with no setting, when Bards of Bardenfell is detected: in an interior with one of its bards (a
+    living, enabled NPC whose script is named ...Bard_script) the background music stays silent while he sings.
+    Bards of Bardenfell does that itself by streaming abot\10sec_silence.mp3 every few seconds, but a music mod
+    that starts its own track on every load, cell change and track change (MUSE) plays over it, so the bard and
+    a second song are heard together. The cell is scanned once on load and cell change (not every frame); while a
+    bard is there, musicSelectTrack is answered with the same silence track and claimed, so no other mod picks the
+    next song, and the silence is streamed once about half a second after the load or cell change, to cut the
+    track a music mod starts at that moment. Combat music is left alone. No other mod's files are edited.
+    By MW Conflict Tools Team.
 ]]
 
 local logInfo = require("suitelog").info
@@ -618,6 +628,69 @@ event.register(tes3.event.menuExit, function()
     healTouched()
 end)
 event.register(tes3.event.loaded, endQuiet)
+
+-- Bards of Bardenfell and the background music ----------------------------------------------------
+-- Not tied to the settings above: nobody wants a second song over the bard's. Only in an interior with one of the
+-- mod's bards in it (an exterior bard sings to the street, and the music there is left to the music mods).
+local BOB_SILENCE = "abot\\10sec_silence.mp3"       -- under Data Files\Music: the track Bards of Bardenfell streams itself
+local bobOn = false                                -- Bards of Bardenfell is in the load order (checked on load)
+local bobCell, bobBard = nil, false                -- the cell last scanned, and whether one of its bards is in it
+local silenceTimer
+
+local function isBobBard(ref)
+    if ref.disabled or ref.deleted then return false end
+    local base = baseOf(ref)
+    if not base or base.objectType ~= tes3.objectType.npc then return false end
+    local script = base.script
+    if not (script and script.id and script.id:lower():find("bard_script$")) then return false end
+    local mobile = ref.mobile
+    if mobile and (mobile.isDead or (mobile.health and mobile.health.current <= 0)) then return false end
+    return true
+end
+
+local function scanBobCell(cell)
+    bobCell, bobBard = cell, false
+    if not (bobOn and cell and cell.isInterior) then return end
+    for ref in cell:iterateReferences(tes3.objectType.npc) do
+        if isBobBard(ref) then bobBard = true return end
+    end
+end
+
+local function silenceOnce()
+    if silenceTimer then silenceTimer:cancel() silenceTimer = nil end
+    if not bobBard then return end
+    silenceTimer = timer.start({ type = timer.real, duration = 0.5, iterations = 1, callback = function()
+        silenceTimer = nil
+        if not bobBard or tes3.getPlayerCell() ~= bobCell then return end
+        local player = tes3.mobilePlayer
+        if player and player.inCombat then return end
+        tes3.streamMusic({ path = BOB_SILENCE })
+    end })
+end
+
+local function onBobCell(cell, isLoad)
+    local ok, err = pcall(function()
+        if isLoad then bobOn = tes3.isModActive ~= nil and tes3.isModActive("Bards of Bardenfell.esp") == true end
+        if not bobOn then bobCell, bobBard = nil, false return end
+        scanBobCell(cell or tes3.getPlayerCell())
+        silenceOnce()
+    end)
+    if not ok then
+        bobBard = false
+        mwse.log("[mwperformers] the bard music check failed: %s", tostring(err))
+    end
+end
+event.register(tes3.event.loaded, function() silenceTimer = nil onBobCell(nil, true) end)
+event.register(tes3.event.cellChanged, function(e) onBobCell(e and e.cell, false) end)
+
+-- the next track: the silence again, claimed before MUSE (or any other music mod) can pick one
+event.register(tes3.event.musicSelectTrack, function(e)
+    if not bobBard then return end
+    if tes3.musicSituation and e.situation == tes3.musicSituation.combat then return end
+    if tes3.getPlayerCell() ~= bobCell then return end
+    e.music = BOB_SILENCE
+    e.claim = true
+end, { priority = 5000 })
 
 -- Mod Config menu ---------------------------------------------------------------------------------
 event.register(tes3.event.modConfigReady, function()

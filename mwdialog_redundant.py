@@ -22,7 +22,7 @@ from mwdialog_state import (  # noqa: E402
     CELL_WINNER_PATCH)
 from mwdialog_tes3 import (  # noqa: E402
     FormatError, MW_ERRORS, cell_key, cstr, first_sub, iter_records, iter_subs,
-    record_id)
+    record_id, read_plugin_bytes)
 
 
 # Placeholder coins and the hidden cell go in a second patch that loads LAST: a placed reference is
@@ -81,8 +81,7 @@ def lua_named_plugins(data_dir):
 
 def plugin_profile(path):
     """What --auto-merge needs to know about one plugin."""
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     prof = {"size": len(data), "masters": [], "scripts": False, "cells": False, "keys": set(),
             "refs": set(), "ids": set(), "infos": set(), "links": set(), "data": None,
             "cell_names": {}, "filters": set(), "regions": set()}
@@ -180,7 +179,7 @@ def object_use(plugins, *, refresh=False):
         if n.lower() in skip:
             continue
         try:
-            data = open(p, "rb").read()
+            data = read_plugin_bytes(p)
         except OSError:
             continue
         defs, uses = set(), set()
@@ -307,8 +306,7 @@ REDUNDANT_MAX_VERSIONS = 12       # records in more plugins than this (GMSTs, bu
 
 def plugin_summary(path):
     """What --redundant shows and compares for one plugin: {key: digest}, record counts by type, header."""
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     recs, counts, info = {}, Counter(), {"author": "", "desc": "", "masters": []}
     for _off, tag, flags, body in iter_records(data):
         if tag == "TES3":

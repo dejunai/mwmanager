@@ -2651,7 +2651,7 @@ def _apply_ascii_refs(root, rel, new_rel, pairs, log, data_dir=None, run_id=None
 
     def edit_esp(pp, pf, backup_root=None):
         try:
-            data = open(pp, "rb").read()
+            data = _m.read_plugin_bytes(pp)
             new, hits, changed = plugin_path_records(data, pairs)
         except (OSError, _m.FormatError) as e:
             log(f"{pf}: not changed ({e})")
@@ -2702,7 +2702,7 @@ def _apply_ascii_refs(root, rel, new_rel, pairs, log, data_dir=None, run_id=None
         elif low.endswith(".esm"):
             own.add(low)
             try:
-                data = open(pp, "rb").read()
+                data = _m.read_plugin_bytes(pp)
                 _new, hits, changed = plugin_path_records(data, pairs)
             except (OSError, _m.FormatError):
                 continue
@@ -2724,7 +2724,7 @@ def _apply_ascii_refs(root, rel, new_rel, pairs, log, data_dir=None, run_id=None
                 add("esp_ref", pf, recs)
         elif low.endswith(".esm"):
             try:
-                data = open(pp, "rb").read()
+                data = _m.read_plugin_bytes(pp)
                 _new, hits, changed = plugin_path_records(data, pairs)
             except (OSError, _m.FormatError):
                 continue

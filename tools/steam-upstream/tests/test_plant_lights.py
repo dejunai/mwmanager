@@ -33,9 +33,28 @@ local function vec(x, y) return { x = x, y = y, z = 0,
 local CONT, LIGHT = 1, 2
 function herb(id, x, y, script)
   local o = { id = id, objectType = CONT, organic = true, script = script }
-  local ref = { object = o, baseObject = o, position = vec(x, y), data = {}, sceneNode = {} }
-  ref.getOrCreateAttachedDynamicLight = function(self, node) self.own = node return { light = node } end
-  ref.deleteDynamicLightAttachment = function(self) self.own = nil end
+  local scene = {
+    effectsUpdated = 0, detached = {},
+    updateEffects = function(self) self.effectsUpdated = self.effectsUpdated + 1 end,
+    detachChild = function(self, child)
+      self.detached[#self.detached + 1] = child
+      if type(child) == "table" then child.parent = nil; child.parentNode = nil end
+    end,
+    detachEffect = function(self, light) self.effectDetached = light end,
+  }
+  local ref = { object = o, baseObject = o, position = vec(x, y), data = {}, sceneNode = scene }
+  ref.getOrCreateAttachedDynamicLight = function(self, node)
+    self.own = node
+    node.parent = self.sceneNode
+    node.parentNode = self.sceneNode
+    node.affectedNodes = { self.sceneNode }
+    return { light = node }
+  end
+  ref.deleteDynamicLightAttachment = function(self, removeFromParent)
+    assert(removeFromParent ~= true, "deleteDynamicLightAttachment(true) is unsafe")
+    self.deletedWith = removeFromParent
+    self.own = nil
+  end
   ref.getAttachedDynamicLight = function(self) return self.own and { light = self.own } or nil end
   return ref
 end
@@ -59,7 +78,11 @@ timer = { delayOneFrame = function(f) frames[#frames + 1] = f end, simulate = 1,
   start = function(t) timers[#timers + 1] = t.callback end }
 function fireTimers() local f = timers timers = {} for _, g in ipairs(f) do g() end end
 function nextFrame() local f = frames frames = {} for _, g in ipairs(f) do g() end end
-niPointLight = { new = function() return { setRadius = function(self, r) self.radius = r end } end }
+niPointLight = { new = function() return {
+  setRadius = function(self, r) self.radius = r end,
+  detachedNodes = {},
+  detachAffectedNode = function(self, node) self.detachedNodes[#self.detachedNodes + 1] = node end,
+} end }
 tes3 = {
   event = setmetatable({}, { __index = function(_, k) return k end }),
   objectType = { container = CONT, light = LIGHT },
@@ -265,5 +288,32 @@ assert(not m1.own and m2.own, "still on cooldown: not relit")
 daysPassed = 30
 handlers.cellChanged()
 assert(m1.own and m2.own, "cooldown over: lit again")
+print("ok")
+""")
+
+def test_a_plant_light_is_never_deleted_with_true_and_the_scene_is_told():
+    # dropLight used to call deleteDynamicLightAttachment(true). MWSE dereferences
+    # light->parentNode with no null check, which can leave a stale light in the
+    # engine's dynamic-light list. The light is unlinked, taken off its parent,
+    # removed with false, and the scene is told after a light is attached or removed.
+    run(r"""
+assert(patch.init())
+world = { cellOf({ m1, m2, glow }, false) }
+handlers.loaded()
+assert(m1.own and m1.sceneNode.effectsUpdated >= 1, "the scene is told after the light is attached")
+local afterAttach = m1.sceneNode.effectsUpdated
+local light = m1.own
+handlers.activate({ target = m1 }) m1.data.GH = 1
+nextFrame()
+assert(not m1.own, "picked: that plant's light is out")
+assert(m1.deletedWith == false, "deleteDynamicLightAttachment(false), never true")
+assert(light.detachedNodes[1] == m1.sceneNode, "unlinked from the node it lit")
+assert(m1.sceneNode.effectDetached == light, "the effect is detached")
+assert(m1.sceneNode.effectsUpdated > afterAttach, "the scene is told after the light is removed")
+assert(m1.sceneNode.detached[1] == light, "taken off its parent")
+m2.own.parentNode = nil m2.own.parent = nil
+handlers.activate({ target = m2 }) m2.data.GH = 1
+nextFrame()
+assert(not m2.own and m2.deletedWith == false, "a light with no parent is still removed with false")
 print("ok")
 """)

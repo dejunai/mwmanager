@@ -122,10 +122,10 @@ tes3ui = {
   menuMode = function() return false end,
 }
 event = { register = function(name, fn, opts) handlers[name .. (opts and opts.filter or "")] = fn end }
-eiColor = nil
+eiColor, eiRgb = nil, nil
 package.preload["Essential Indicators.interop"] = function()
-  return { registerColorOverride = function(r, g, b, a, id) eiColor = id end,
-           deregisterColorOverride = function(id) if eiColor == id then eiColor = nil end end }
+  return { registerColorOverride = function(r, g, b, a, id) eiColor, eiRgb = id, {r, g, b, a} end,
+           deregisterColorOverride = function(id) if eiColor == id then eiColor, eiRgb = nil, nil end end }
 end
 package.preload["AttendMeMWSE.followers"] = function()
   return { isFollower = function(ref) return ref.data and ref.data.attendMe == true end }
@@ -1397,25 +1397,49 @@ check(config.companionSettingsImported, "legacy options still migrate into an ex
 
 def test_locked_crosshair_tint():
     run(r'''
+local function isWhite()
+  return eiColor == "mwcriminal" and eiRgb[1] == 1 and eiRgb[2] == 1 and eiRgb[3] == 1 and eiRgb[4] == 1
+end
+local function isStealRed()
+  return eiColor == "mwcriminal" and eiRgb[1] == 1.0 and eiRgb[2] == 0.1 and eiRgb[3] == 0.1 and eiRgb[4] == 1.0
+end
 config.lockedCrosshair = true
 local locked = door(cell("Balmora, Tomb", true), { locked = true })
 handlers.activationTargetChanged({ current = locked })
-check(eiColor == "mwcriminal", "crosshair tinted on a locked door")
+check(isWhite(), "a locked door that is not a crime to open stays white")
 handlers.activationTargetChanged({ current = nil })
 check(eiColor == nil, "tint removed when looking away")
-local keyed = door(cell("Balmora, Tomb", true), { locked = true, key = "k" })
+local owned = door(cell("Balmora, Tomb", true), { locked = true, owner = npc("chest_owner") })
+handlers.activationTargetChanged({ current = owned })
+check(isStealRed(), "a locked door that is a crime to open uses the steal red")
+legacyConfigs["Essential Indicators"] = { ownershipColor = { r = 0.8, g = 0.0, b = 0.2, a = 1 } }
+handlers.activationTargetChanged({ current = owned })
+check(eiColor == "mwcriminal" and eiRgb[1] == 0.8 and eiRgb[2] == 0.0 and eiRgb[3] == 0.2 and eiRgb[4] == 1,
+  "the steal red follows Essential Indicators' ownership color")
+legacyConfigs["Essential Indicators"] = nil
+local keyedOwned = door(cell("Balmora, Tomb", true), { locked = true, owner = npc("key_owner"), key = "k" })
 inventory.k = true
-handlers.activationTargetChanged({ current = keyed })
-check(eiColor == nil, "no tint when the player has the key")
-handlers.activationTargetChanged({ current = locked })
-locked.locked = false
-tes3.getPlayerTarget = function() return locked end
+handlers.activationTargetChanged({ current = keyedOwned })
+check(isWhite(), "an owned lock stays white when the player has the key")
+inventory.k = false
+handlers.activationTargetChanged({ current = keyedOwned })
+check(isStealRed(), "the same owned lock is steal red again without the key")
+inventory.k = true
+local keyedLegal = door(cell("Balmora, Tomb", true), { locked = true, key = "k" })
+handlers.activationTargetChanged({ current = keyedLegal })
+check(isWhite(), "a legal lock stays white even when the player has the key")
+local allowed = door(cell("Balmora, Tomb", true), { locked = true, owner = npc("my_landlord"), access = true })
+handlers.activationTargetChanged({ current = allowed })
+check(isWhite(), "an owned lock the player has access to stays white")
+handlers.activationTargetChanged({ current = owned })
+owned.locked = false
+tes3.getPlayerTarget = function() return owned end
 handlers.menuExit()
 check(eiColor == nil, "tint cleared after the lock is picked in a menu")
 config.lockedCrosshair = false
-locked.locked = true
-handlers.activationTargetChanged({ current = locked })
-check(eiColor == nil, "switch off: no tint")
+owned.locked = true
+handlers.activationTargetChanged({ current = owned })
+check(eiColor == nil, "switch off: no override")
 ''')
 
 

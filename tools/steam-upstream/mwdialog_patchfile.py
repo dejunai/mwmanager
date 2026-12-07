@@ -15,7 +15,7 @@ from mwdialog_records import (  # noqa: E402
     split_cell)
 from mwdialog_tes3 import (  # noqa: E402
     ASSET_SUBS, ENAM_TAGS, MW_ERRORS, REF_TAGS, cell_key, cstr,
-    first_sub, iter_records, iter_subs, pack_sub, set_hedr_count, write_plugin_bytes)
+    first_sub, iter_records, iter_subs, pack_sub, set_hedr_count, write_plugin_bytes, read_plugin_bytes)
 
 
 def patch_supports(op):
@@ -104,8 +104,7 @@ def apply_item_fixes(path, plugin, fixes, log, backup=True, collect=None, seen=N
             w["head_only"] = w.get("head_only") or fx.get("head_only") or fx["tag"] == "CELL"
         else:
             want[k] = dict(fx, head_only=fx.get("head_only") or fx["tag"] == "CELL")
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     out, changes = [], 0
     records = list(iter_records(data))
     for off, tag, flags, body in records:
@@ -193,7 +192,7 @@ def renamed_copy(world, oid):
     if not path or len(oid) > 31:
         return None
     try:
-        data = open(path, "rb").read()
+        data = read_plugin_bytes(path)
     except OSError:
         return None
     for _off, tag, _flags, body in iter_records(data):
@@ -259,8 +258,7 @@ def _placeholder_numbers(patch_path, cell_name, ids):
         saved = {}
     numbers = dict(saved)
     if os.path.isfile(patch_path):
-        with open(patch_path, "rb") as f:
-            data = f.read()
+        data = read_plugin_bytes(patch_path)
         for off, tag, _flags, body in iter_records(data):
             if tag != "CELL" or cstr(first_sub(body, b"NAME") or b"").lower() != cell_name.lower():
                 continue
@@ -320,11 +318,10 @@ def write_patch(path, entries, masters, log, backup=True, extra=(),
     topics, responses = len(groups), sum(len(g[1]) for g in groups.values())
     st = None
     if os.path.exists(path):
-        with open(path, "rb") as f:
-            if f.read() == payload:
-                import mwdialog_hashes as MH
-                MH.note_written_plugin(path, payload)
-                return topics, responses
+        if os.path.isfile(path) and read_plugin_bytes(path) == payload:
+            import mwdialog_hashes as MH
+            MH.note_written_plugin(path, payload)
+            return topics, responses
         st = os.stat(path)
         if backup:
             bak = backup_path(path)

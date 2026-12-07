@@ -228,6 +228,52 @@ print("ok")
 
 
 @needs_luajit
+def test_no_callback_returns_a_value_so_no_event_is_ever_claimed():
+    run(r"""
+local jiub = actor("jiub", 10000, 48)
+local function nothing(...) assert(select("#", ...) == 0 or (...) == nil, "returned a value") end
+nothing(patch.onCollapsed({ reference = jiub }))
+nothing(patch.onCollapsed(nil))
+nothing(patch.onCollapsed({}))
+seph(10000, 48, "Jiub (10000/48)")
+for _, name in ipairs({ "enterFrame", "activationTargetChanged" }) do
+  for _, h in ipairs(registered[name]) do nothing(h.fn({})) end
+end
+inMenuMode = true
+nothing(patch.onFrame({}))
+inMenuMode = false
+nothing(patch.onRecovered({ reference = jiub }))
+nothing(patch.onRecovered(nil))
+nothing(patch.onLoad())
+-- the frame handlers never claim: a lower-priority handler registered after ours still runs
+assert(count("enterFrame") == 0)
+print("ok")
+""")
+
+
+@needs_luajit
+def test_a_handle_that_raises_never_escapes_the_frame_handler():
+    run(r"""
+local jiub = actor("jiub", 10000, 48)
+patch.onCollapsed({ reference = jiub })
+patch.onLoad()
+-- a stored handle whose valid() raises
+tes3.makeSafeObjectHandle = function() return { valid = function() error("stale") end, getObject = function() end } end
+patch.onCollapsed({ reference = jiub })
+assert(patch.isRunning())
+fire("enterFrame", {})                                    -- must not raise, and drops the entry and itself
+assert(not patch.isRunning() and count("enterFrame") == 0)
+fire("activationTargetChanged", {})
+-- a failing handle factory never starts anything
+patch.onLoad()
+tes3.makeSafeObjectHandle = function() error("no handle") end
+patch.onCollapsed({ reference = jiub })
+assert(not patch.isRunning())
+print("ok")
+""")
+
+
+@needs_luajit
 def test_an_unloaded_or_dead_companion_is_dropped_without_error():
     run(r"""
 local a, b = actor("a", 10000, 48), actor("b", 10000, 48)

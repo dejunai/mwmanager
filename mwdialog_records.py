@@ -209,8 +209,7 @@ def deleted_refs_cell(head, refs):
 def extract_record(path, tag, oid):
     """Raw bytes of the last record of this type with this NAME in a plugin (None if absent)."""
     found = None
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     for off, t, _flags, body in iter_records(data):
         if t == tag:
             nm = first_sub(body, b"NAME")

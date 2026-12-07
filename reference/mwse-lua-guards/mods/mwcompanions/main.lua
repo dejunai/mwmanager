@@ -206,12 +206,75 @@ local function commandedElsewhere(mob)
     return core.isAttendMeCompanion(mob.reference) and not core.isAttendMeActivelyFollowing(mob)
 end
 
+-- no fight between the player and their own people (dej (dejunai), t305u: Jiub was knocked out, the player's hits and
+-- splash on him went uncounted as friendly fire because a knocked-out companion is on a wander package and reads as
+-- "not a follower", the engine made him hostile to the player, and the player stayed "in combat" with him, so the
+-- recovery that waits for the player's fight to end never ended: a deadlock). core.isPartySide counts a knocked-out
+-- companion as ours; combatStart between the player's side and itself is blocked (noFriendlyFire), one that still
+-- starts is ended, and the recovery asks whether a REAL enemy is left, not whether the player is "in combat".
+local FEUD_LOG_MAX = 50
+local feudLogs = 0
+
+local function inList(list, mob)
+    for _, a in ipairs(list or {}) do
+        if a == mob then return true end
+    end
+    return false
+end
+
+local function feudLog(fmt, ...)
+    if feudLogs >= FEUD_LOG_MAX then return end
+    feudLogs = feudLogs + 1
+    logInfo(fmt, ...)
+    if feudLogs == FEUD_LOG_MAX then logInfo("[%s] (no more feud lines this load)", NAME) end
+end
+
+--- a living actor in the player's hostile list that is not the player's own side (nor an escort); nil if none
+local function realFoe()
+    local me = tes3.mobilePlayer
+    for _, a in ipairs(me and me.hostileActors or {}) do
+        if a and not a.isDead and not core.isPartySide(a) and not core.isEscort(a) then return a end
+    end
+    return nil
+end
+
+--- whether the player is in a fight with someone who is not one of their own. With a list to read, only a real enemy
+--- in it counts; with nothing listed, the engine's own flag decides (as before).
+local function playerInRealFight()
+    local me = tes3.mobilePlayer
+    if not me or not me.inCombat then return false end
+    if realFoe() then return true end
+    return #(me.hostileActors or {}) == 0
+end
+
+--- `mob` (the player's side) is in a fight with the player: ended on both sides, the hit count reset, and the player
+--- taken out of combat when only the player's own people kept them in it. Returns true if there was a feud.
+local function endFeud(mob, why)
+    local me = tes3.mobilePlayer
+    if not me or not mob or mob == me then return false end
+    pcall(function() mob.friendlyFireHitCount = 0 end)
+    local ok, tangled = pcall(function()
+        return inList(me.hostileActors, mob) or inList(mob.hostileActors, me)
+            or (mob.actionData ~= nil and mob.actionData.target == me)
+    end)
+    if not (ok and tangled) then return false end
+    pcall(mob.stopCombat, mob, true)
+    local _, still = pcall(inList, me.hostileActors, mob)
+    local cleared = false
+    if still == true and not realFoe() then
+        cleared = pcall(me.stopCombat, me, true)
+    end
+    feudLog("[%s] %s was in a fight with the player (%s): ended%s", NAME, idOf(mob), why or "found",
+        cleared and ", the player taken out of combat" or "")
+    return true
+end
+
 -- with assist on, a companion kept out of the player's fight by the detection range joins once an enemy of the
 -- player's comes within it (checked each second)
 local function joinPlayersFight(list)
     local hostile = {}
     for _, a in ipairs(tes3.mobilePlayer.hostileActors or {}) do
-        if a and not a.isDead and not core.isFollower(a) then hostile[#hostile + 1] = a end
+        if a and not a.isDead and not core.isPartySide(a) then hostile[#hostile + 1] = a end
     end
     if #hostile == 0 then return end
     for _, f in ipairs(list) do
@@ -235,6 +298,12 @@ local function joinPlayersFight(list)
 end
 
 local function onCombatStart(e)
+    -- the player and their people never start a fight with each other (a knocked-out companion included)
+    if config.enabled and config.noFriendlyFire and e.actor and e.target and core.areFriends(e.actor, e.target) then
+        feudLog("[%s] %s will not fight %s: the same side, combat blocked", NAME, idOf(e.actor), idOf(e.target))
+        e.block = true
+        return false
+    end
     if ordering or not (controlsOn() or backOffOn()) then return end
     local mob, target, me = e.actor, e.target, tes3.mobilePlayer
     if not mob or not target or not me or mob == me or target == me then return end
@@ -287,6 +356,7 @@ end
 -- shortcut: the planner state is logged once per actor per session while the cause of the lost package is unknown
 -- (setAIFollow did not take on Jiub); drop it once that is fixed
 local reported, rebuilt, forced = {}, {}, {}
+local apart = {}   -- reference id -> sweeps in a row a known companion was in another cell than the player
 
 -- whether the engine runs this actor's AI now (its list of mobiles with running AI)
 local function aiRunning(mob)
@@ -476,6 +546,48 @@ local function refollowAll()
     end
 end
 
+-- a companion left behind in a cell the player went out of (a door taken while it was in a fight: the engine only
+-- takes a follower through that is not fighting, 2026-12-06 Jiub at the Thelas Ancestral Tomb door) is in no
+-- friendlyActors list and no loaded cell, so the sweep below never sees it. The ones kept in the save as following
+-- are brought behind the player once they have been apart for two sweeps, whether or not they were in a fight (it is
+-- frozen with their cell), and the fight they left is ended so the follow order can be given back. One knocked out
+-- (it gets up where it fell, the player goes back for it) or told to wait is not one of these.
+local function fetchLeftBehind(player, list)
+    local here = {}
+    for _, f in ipairs(list) do here[f.mobile.reference.id] = true end
+    local brought = {}
+    for id in pairs(known()) do
+        local ref = tes3.getReference(id)
+        local mob = ref and ref.mobile
+        if ref and not ref.disabled and not here[id] and not (mob and mob.isDead)
+            and not (ref.data and (ref.data.mwcompanionsCollapsed or ref.data.rfuzzo_invincible))
+            and not core.isAttendMeCompanion(ref) and core.cellsApart(ref, player) then
+            apart[id] = (apart[id] or 0) + 1
+            if apart[id] >= 2 then brought[#brought + 1] = ref end
+        else
+            apart[id] = nil
+        end
+    end
+    for i, ref in ipairs(brought) do
+        apart[ref.id] = nil
+        local from = ref.cell and ref.cell.id
+        local pos = core.warpSpot(i, #brought, player.position, player.facing)
+        local ok = pcall(tes3.positionCell, { reference = ref, cell = player.cell, position = pos,
+            orientation = player.orientation:copy() })
+        if not ok then ref.position = pos end
+        logInfo("[%s] %s was left behind in %s: brought behind the player", NAME, ref.id, tostring(from))
+        local handle = tes3.makeSafeObjectHandle(ref)
+        timer.delayOneFrame(function()
+            if not handle:valid() then return end
+            local r = handle:getObject()
+            local m = r.mobile
+            if not m or m.isDead then return end
+            if m.inCombat then m:stopCombat(true) end
+            refollow(m)
+        end)
+    end
+end
+
 local function sweep()
     if not config.enabled or not tes3.player or tes3.menuMode() then return end
     local list = followers()
@@ -488,6 +600,13 @@ local function sweep()
         local mob = f.mobile
         -- the engine can end a follower's fight with the weapon still out, and it then stays out
         if atEase and f.kind == 2 and mob.weaponReady and not mob.inCombat then mob.weaponReady = false end
+        -- a fight kept on with no AI package at all and nobody near the player is a stale one (the same left-behind
+        -- case, in a cell that loaded again): it is ended so the companion follows and may warp
+        if f.kind == 2 and mob.inCombat and not hasPackage(mob) and canWarp
+            and (core.cellsApart(mob.reference, tes3.player)
+                or mob.reference.position:distance(tes3.player.position) > config.warpDistance) then
+            mob:stopCombat(true)
+        end
         if f.kind == 2 then refollow(mob) end
         if config.followerTraits then setTraits(mob) end
         if config.levitateWater then
@@ -506,6 +625,7 @@ local function sweep()
             orientation = player.orientation:copy() })
         if not ok then ref.position = pos end
     end
+    if canWarp then fetchLeftBehind(player, list) end
 end
 
 -- Warp Now (Mod Config button): every companion known to follow the player, loaded or not, knocked out or not, that
@@ -616,6 +736,7 @@ local function collapse(mob, attacker)
     end
     mob.fatigue.currentRaw = -16000
     scheduleRecover(ref.id, config.collapseSeconds)
+    endFeud(mob, "knocked out")
     -- health bars that show 10000 for this actor are told (mwpluginpatches koCompanionBars)
     event.trigger("mwcompanions:collapsed", { reference = ref })
 end
@@ -642,9 +763,14 @@ local function recover(e)
         return
     end
     -- not in the middle of the fight that downed it (user, 2026-12-05: Jiub got up while the skeleton still fought)
+    -- the companion himself may be what keeps the player "in combat" (t305u): that fight is ended first, and only a
+    -- real enemy still on the player's list holds the recovery
     if tes3.mobilePlayer and tes3.mobilePlayer.inCombat then
-        scheduleRecover(id, 3)
-        return
+        endFeud(ref.mobile, "found before getting up")
+        if playerInRealFight() then
+            scheduleRecover(id, 3)
+            return
+        end
     end
     local waiting, keep = ref.data.mwcompanionsCollapsedWaiting, ref.data.mwcompanionsCollapsedOrder
     ref.data.mwcompanionsCollapsed, ref.data.mwcompanionsCollapsedWaiting = nil, nil
@@ -679,7 +805,7 @@ local downedTimer
 
 local function anyHostile(mob)
     for _, a in ipairs(mob.hostileActors or {}) do
-        if a and not a.isDead then return true end
+        if a and not a.isDead and a ~= tes3.mobilePlayer and not core.isPartySide(a) then return true end
     end
     return false
 end
@@ -691,12 +817,15 @@ local function holdDowned()
         local mob = ref and ref.mobile
         if not mob or ref.disabled or mob.isDead then
             downed[id] = nil
-        elseif tes3.mobilePlayer.inCombat or anyHostile(mob) then
-            mob.fatigue.currentRaw = 0
-            left = true
         else
-            downed[id] = nil
-            mob.fatigue.currentRaw = mob.fatigue.base
+            endFeud(mob, "downed escort")
+            if playerInRealFight() or anyHostile(mob) then
+                mob.fatigue.currentRaw = 0
+                left = true
+            else
+                downed[id] = nil
+                mob.fatigue.currentRaw = mob.fatigue.base
+            end
         end
     end
     if not left and downedTimer then
@@ -800,6 +929,17 @@ local function onCombatStarted(e)
     if not config.enabled then return end
     local actor, target = e.actor, e.target
     note(actor, "combat started against " .. idOf(target))
+    -- a fight inside the player's side that got past combatStart (another mod's startCombat, a spell): ended next
+    -- frame, and the others are not called to join it
+    if config.noFriendlyFire and actor and target and core.areFriends(actor, target) then
+        local ours = (actor == tes3.mobilePlayer) and target or actor
+        local handle = tes3.makeSafeObjectHandle(ours.reference)
+        timer.delayOneFrame(function()
+            local ref = handle:valid() and handle:getObject()
+            if ref and ref.mobile then endFeud(ref.mobile, "started anyway") end
+        end)
+        return
+    end
     if config.escortSelfDefense and target ~= tes3.mobilePlayer and core.isEscort(actor)
         and not core.isSelfDefense(actor, target) then
         local handle = tes3.makeSafeObjectHandle(actor.reference)
@@ -811,7 +951,7 @@ local function onCombatStarted(e)
     end
     if not config.assist then return end
     local enemy = (target == tes3.mobilePlayer and actor) or (actor == tes3.mobilePlayer and target) or nil
-    if not enemy or core.isFollower(enemy) then return end
+    if not enemy or core.isPartySide(enemy) then return end
     for _, f in ipairs(followers()) do
         if f.kind == 2 and not f.mobile.inCombat and not core.isEscort(f.mobile) and not commandedElsewhere(f.mobile)
             and not backedOff(f.mobile, enemy) and mayEngage(f.mobile, enemy, true) then
@@ -959,7 +1099,7 @@ event.register(tes3.event.loaded, function()
     ordering = false
     engage, barkMute, backOffLogs = setmetatable({}, WEAK), setmetatable({}, WEAK), 0
     lastLog, logCount = {}, 0
-    reported, rebuilt, forced = {}, {}, {}
+    reported, rebuilt, forced, apart = {}, {}, {}, {}
     watched, history = {}, {}
     restartTick()
     for _, cell in ipairs(tes3.getActiveCells()) do      -- actors already in the world when the save loaded

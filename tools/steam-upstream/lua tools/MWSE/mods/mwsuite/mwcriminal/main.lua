@@ -2,6 +2,7 @@
     mwcriminal: sneaking, theft and door locks in one place.
     One activate handler (priority 9300, above abot Door Locks and Modern Lockpicking so it decides first), one
     detectSneak handler and one book-menu hook. Each behavior has its own MCM switch; all start off.
+    By MW Conflict Tools Team.
 ]]
 
 local logInfo = require("suitelog").info
@@ -461,15 +462,37 @@ local function onInspectorKeyDown(e)
     end
 end
 
--- Essential Indicators: the crosshair is tinted while it rests on something locked the player has no key for
+-- Essential Indicators: a locked door or container that is a crime to open uses the same red as
+-- stealing (Essential Indicators' ownership color). A lock that is not a crime stays white. The
+-- previous brownish-orange locked tint is not used. Crime is core.isOwned (no access, including a
+-- faction thing left at rank -1 for a non-member) and the player does not have the key. In vanilla,
+-- using the key is never a crime, so a lock whose key is on the player (core.hasKey: lockNode.key
+-- in inventory or on a supported keyring) stays white even when the lock is owned.
 local ei
+local STEAL_RED = { 1.0, 0.1, 0.1, 1.0 }   -- Essential Indicators' default ownershipColor
+
+local function stealColor()
+    local c = mwse.loadConfig("Essential Indicators")
+    local col = c and c.ownershipColor
+    if type(col) == "table" and type(col.r) == "number" then
+        return col.r, col.g or 0.1, col.b or 0.1, col.a or 1.0
+    end
+    return STEAL_RED[1], STEAL_RED[2], STEAL_RED[3], STEAL_RED[4]
+end
+
 local function onTargetChanged(e)
     if not ei then return end
     local ref = e.current
     local t = ref and ref.object.objectType
     if config.enabled and config.lockedCrosshair and (t == tes3.objectType.door or t == tes3.objectType.container)
-        and tes3.getLocked({ reference = ref }) and not core.hasKey(ref) then
-        ei.registerColorOverride(1.0, 0.55, 0.1, 1.0, NAME, 900)
+        and tes3.getLocked({ reference = ref }) then
+        if core.isOwned(ref) and not core.hasKey(ref) then
+            local r, g, b, a = stealColor()
+            ei.registerColorOverride(r, g, b, a, NAME, 900)
+        else
+            -- white, so Essential Indicators' looser "has an NPC owner" check cannot leave a legal lock red
+            ei.registerColorOverride(1.0, 1.0, 1.0, 1.0, NAME, 900)
+        end
     else
         ei.deregisterColorOverride(NAME)
     end

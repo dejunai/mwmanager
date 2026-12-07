@@ -58,6 +58,7 @@ local emptyBarterHide = require("mwpluginpatches.patches.emptyBarterHide")
 local textFixes = require("mwpluginpatches.patches.textFixes")
 local ssqnIcons = require("mwpluginpatches.patches.ssqnIcons")
 local animatedDialogueCamera = require("mwpluginpatches.patches.animatedDialogueCamera")
+local animatedDialogueGuard = require("mwpluginpatches.patches.animatedDialogueGuard")
 local fakeGoldCoin = require("mwpluginpatches.patches.fakeGoldCoin")
 local readBooksTake = require("mwpluginpatches.patches.readBooksTake")
 local stAlchemyMossWebs = require("mwpluginpatches.patches.stAlchemyMossWebs")
@@ -68,6 +69,7 @@ local jiubCliffRacers = require("mwpluginpatches.patches.jiubCliffRacers")
 local alchemyChanceRefresh = require("mwpluginpatches.patches.alchemyChanceRefresh")
 local abotFishingRod = require("mwpluginpatches.patches.abotFishingRod")
 local koCompanionBars = require("mwpluginpatches.patches.koCompanionBars")
+local etheralGhostsSolid = require("mwpluginpatches.patches.etheralGhostsSolid")
 
 -- OAAB and Garden of Dreams call include("MWCA.interop") at file scope when their
 -- main.lua is loaded. That is after this file (load-priority 4500) and before
@@ -247,6 +249,7 @@ local function onInitialized()
 
     safeInit("ssqnIcons", function() return ssqnIcons.init() end)
     safeInit("animatedDialogueCamera", function() return animatedDialogueCamera.init() end)
+    safeInit("animatedDialogueGuard", function() return animatedDialogueGuard.init() end)
     safeInit("qcvlSemperioHello", function() return qcvlSemperioHello.init() end)
     if safeInit("intruderKeyholder", function() return intruderKeyholder.init() end) then
         logInfo("[mwpluginpatches] Intruder: a key you carry to a door in a cell makes you no trespasser there.")
@@ -289,6 +292,9 @@ local function onInitialized()
     end
     if safeInit("koCompanionBars", function() return koCompanionBars.init() end) then
         logInfo("[mwpluginpatches] Seph's Enemy Bars / HUD Companion Health Bar: a knocked-out companion's bar shows 1 health, not mwcompanions' 10000.")
+    end
+    if safeInit("etheralGhostsSolid", function() return etheralGhostsSolid.init() end) then
+        logInfo("[mwpluginpatches] Etheral Ghosts: a ghost turns solid once its health is low or it dies, so its corpse stays inside the walls.")
     end
     if config.uiExpansionStatDamageEnabled and config.isUIExpansionActive() then
         safeInit("uiExpansionStatDamage", function() return uiExpansionStatDamage.init() end)

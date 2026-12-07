@@ -526,8 +526,7 @@ def undo(game_dir, data_dir, m):
         nifs.update(e.get("nif", []))
     for pp in sorted(plugins):
         try:
-            with open(pp, "rb") as f:
-                data = f.read()
+            data = m.read_plugin_bytes(pp)
             new, hits = retarget_plugin_bytes(data, pairs, m)
             if hits:
                 st = os.stat(pp)
@@ -648,8 +647,7 @@ def apply_mod(root, plan, m, game_dir, plugin_name=None, log=print):
         if not pf.lower().endswith((".esp", ".esm")):
             continue
         try:
-            with open(pp, "rb") as f:
-                data = f.read()
+            data = m.read_plugin_bytes(pp)
             new, hits = retarget_plugin_bytes(data, pairs, m)
         except (OSError, m.FormatError) as e:
             log(f"  {pf}: not read ({e})")

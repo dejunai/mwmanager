@@ -107,7 +107,7 @@ from mwdialog_backup import (  # noqa: E402,F401
     index_dir)
 from mwdialog_loadorder import (  # noqa: E402,F401
     BAD_RULE_ENTRIES, changed_since_sort, DATE_BASE, default_ini, game_files_overflow, ini_game_files, INI_SECTION_LIMIT, LOAD_ORDER_FILE,
-    interleaved_in_patches, LOAD_ORDER_WRITTEN, name_matcher, parse_rules, PLUGIN_EXTS, read_ini_sections,
+    game_order_for_saves, interleaved_in_patches, LOAD_ORDER_WRITTEN, name_matcher, parse_rules, PLUGIN_EXTS, read_ini_sections,
     read_load_order, rule_entry_lines, set_game_files, sort_vanilla, truncated_game_files, write_ini_game_files,
     write_load_order, write_sort_snapshot
 )
@@ -3623,7 +3623,7 @@ def run_repair_sounds(args):
     for n in names:
         p = os.path.join(data_dir, n)
         try:
-            data = open(p, "rb").read()
+            data = read_plugin_bytes(p)
         except OSError:
             continue
         for _off, tag, _fl, b in iter_records(data):
@@ -3751,8 +3751,7 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
     """Rewrite one plugin according to its plan. Returns number of changes made.
     With `collect` (a list), nothing is written: each changed INFO is appended as
     (DIAL record bytes, new INFO record bytes) for building a patch plugin."""
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     records = list(iter_records(data))
     pl = plugin.lower()
 
@@ -4145,8 +4144,7 @@ def patch_contents(path):
     """(topic lower, response id lower) pairs that an existing patch already overrides."""
     covered = set()
     try:
-        with open(path, "rb") as f:
-            data = f.read()
+        data = read_plugin_bytes(path)
         topic = None
         for off, tag, flags, body in iter_records(data):
             if tag == "DIAL":
@@ -4321,8 +4319,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
               "for an older version of its master):")
         in_patch = set()
         try:
-            with open(os.path.join(args.data_dir, PATCH_NAME), "rb") as f:
-                pdata = f.read()
+            pdata = read_plugin_bytes(os.path.join(args.data_dir, PATCH_NAME))
             for _o, ptag, _f, pbody in iter_records(pdata):
                 pn = first_sub(pbody, b"NAME") if ptag in REF_TAGS else None
                 if pn is not None:
@@ -5070,8 +5067,7 @@ def run_merge(args, plugins, bsas, data_dirs):
     in_data = os.path.normcase(os.path.dirname(os.path.abspath(out_path))) == data_abs
     inputs = []
     for p in paths:
-        with open(p, "rb") as f:
-            inputs.append((os.path.basename(p), f.read()))
+        inputs.append((os.path.basename(p), read_plugin_bytes(p)))
     names_l = [n.lower() for n, _d in inputs]
     if len(set(names_l)) != len(names_l):
         print("--merge: two inputs have the same file name; rename one first", file=sys.stderr)
@@ -5097,8 +5093,7 @@ def run_merge(args, plugins, bsas, data_dirs):
         topics |= tp
     for i, (n, p) in enumerate(scan_list, 1):
         try:
-            with open(p, "rb") as f:
-                data = f.read()
+            data = read_plugin_bytes(p)
             sizes[n.lower()] = len(data)
             add_defs(data)
         except (OSError, FormatError) as e:
@@ -5192,10 +5187,12 @@ def run_merge(args, plugins, bsas, data_dirs):
         st = os.stat(out_path)
         shutil.copy2(out_path, bak)
         os.replace(tmp, out_path)
+        forget_cached(out_path)
         os.utime(out_path, ns=(st.st_atime_ns, st.st_mtime_ns))
         print(f"\n  Replaced {out_path} (old version saved as {os.path.basename(bak)}, date kept)")
     else:
         os.replace(tmp, out_path)
+        forget_cached(out_path)
         when = next_free_date(args.data_dir, os.path.basename(out_path))
         if when:
             os.utime(out_path, (when, when))
@@ -5525,8 +5522,7 @@ def run_auto_merge(args, plugins, bsas, data_dirs):
 
     inputs = []
     for c in cands:
-        with open(dict(order)[c], "rb") as f:
-            inputs.append((c, f.read()))
+        inputs.append((c, read_plugin_bytes(dict(order)[c])))
     sizes = {n.lower(): profs[n.lower()]["size"] for n, _p in order if n.lower() in profs}
     log = []
     # Objects two or more inputs change: the merge would keep only the last input's whole record, and
@@ -5618,6 +5614,7 @@ def run_auto_merge(args, plugins, bsas, data_dirs):
     if os.path.exists(out_path):
         shutil.copy2(out_path, backup_path(out_path))
     os.replace(tmp, out_path)
+    forget_cached(out_path)
     MH.record_patch(out_path, args.data_dir)          # final: its hash is what --play checks
     when = os.path.getmtime(order[P][1]) + 60     # just after the last plugin (before our end patches)
     os.utime(out_path, (when, when))
@@ -5676,6 +5673,7 @@ def run_unmerge(args, plugins):
         if os.path.exists(p):
             bak = backup_path(p)
             os.replace(p, bak)
+            forget_cached(p)
             print(f"  {out}: removed (kept as {os.path.basename(bak)})")
         del rec[out]
     full = sort_vanilla([lookup[n.lower()] for n in keep if n.lower() in lookup] + back)
@@ -5709,8 +5707,7 @@ def run_clean(args, plugins, only):
     set_title("mwdialog_check - clean")
     needs, info = defaultdict(lambda: (set(), set())), {}
     for name, path in targets:
-        with open(path, "rb") as f:
-            data = f.read()
+        data = read_plugin_bytes(path)
         try:
             masters = plugin_masters(data)
             missing = [m for m in masters if m.lower() not in lookup]
@@ -5743,8 +5740,7 @@ def run_clean(args, plugins, only):
     results = {}                                      # name -> (records out, Counter, details)
     load_pos = {n.lower(): i for i, (n, _p) in enumerate(plugins)}
     for name, (path, masters, persistent) in info.items():
-        with open(path, "rb") as f:
-            data = f.read()
+        data = read_plugin_bytes(path)
         masters_l = [m.lower() for m in masters]         # MAST order: what FRMR master numbers count
         by_load = sorted(masters_l, key=lambda x: load_pos.get(x, -1))   # load order: the last one wins
         out, stats, details = [], Counter(), []
@@ -5893,7 +5889,7 @@ def _cell_keys_of(path):
     """The cell keys a plugin has a CELL record for (read-only)."""
     keys = set()
     try:
-        for _off, tag, _flags, body in iter_records(open(path, "rb").read()):
+        for _off, tag, _flags, body in iter_records(read_plugin_bytes(path)):
             if tag == "CELL":
                 k, _l = cell_key(body)
                 if k:
@@ -6015,7 +6011,7 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
 
     def read(n, p, keys=None, own_digests=None, hist_keys=()):
         try:
-            data = open(p, "rb").read()
+            data = read_plugin_bytes(p)
         except OSError as e:
             master_errors[n] = str(e)
             print(f"  WARNING: could not read {n}: {e}", file=sys.stderr)
@@ -7237,7 +7233,7 @@ def moved_and_replaced(order, ctx, cells, out, heads, out_heads, put, edit_block
         if pi is None or not offs:
             continue
         try:
-            data = open(order[pi][1], "rb").read()
+            data = read_plugin_bytes(order[pi][1])
         except OSError:
             continue
         ms = masters_of.get(mover, [])
@@ -7302,6 +7298,7 @@ def fix_cell_winners(args, plugins, report=None):
         cur = read_load_order(args) or []
         if os.path.exists(out_path) and not args.dry_run and keeps_deletions(out_path, None, args, plugins):
             os.replace(out_path, backup_path(out_path))
+            forget_cached(out_path)
             set_game_files(args.ini or os.path.join(game_dir, "Morrowind.ini"),
                            [n for n in cur if n.lower() != CELL_WINNER_PATCH.lower()], "--fix (cell winners)")
             print(f"  {CELL_WINNER_PATCH} no longer needed: removed.")
@@ -7344,7 +7341,7 @@ def fix_cell_winners(args, plugins, report=None):
     for pi, (n, p) in enumerate(order):
         low = n.lower()
         try:
-            data = open(p, "rb").read()
+            data = read_plugin_bytes(p)
             ms = [x.lower() for x in plugin_masters(data)]
             recs = list(iter_records(data))
         except (OSError, FormatError):
@@ -7749,7 +7746,7 @@ def fix_cell_winners(args, plugins, report=None):
             if low not in by_plugin:
                 continue
             try:
-                data = open(p, "rb").read()
+                data = read_plugin_bytes(p)
             except OSError:
                 continue
             ms = masters_of.get(low, [])
@@ -7812,7 +7809,7 @@ def fix_cell_winners(args, plugins, report=None):
             by_plugin[vs[-1][0]].append((g, vs[-1][2]))
     for pi, todo in by_plugin.items():
         try:
-            data = open(order[pi][1], "rb").read()
+            data = read_plugin_bytes(order[pi][1])
         except OSError:
             continue
         for g, off in todo:
@@ -7897,7 +7894,7 @@ def fix_cell_winners(args, plugins, report=None):
         refs = {}                                # ref key -> (plugin, group, block, cell key): latest version
         for pi in sorted(need):
             try:
-                data = open(order[pi][1], "rb").read()
+                data = read_plugin_bytes(order[pi][1])
             except OSError:
                 continue
             ms = masters_of.get(names[pi], [])
@@ -8683,8 +8680,7 @@ def fix_omwaddon_masters(args, plugins=None):
         if args.dry_run:
             print(f"  {name}: would change {what}")
             continue
-        with open(path, "rb") as f:
-            data = f.read()
+        data = read_plugin_bytes(path)
         recs = [data[off:off + 16 + len(body)] for off, _t, _f, body in iter_records(data)]
         _off, _rtag, flags, body = next(iter_records(data))
         subs, ren, i = list(iter_subs(body)), {a.lower(): b for a, b in changes}, 0
@@ -8762,8 +8758,7 @@ def fix_long_names(args, plugins, bsas):
         if is_our_patch(name):
             continue
         try:
-            with open(path, "rb") as f:
-                data = f.read()
+            data = read_plugin_bytes(path)
             recs = list(iter_records(data))
         except (OSError, FormatError):
             continue
@@ -8968,8 +8963,7 @@ def fix_ref_groups(args, plugins):
         if is_our_patch(name) or not name.lower().endswith(FIXABLE_EXT) or (only and name.lower() not in only):
             continue
         try:
-            with open(path, "rb") as f:
-                data = f.read()
+            data = read_plugin_bytes(path)
             ms = [x.lower() for x in plugin_masters(data)]
             recs = list(iter_records(data))
         except (OSError, FormatError):
@@ -8994,8 +8988,7 @@ def fix_ref_groups(args, plugins):
     persists = set()                       # objects some plugin flags "References Persist"
     for name, path in plugins:
         try:
-            with open(path, "rb") as f:
-                d = f.read()
+            d = read_plugin_bytes(path)
             for off, tag, flags, body in iter_records(d):
                 if flags & HDR_PERSISTENT and tag not in ("CELL", "INFO", "DIAL", "LAND", "PGRD", "TES3"):
                     persists.add(cstr(first_sub(body, b"NAME") or b"").lower())
@@ -9013,8 +9006,7 @@ def fix_ref_groups(args, plugins):
         if not p:
             continue
         try:
-            with open(p, "rb") as f:
-                odata = f.read()
+            odata = read_plugin_bytes(p)
             oms = [x.lower() for x in plugin_masters(odata)]
             for off, tag, flags, body in iter_records(odata):
                 if tag != "CELL":
@@ -9124,8 +9116,7 @@ def _cell_ref_used_by(esm, found, plugins):
         if name.lower() == esm.lower() or is_our_patch(name):
             continue
         try:
-            with open(path, "rb") as f:
-                data = f.read()
+            data = read_plugin_bytes(path)
             masters = [x.lower() for x in plugin_masters(data)]
         except (OSError, FormatError):
             continue
@@ -9173,8 +9164,7 @@ def fix_cell_layouts(args, plugins):
         got = cache.get(key, stamp)
         if got is None:
             try:
-                with open(path, "rb") as f:
-                    data = f.read()
+                data = read_plugin_bytes(path)
                 scales = late_scales(data)[1]
                 found, left = misplaced_duplicates(data)
             except (OSError, FormatError, struct.error) as e:
@@ -9210,8 +9200,7 @@ def fix_cell_layouts(args, plugins):
             if args.dry_run:
                 lines.append(f"  {name}: {what} (dry run: not changed)")
                 continue
-            with open(path, "rb") as f:
-                data = f.read()
+            data = read_plugin_bytes(path)
             original = data
             data, scale_count = late_scales(data)
             if found:
@@ -9281,6 +9270,7 @@ def retire_performers_patch(args):
     if os.path.exists(path):
         bak = backup_path(path)
         os.replace(path, bak)
+        forget_cached(path)
     if PERFORMER_PATCH.lower() in {n.lower() for n in cur}:
         set_game_files(args.ini or os.path.join(game_dir, "Morrowind.ini"),
                        [n for n in cur if n.lower() != PERFORMER_PATCH.lower()], "--fix (performers now in MWSE)")
@@ -10398,8 +10388,7 @@ def content_rules(plugins):
     for n, p in plugins:
         if n.lower().endswith(".esm"):
             try:
-                with open(p, "rb") as f:
-                    data = f.read()
+                data = read_plugin_bytes(p)
                 for off, tag, flags, body in iter_records(data):
                     note_links(n, tag, flags, body)
                     if tag not in CONTENT_SKIP_TAGS:
@@ -10411,8 +10400,7 @@ def content_rules(plugins):
     for i, (n, p) in enumerate(esps):
         ids = set()
         try:
-            with open(p, "rb") as f:
-                data = f.read()
+            data = read_plugin_bytes(p)
             for off, tag, flags, body in iter_records(data):
                 note_links(n, tag, flags, body)
                 if tag in CONTENT_SKIP_TAGS:
@@ -12157,24 +12145,12 @@ def _main(argv=None):
             print(f"--update-saves: expected a number of saves or 'all', not {args.update_saves!r}")
             return 2
         data_dir = os.path.abspath(args.data_dir)
-        # the order the game loads, which a save's plugin list must match: Morrowind.ini says which plugins are on,
-        # their dates say the order (masters first); resolve() puts our generated patches in an order of its own
-        lookup = index_dir(data_dir)
-        listed = ini_game_files(default_ini(args))
-        missing = [n for n in listed if n.lower() not in lookup]
-        if not listed or missing:       # a guessed order, or a plugin's scripts and objects looking gone, harms saves
-            print(f"--update-saves: " + (f"Morrowind.ini lists plugins that aren't in Data Files: "
-                                         f"{', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''} (a mod "
-                                         "manager's virtual folder, or removed mods still switched on)"
-                                         if missing else f"no plugin list in {default_ini(args)} (missing, "
-                                         "unreadable or empty)")
-                  + ", so the game's load order is unknown. Nothing was written.")
-            return 2
-        # shortcut: plugins with the same date are taken by name, as sort_vanilla does; the engine's tie order is unverified
-        game = [(os.path.basename(p), p) for p in sort_vanilla([lookup[n.lower()] for n in listed])]
-        if [n.lower() for n, _p in game] != [n.lower() for n in listed]:
-            print("--update-saves: Morrowind.ini lists the plugins in another order than their dates; the game "
-                  "loads by date (masters first), so saves are fitted to that order.")
+        # the order the game loads, which a save's plugin list must match: our load order file says which plugins
+        # are on (Morrowind.ini is only written from it at --play, so outside a run it may be cut off), their dates
+        # say the order (masters first); resolve() puts our generated patches in an order of its own
+        game, rc = game_order_for_saves(args, data_dir)
+        if game is None:
+            return rc
         return MS.update_saves(game, data_dir, os.path.dirname(data_dir), count, dry_run=args.dry_run,
                                archives=active_archives(args))
     if args.merge_plan:

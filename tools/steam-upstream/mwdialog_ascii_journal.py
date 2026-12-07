@@ -166,7 +166,7 @@ def _rewrite_esm_records(path, pairs):
     import mwdialog_check as m
     import mwdialog_tes3 as T
     try:
-        data = open(path, "rb").read()
+        data = T.read_plugin_bytes(path)
     except OSError:
         return [], [], []
     new_data, hits, changed = ah.plugin_path_records(data, pairs)

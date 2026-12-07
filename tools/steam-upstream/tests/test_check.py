@@ -412,7 +412,7 @@ def test_plugin_read_cache_tracks_replacement_fill_and_clear(tmp_path, monkeypat
     import mwdialog_tes3 as T
 
     monkeypatch.setattr(T, "_READ_CACHE_MAX", 8)
-    a, b, c = (tmp_path / name for name in ("a.esp", "b.esp", "c.esp"))
+    a, b, c = (tmp_path / name for name in ("a.esm", "b.esm", "c.esm"))
     for path, data in ((a, b"aaa"), (b, b"bbbb"), (c, b"ccccc")):
         path.write_bytes(data)
 
@@ -445,7 +445,7 @@ def test_plugin_read_cache_hits_on_repeated_passes_bigger_than_the_cap(tmp_path,
     import mwdialog_tes3 as T
 
     monkeypatch.setattr(T, "_READ_CACHE_MAX", 8)
-    paths = [tmp_path / f"{n}.esp" for n in "abcd"]
+    paths = [tmp_path / f"{n}.esm" for n in "abcd"]
     for p in paths:
         p.write_bytes(b"xxx")
     opened = []
@@ -453,7 +453,7 @@ def test_plugin_read_cache_hits_on_repeated_passes_bigger_than_the_cap(tmp_path,
     monkeypatch.setattr(builtins, "open", lambda f, *a, **k: (opened.append(os.path.basename(f)), real_open(f, *a, **k))[1])
     for _pass in range(3):
         assert [T.read_plugin_bytes(p) for p in paths] == [b"xxx"] * 4
-    assert opened == ["a.esp", "b.esp", "c.esp", "d.esp"] + ["c.esp", "d.esp"] * 2
+    assert opened == ["a.esm", "b.esm", "c.esm", "d.esm"] + ["c.esm", "d.esm"] * 2
     T.clear_read_cache()
     assert T._READ_CACHE_BYTES == 0
     assert not T._READ_CACHE

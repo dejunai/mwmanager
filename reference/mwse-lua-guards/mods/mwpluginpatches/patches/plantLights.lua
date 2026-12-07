@@ -20,7 +20,11 @@ local logInfo = require("suitelog").info
 -- within 160 units of it. (Judging plant kinds once over every cell found none:
 -- a cell's herbs aren't loaded until the cell is.) GH harvests on activate and blocks it, so no container opens:
 -- a light is dimmed again one frame after one of its plants is activated. Harvest Lights should be off: while it
--- is on, this patch doesn't start. No mod's files are edited. By MW Conflict Tools Team.
+-- is on, this patch doesn't start. A plant's own light is taken off with deleteDynamicLightAttachment(false)
+-- after it is unlinked from the nodes it lights, taken off its parent, and updateEffects is called.
+-- deleteDynamicLightAttachment(true) is never used: MWSE dereferences light->parentNode with no null check,
+-- and pcall cannot catch that access violation (the same rule as gitdWindowLights). No mod's files are edited.
+-- By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
 
@@ -129,8 +133,92 @@ function this.dim(light, why)
     return complete
 end
 
-local function dropLight(plant)
-    if plant.sceneNode then plant:deleteDynamicLightAttachment(true) end   -- an unloaded one took it along
+local function get(t, k)
+    if t == nil then return nil end
+    local ok, v = pcall(function() return t[k] end)
+    if ok then return v end
+    return nil
+end
+
+local function call(obj, method, ...)
+    if obj == nil or type(obj[method]) ~= "function" then return end
+    local a, b = ...
+    pcall(function() obj[method](obj, a, b) end)
+end
+
+local function updateEffects(node)
+    call(node, "updateEffects")
+end
+
+-- The nodes a light still illuminates: MWSE exposes affectedNodes as a linked list
+-- (iterate, or head/next) or as a table of nodes.
+local function affectedNodes(light)
+    local nodes, list = {}, get(light, "affectedNodes")
+    if list == nil then return nodes end
+    if type(list.iterate) == "function" then
+        pcall(function()
+            for node in list:iterate() do nodes[#nodes + 1] = node end
+        end)
+        if #nodes > 0 then return nodes end
+    end
+    local n = get(list, "head") or get(list, "front") or list[1]
+    local guard = 0
+    while n ~= nil and guard < 1024 do
+        guard = guard + 1
+        local node = get(n, "node") or get(n, "data") or n
+        if node ~= nil then nodes[#nodes + 1] = node end
+        n = get(n, "next") or get(n, "forward")
+    end
+    if #nodes == 0 and type(list) == "table" then
+        for _, node in pairs(list) do
+            if node ~= nil and (type(node) == "table" or type(node) == "userdata") then
+                if get(node, "updateEffects") ~= nil or get(node, "children") ~= nil
+                    or type(node.updateEffects) == "function" then
+                    nodes[#nodes + 1] = node
+                end
+            end
+        end
+    end
+    return nodes
+end
+
+-- Unlink a light from the nodes it illuminates before it is removed from the graph.
+-- Leaving a stale effect pointer is what UpdateEffectsDownward walks into.
+function this.unlinkLight(light)
+    if light == nil then return end
+    call(light, "detachAll")
+    for _, node in ipairs(affectedNodes(light)) do
+        call(light, "detachAffectedNode", node)
+        if type(node) == "table" or type(node) == "userdata" then
+            call(node, "detachEffect", light)
+            updateEffects(node)
+        end
+    end
+end
+
+-- Never pass true: MWSE does light->parentNode->detachChild with no null check,
+-- and pcall cannot catch that access violation (the same rule as gitdWindowLights).
+function this.dropLight(plant)
+    if plant == nil then return end
+    local att
+    if type(plant.getAttachedDynamicLight) == "function" then
+        local ok, got = pcall(function() return plant:getAttachedDynamicLight() end)
+        if ok then att = got end
+    end
+    local light = att and (get(att, "light") or att) or nil
+    if light ~= nil then
+        this.unlinkLight(light)
+        local parent = get(light, "parent") or get(light, "parentNode")
+        if parent ~= nil and type(parent.detachChild) == "function" then
+            pcall(function() parent:detachChild(light) end)
+        end
+        updateEffects(parent)
+    end
+    updateEffects(get(plant, "sceneNode"))
+    call(plant, "detachDynamicLightFromAffectedNodes")
+    if type(plant.deleteDynamicLightAttachment) == "function" then
+        pcall(function() plant:deleteDynamicLightAttachment(false) end)
+    end
 end
 
 local function stillLit(plant)
@@ -144,7 +232,7 @@ function this.plantLight(plant, light, on)
         wanted[plant] = nil
         if lit[plant] then
             lit[plant] = nil
-            pcall(dropLight, plant)                    -- the plant may be a dead ref
+            pcall(this.dropLight, plant)               -- the plant may be a dead ref
         end
         return true
     end
@@ -158,6 +246,7 @@ function this.plantLight(plant, light, on)
     node:setRadius(math.max(this.MIN_PLANT_RADIUS, (light.object.radius or 128) * 0.675))
     node.dimmer = baseDimmer[light] or 1
     plant:getOrCreateAttachedDynamicLight(node)
+    updateEffects(plant.sceneNode)
     lit[plant] = true
     return true
 end
@@ -235,7 +324,7 @@ function this.rebuild()
     for p in pairs(lit) do                          -- lit before, not wanted now (cell left, plant picked, no longer paired)
         if not wanted[p] then
             lit[p] = nil
-            pcall(dropLight, p)
+            pcall(this.dropLight, p)
         end
     end
     if incomplete then this.retry(1) end

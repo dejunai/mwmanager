@@ -116,7 +116,8 @@ yesNo(locks, "lockedNotification", "Show a notice for locked things",
     "Shows a 'Locked' message when something you try is locked. The locked door or chest sound always plays, "
         .. "whether this is on or off; the notice is there if you play without sound.")
 yesNo(locks, "lockedCrosshair", "Tint the crosshair on locked things",
-    "With Essential Indicators installed, the crosshair turns orange over a locked door or container you have no key for.")
+    "With Essential Indicators installed, a locked door or container that is a crime to open uses the same red as stealing. "
+        .. "A lock that is not a crime to open stays white, including one you have the key for, even if it is owned.")
 yesNo(locks, "eveningLocks", "Owned homes lock in the evening",
     "Homes and shops lock outside opening hours (set below) and whenever their owner is away, including doors from a public interior such as a Vivec waistworks or canalworks. Ladders, trapdoors, hatches and other doors into a public hall or the exterior are not locked. Public places never lock, guild halls stay open to members, a dead owner's home is unlocked, and empty unowned rooms stay open. The door back out of a shop or home is never locked by this, so you are not trapped inside. Replaces abot Door Locks.")
 yesNo(locks, "knocking", "Knock on locked doors",

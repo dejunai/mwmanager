@@ -15,8 +15,8 @@ TOOLS = ["mwdialog_check.py", "vortex_tidy.py", "mwdialog_luafix.py", "mwdialog_
 
 
 def test_version_string():
-    assert mwdialog_version.__version__ == "0.98.2-beta"
-    assert "0.98.2-beta" in mwdialog_version.version_label()
+    assert mwdialog_version.__version__ == "0.98.3-beta"
+    assert "0.98.3-beta" in mwdialog_version.version_label()
     assert "mwdialog_check" in mwdialog_version.version_label("mwdialog_check")
 
 
@@ -25,13 +25,13 @@ def test_version_flag_prints_and_exits_zero(tool):
     r = subprocess.run([sys.executable, str(ROOT / tool), "--version"],
                        capture_output=True, text=True, cwd=str(ROOT))
     assert r.returncode == 0, r.stderr
-    assert "0.98.2-beta" in (r.stdout + r.stderr)
+    assert "0.98.3-beta" in (r.stdout + r.stderr)
 
 
 def test_pack_report_summary_includes_version():
     text = MR.summary_text({}, [], [], "2026-01-01 00:00:00")
     assert "conflict-tools report: scrub summary" in text
-    assert "version: 0.98.2-beta" in text
+    assert "version: 0.98.3-beta" in text
 
 
 def test_release_py_refuses_a_mismatched_version():

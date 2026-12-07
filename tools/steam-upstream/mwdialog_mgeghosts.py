@@ -10,7 +10,7 @@ from collections import Counter
 
 from mwdialog_cellmods import COLLIDE_DATA, object_info
 from mwdialog_records import block_key, split_cell
-from mwdialog_tes3 import FormatError, cell_key, cstr, iter_records, read_header_masters
+from mwdialog_tes3 import FormatError, cell_key, cstr, iter_records, read_header_masters, read_plugin_bytes
 
 NAME = "Conflict Tools Ghost Statics"
 
@@ -41,8 +41,7 @@ def exterior_placements(plugins):
     final = {}
     for name, path in plugins:
         try:
-            with open(path, "rb") as f:
-                data = f.read()
+            data = read_plugin_bytes(path)
             masters = [x.lower() for x in read_header_masters(path)]
         except (OSError, FormatError):
             continue

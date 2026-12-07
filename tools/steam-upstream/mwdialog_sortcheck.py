@@ -5,7 +5,7 @@ they share, builds the same patches, so the follow-up --fix --multipatch can be 
 import hashlib
 
 from mwdialog_records import block_key, split_cell
-from mwdialog_tes3 import FormatError, iter_records, plugin_masters, record_id
+from mwdialog_tes3 import FormatError, iter_records, plugin_masters, read_plugin_bytes, record_id
 
 
 def flipped_pairs(old, new):
@@ -16,8 +16,7 @@ def flipped_pairs(old, new):
 
 def record_digests(path, name):
     """{record key: digest} for one plugin; a cell's settings and each reference it places are keys of their own."""
-    with open(path, "rb") as f:
-        data = f.read()
+    data = read_plugin_bytes(path)
     masters = [m.lower() for m in plugin_masters(data)]
     out = {}
     for off, tag, flags, body in iter_records(data):

@@ -60,6 +60,7 @@ local function recordScroll(book)
     if plainpaper.isBlankSheet(book) then return end            -- plain paper never joins the list
     if not onList(list, book.id) then
         table.insert(list, { id = book.id, name = book.name })
+        logInfo("[mwpluginpatches] Read books: '%s' (%s) added to Book Worm's list.", tostring(book.name), tostring(book.id))
     end
 end
 
@@ -67,11 +68,11 @@ end
 -- so a scroll window opened for one note never records an earlier book
 function this.onBookGetText(e)
     currentBook = e.book
-    -- the scroll window can finish building before bookGetText, leaving currentBook empty in onScrollMenu
-    if scrollMenuOpen() then
-        recordScroll(e.book)
-        currentBook = nil
-    end
+    -- unclaimed bookGetText is a real read (plainpaper claims its scans), so record now.
+    -- waiting for MenuScroll misses notes: menuExit can clear currentBook first, and a later
+    -- open can show stored text (tes3ui.showScrollMenu) without firing bookGetText again
+    recordScroll(e.book)
+    currentBook = nil
 end
 
 function this.onScrollMenu()

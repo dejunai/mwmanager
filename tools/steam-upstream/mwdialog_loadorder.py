@@ -18,6 +18,7 @@ from mwdialog_backup import (  # noqa: E402
 from mwdialog_tes3 import (  # noqa: E402
     MW_ERRORS, safe_write_bytes)
 import mwdialog_paths as MP  # noqa: E402
+from mwdialog_patchfile import PATCH_NAME as ESM_FIXES_PATCH  # noqa: E402
 print = MT.printer()  # noqa: A001
 
 
@@ -103,6 +104,62 @@ def read_load_order(args):
     print(f"Created {LOAD_ORDER_FILE} from Morrowind.ini's [Game Files] ({len(names)} plugins). From now on this "
           f"file is the load order; Morrowind.ini only gets it when --play starts the game.", file=sys.stderr)
     return names
+
+
+def saved_load_order(args):
+    """The plugin list in mwdialog_load_order.txt (or its backup when that one is empty), read only: nothing is
+    written, whatever state the files are in. None when there is no such list."""
+    game_dir = os.path.dirname(os.path.abspath(args.data_dir))
+    path = MP.state_path(game_dir, LOAD_ORDER_FILE)
+    for source in (path, bak_home(path) + ".bak"):
+        if not os.path.isfile(source):
+            continue
+        with open(source, "r", encoding="utf-8", errors="replace") as f:
+            out = [s for s in (line.strip() for line in f) if s and not s.startswith(";")]
+        if out:
+            return out
+    return None
+
+
+def game_order_for_saves(args, data_dir, log=print):
+    """What --update-saves fits saves to: (the plugins as [(name, path)] in the order the game loads them, None), or
+    (None, 2) when that order can't be known (nothing is written then; the reason went to `log`).
+    Which plugins are on comes from this tool's own load order file (mwdialog_load_order.txt): Morrowind.ini's
+    [Game Files] is only written from it when --play starts the game or a run changes the order, so outside a run it
+    can be cut off (Windows' 32,767-character section limit, a mod manager) or stale. The ini is read only when
+    there is no load order file at all. The dates say the order (masters first), as the game loads them."""
+    ini = default_ini(args)
+    saved = saved_load_order(args)
+    listed = saved if saved is not None else ini_game_files(ini)
+    where = LOAD_ORDER_FILE if saved is not None else "Morrowind.ini"
+    lookup = index_dir(data_dir)
+    missing = [n for n in listed if n.lower() not in lookup]
+    if not listed or missing:       # a guessed order, or a plugin's scripts and objects looking gone, harms saves
+        log("--update-saves: " + (f"{where} lists plugins that aren't in Data Files: "
+                                  f"{', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''} (a mod "
+                                  "manager's virtual folder, or removed mods still switched on)"
+                                  if missing else f"no plugin list in {where if saved is not None else ini} "
+                                  "(missing, unreadable or empty)")
+            + ", so the game's load order is unknown. Nothing was written. Fix the list, then run this again.")
+        return None, 2
+    if saved is not None:
+        have = {n.lower() for n in listed}
+        in_ini = {n.lower(): n for n in ini_game_files(ini)}
+        only_ini = [n for k, n in in_ini.items() if k not in have]
+        only_file = [n for n in listed if n.lower() not in in_ini]
+        if only_ini or only_file:     # expected between runs: the ini gets the list at --play; the saves follow the file
+            log(f"--update-saves: saves are fitted to {LOAD_ORDER_FILE} ({len(listed)} plugins); Morrowind.ini lists "
+                f"{len(in_ini)}" + (f" (not in the load order: {', '.join(only_ini[:4])}{' ...' if len(only_ini) > 4 else ''})"
+                                    if only_ini else "")
+                + (f" (missing from it: {', '.join(only_file[:4])}{' ...' if len(only_file) > 4 else ''})"
+                   if only_file else "")
+                + "; --play writes the load order to it.")
+    # shortcut: plugins with the same date are taken by name, as sort_vanilla does; the engine's tie order is unverified
+    game = [(os.path.basename(p), p) for p in sort_vanilla([lookup[n.lower()] for n in listed])]
+    if [n.lower() for n, _p in game] != [n.lower() for n in listed]:
+        log("--update-saves: the load order lists the plugins in another order than their dates; the game "
+            "loads by date (masters first), so saves are fitted to that order.")
+    return game, None
 
 
 LOAD_ORDER_WRITTEN = set()          # game folders whose load order file this run changed
@@ -402,12 +459,14 @@ def changed_since_sort(game_dir, data_dir, order, skip=()):
 
 
 def interleaved_in_patches(data_dir, order, changed, ours):
-    """[(name, why)]: the changed plugins that would load among or after our generated patches. Two ways to land
-    there: the load order lists it after the first of our patches (`ours`: lower-case names), or (an .esp: the game
-    puts masters first whatever their date) its date is later than the earliest date of our patches, which is what
-    date-based loaders go by. No patch of ours in the load order: nothing to be mixed into, []."""
+    """[(name, why)]: the changed plugins that would load among or after our final generated patches. Two ways to
+    land there: the load order lists it after the first of those patches (`ours`: lower-case names), or (an .esp:
+    the game puts masters first whatever their date) its date is later than the earliest date of those patches,
+    which is what date-based loaders go by. The ESM fixes patch is not one of them: it loads early on purpose (right
+    after the masters, before the first .esp), so the patch block starts at the first of the others (Multipatch and
+    the patches that load with it). No such patch in the load order: nothing to be mixed into, []."""
     pos = {n.lower(): i for i, n in enumerate(order)}
-    mine = [(i, n) for i, n in enumerate(order) if n.lower() in ours]
+    mine = [(i, n) for i, n in enumerate(order) if n.lower() in ours and n.lower() != ESM_FIXES_PATCH.lower()]
     if not mine:
         return []
     first_i, first_name = mine[0]

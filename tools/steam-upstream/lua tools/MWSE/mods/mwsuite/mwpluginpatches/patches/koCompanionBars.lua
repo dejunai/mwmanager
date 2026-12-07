@@ -58,12 +58,18 @@ local function near(a, b)
 end
 
 -- the live mobile of a still-knocked-out companion, or nil (and the entry is dropped) once it is not
-local function liveMobile(id, handle)
+local function resolve(handle)
     local ref = handle and handle.valid and handle:valid() and handle:getObject()
     local mob = ref and ref.mobile
     local data = ref and ref.data
-    if not mob or mob.isDead or not (data and data.mwcompanionsCollapsed) then
-        downed[id] = nil
+    if not mob or mob.isDead or not (data and data.mwcompanionsCollapsed) then return nil end
+    return mob, ref
+end
+
+local function liveMobile(id, handle)
+    local ok, mob, ref = pcall(resolve, handle)
+    if not (ok and mob) then
+        downed[id] = nil                    -- a handle that raises is as good as gone
         return nil
     end
     return mob, ref
@@ -130,7 +136,7 @@ end
 
 local stop
 
-function this.onFrame()
+local function frame()
     for id, handle in pairs(downed) do liveMobile(id, handle) end      -- drops anyone no longer knocked out
     if next(downed) == nil then
         stop()
@@ -139,6 +145,12 @@ function this.onFrame()
     if tes3ui.menuMode() then return end
     pcall(fixEnemyBar)
     pcall(fixHudBars)
+end
+
+-- Never raises and never returns a value: MWSE treats any non-nil return from an event callback as a claim, which
+-- would hide the event from every lower-priority handler, and an error would repeat every frame while someone is down.
+function this.onFrame()
+    pcall(frame)
 end
 
 local function start()
@@ -163,7 +175,9 @@ function this.onCollapsed(e)
     if not this.activeNow() then return end
     local ref = e and e.reference
     if not (ref and ref.id) then return end
-    downed[ref.id] = tes3.makeSafeObjectHandle(ref)
+    local ok, handle = pcall(tes3.makeSafeObjectHandle, ref)
+    if not (ok and handle) then return end
+    downed[ref.id] = handle
     start()
 end
 

@@ -26,13 +26,23 @@ local function remember(book, raw)
     return blank
 end
 
+-- A bookGetText event carries only `book` and `loadOriginalText`; `text` is nil unless a handler sets one.
+-- So a real read asks for the original text itself (with the event switched off, so nobody sees that call).
+-- A read that cannot be answered is left out of the cache: an unknown text is never filed as paper.
 local function onBookGetText(e)
     if scanning > 0 then
         captured = e.text
         e.claim = true
         return
     end
-    if e.book then remember(e.book, e.text) end
+    local book = e.book
+    if not book or book.type ~= tes3.bookType.scroll then return end
+    if book.id and cache[book.id] ~= nil then return end
+    local ok, raw = pcall(function()
+        if e.text ~= nil then return e.text end
+        if type(e.loadOriginalText) == "function" then return e:loadOriginalText() end
+    end)
+    if ok and type(raw) == "string" then remember(book, raw) end
 end
 
 local function ensureBlocker()

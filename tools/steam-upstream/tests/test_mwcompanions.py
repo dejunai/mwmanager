@@ -1060,3 +1060,171 @@ package.loaded["AttendMeMWSE.actions"] = am
 handlers.mouseButtonDown({ button = 0 })
 check(handlers.combatStart(e) == nil and not e.block, "an Attend Me order goes through")
 ''')
+
+
+def test_a_companion_left_behind_in_a_fight_is_brought_to_the_player():
+    run(r"""
+on("warp")
+local tomb = { id = "Thelas Ancestral Tomb", isInterior = true }
+local j = actor("jiub", { companion = 1, package = "follow" })
+local ko = actor("ko", { companion = 1, package = "follow" })
+local w = actor("waits", { companion = 1, package = "follow" })
+party(j, ko, w)
+tick()                                                  -- seen following: kept in the save
+w.package = { type = tes3.aiPackage.wander }            -- told to wait
+party(j, ko)
+tick()
+-- the player takes a door while Jiub is in a fight: he is not carried through, his cell unloads
+j.inCombat = true
+j.package = nil                                         -- the engine clears the package as the cell is taken down
+ko.reference.data.mwcompanionsCollapsed = true
+local jm, km = j.reference.mobile, ko.reference.mobile
+j.reference.mobile, ko.reference.mobile = nil, nil
+tes3.player.cell = tomb
+party()
+positioned, delayed = {}, {}
+tick()
+check(#positioned == 0, "not at once: a companion carried through late is not warped")
+tick()
+check(#positioned == 1 and positioned[1].reference == j.reference, "apart for two sweeps: Jiub is brought, the knocked out one is not")
+check(j.reference.cell == tomb and positioned[1].position:distance(tes3.player.position) < 100, "behind the player")
+j.reference.mobile = jm                                 -- rebuilt in the player's cell
+for _, fn in ipairs(delayed) do fn() end
+check(jm.stopped and not jm.inCombat, "the fight he left is ended")
+check(jm.package and jm.package.type == tes3.aiPackage.follow, "and he follows the player again")
+local logged
+for _, l in ipairs(logs) do if l:find("left behind", 1, true) then logged = true end end
+check(logged, "logged")
+positioned = {}
+tick(); tick()
+check(#positioned == 0, "once brought, not again")
+""")
+
+
+def test_a_stale_fight_with_no_package_far_from_the_player_is_ended_and_warped():
+    run(r"""
+on("warp")
+tes3.worldController = { mobManager = { processManager = { allMobileActors = {}, allPlanners = {} } } }
+local j = actor("jiub", { companion = 1, package = "follow" })
+party(j)
+tick()                                                  -- seen following, near
+j.package = nil
+j.inCombat = true
+j.reference.position = vec(9000, 0, 0)                  -- he stayed behind
+positioned = {}
+tick()
+check(j.stopped, "a fight with no package, far away, is ended")
+check(j.package and j.package.type == tes3.aiPackage.follow, "the follow order is given back")
+tick()
+local moved
+for _, p in ipairs(positioned) do if p.reference == j.reference then moved = true end end
+check(moved, "and he warps to the player")
+-- a real fight (a package) far away is left alone
+local k = actor("k", { companion = 1, package = "follow", position = vec(9000, 0, 0) })
+k.inCombat = true
+positioned = {}
+party(k)
+tick()
+check(not k.stopped and #positioned == 0, "a companion fighting with a package is left alone")
+tes3.worldController = nil
+""")
+
+
+def test_a_knocked_out_companion_counts_as_the_players_side():
+    run(r"""
+on("noFriendlyFire", "resilient")
+local j = actor("jiub", { package = "follow", companion = 1 })
+local foe = actor("foe"); foe.actionData.target = j
+j.hostileActors = { foe }
+handlers.damage({ mobile = j, attacker = foe, damage = 500 })
+check(j.reference.data.mwcompanionsCollapsed and j.package.type == tes3.aiPackage.wander, "knocked out, on a wander package")
+check(core.followerKind(j) == 0 and core.isCollapsed(j) and core.isPartySide(j), "not a follower, but still the player's side")
+check(core.areFriends(tes3.mobilePlayer, j), "friends with the player while down")
+-- the player's hit and splash on him while he is down are friendly fire, not a reason to turn on the player
+j.friendlyFireHitCount = 3
+local e = { mobile = j, attacker = tes3.mobilePlayer, damage = 10 }
+handlers.damage(e)
+check(e.damage == 0 and j.friendlyFireHitCount == 0, "the player's hit on a knocked-out companion is cancelled and not counted")
+local s = { caster = tes3.player, target = j.reference, effect = { object = { isHarmful = true, id = 14 } }, resistedPercent = 0 }
+handlers.spellResist(s)
+check(s.resistedPercent == 100, "harmful spells from the player are resisted")
+""")
+
+
+def test_no_combat_between_the_player_and_their_own_people():
+    run(r"""
+local j = actor("jiub", { package = "follow", companion = 1 })
+local hired = actor("hired", { package = "follow" })
+local down = actor("down", { package = "wander", data = { mwcompanionsCollapsed = true } })
+local waiting = actor("waiting", { package = "wander", companion = 1 })
+local foe = actor("foe")
+local me = tes3.mobilePlayer
+party(j, hired)
+config.enabled = true
+local function blocked(a, t)
+  local e = { actor = a, target = t }
+  local r = handlers.combatStart(e)
+  check((r == false) == (e.block == true), "block and the return value agree")
+  return e.block == true
+end
+check(not blocked(j, me), "off with the switch: the engine decides, as before")
+config.noFriendlyFire = true
+check(blocked(j, me), "a follower does not start a fight with the player")
+check(blocked(me, j), "nor the player with a follower")
+check(blocked(down, me), "a knocked-out companion does not turn on the player")
+check(blocked(me, down), "nor the player on him")
+check(blocked(j, hired), "followers don't fight each other")
+check(blocked(hired, down), "nor a follower a knocked-out companion")
+check(not blocked(j, foe), "a follower still fights an enemy")
+check(not blocked(foe, me), "an enemy still fights the player")
+check(not blocked(waiting, me), "a companion told to wait is not covered")
+-- one that gets past combatStart is ended, and the others do not join in
+config.assist = true
+local other = actor("other", { package = "follow", companion = 1 })
+party(j, other)
+down.hostileActors = {}
+me.hostileActors = { down }
+me.inCombat = true
+down.actionData.target = me
+local n = #delayed
+handlers.combatStarted({ actor = down, target = me })
+check(not other.fighting, "nobody is called to join a fight against a knocked-out companion")
+for i = n + 1, #delayed do delayed[i]() end
+check(down.stopped, "the fight is ended on the next frame")
+""")
+
+
+def test_a_knocked_out_companion_the_player_is_in_combat_with_still_gets_up():
+    run(r"""
+on("resilient", "noFriendlyFire")
+local me = tes3.mobilePlayer
+local j = actor("jiub", { package = "follow", companion = 1 })
+local enemy = actor("enemy"); enemy.actionData.target = j
+j.hostileActors = { enemy }
+handlers.damage({ mobile = j, attacker = enemy, damage = 500 })
+check(j.reference.data.mwcompanionsCollapsed, "knocked out")
+local t = timers[#timers]
+-- the fight is over, but he is the only one on the player's list and the player counts as in combat (t305u)
+enemy.isDead = true
+j.stopped = false
+j.hostileActors = { me }
+me.hostileActors = { j }
+me.inCombat = true
+function me:stopCombat() self.inCombat = false; self.hostileActors = {}; self.stopped = true end
+handlers["timer:mwcompanions:recover"]({ timer = { data = t.p.data } })
+check(not j.reference.data.mwcompanionsCollapsed and j.package.type == tes3.aiPackage.follow, "he gets up")
+check(j.stopped and me.stopped and not me.inCombat, "his fight with the player is ended and the player is out of combat")
+-- a real enemy still on the list keeps him down
+j.reference.data.mwcompanionsCollapsed = true
+local skeleton = actor("skeleton")
+me.hostileActors = { j, skeleton }
+me.inCombat = true
+me.stopped = false
+handlers["timer:mwcompanions:recover"]({ timer = { data = t.p.data } })
+check(j.reference.data.mwcompanionsCollapsed and timers[#timers].p.duration == 3, "a living enemy keeps him down")
+check(not me.stopped, "and the player's own fight with it is not ended")
+-- a dead enemy does not
+skeleton.isDead = true
+handlers["timer:mwcompanions:recover"]({ timer = { data = t.p.data } })
+check(not j.reference.data.mwcompanionsCollapsed, "a dead one does not")
+""")
