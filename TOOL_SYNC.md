@@ -423,3 +423,21 @@ Behaviour changes:
   that install's repair decisions, not its cell-conflict choices.
 - Compatible third-party master-size rewrites are opt-in (`--fix --sync-master-sizes`). `--only` skips global
   cell repairs, and `--dry-run` leaves an existing CSV report alone.
+
+## Conflict Tools sync to v0.98.1-beta, `ce05a96` (2026-12-06, Pacific)
+- Refreshed the verbatim copies (commit `c0a2731`). MWManager has its own parser, `--full` and `--update-saves`
+  wrappers, so the new upstream behavior was carried over in `mwmanager_overrides.py`: `--capture-logs` (only with
+  `--play`), `--no-voice-carry` and `--no-copy-dedupe` (handed to every `--multipatch`/`--fix` step of `--full`),
+  `--dry-run` refusing the actions it cannot preview, `--update-saves` fitting saves to the date order the game
+  loads by and refusing a missing plugin list or a sort it would have to do first, and the NPC class/race/faction/
+  spell link order rules.
+- `--play` now exits 6 when a mod was updated or added since the last sort and would load among the patches (5, 4
+  and 3 as before). The Play button runs it with its output in `outputs\mwmanager_play_last.txt` and shows what to
+  do next when it refuses.
+- The suite gained `plainpaper.lua` (required by `mwcriminal` and `readBooksTake`). `--init` now installs every root
+  `.lua` and `.json` of the vendored suite except its own `main.lua`, so the next new root file needs no change here.
+  `mwconditionals_data.json` is journaled as a generated runtime file; `companion_copies.txt` is kept in MWManager's
+  folder with the other rules files.
+- Not adopted: Conflict Tools' own `--full` saves prompt (`confirm_full_if_saves`) and `--preserve-saves`, which
+  MWManager's non-interactive `--full` does not use, and the tidy MWSE core re-apply, which MWManager's own
+  MWSE core handling replaces.

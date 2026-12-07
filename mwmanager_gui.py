@@ -1266,6 +1266,26 @@ def play_blocked_reason(settings):
             "then Play.")
 
 
+PLAY_REFUSALS = {                     # mwmanager.py --play exit codes that mean "the game was not started"
+    6: "A mod was updated or added since the last sort and would load among MWManager's patches, so the game was "
+       "not started. Choose Generate Patches (it sorts first), then Play.",
+    5: "Your mods changed since MWManager last built its patches, so the game was not started. Choose Generate "
+       "Patches, then Play.",
+    4: "A core game file or one of MWManager's patches no longer matches what MWManager recorded, so the game was "
+       "not started. Choose Generate Patches; if this comes back, check the core game files.",
+    3: "The load order has a problem the game would stop on (a missing master, or a plugin loading before its "
+       "master), or the MWSE core patches could not be re-applied, so the game was not started. Choose Generate "
+       "Patches, then Play.",
+}
+
+
+def play_refusal(code, log_path):
+    """(title, text) for a Play click whose mwmanager.py --play run ended with `code` (non-zero): what happened
+    and what to do next in a line or two; the run's own output is in log_path."""
+    what = PLAY_REFUSALS.get(code) or f"Morrowind did not start (mwmanager.py exited with code {code})."
+    return "Morrowind was not started", f"{what}\n\nDetails: {log_path}"
+
+
 def chosen_rows(ticked, highlighted, known):
     """The rows a "...Selected" button acts on: the ticked ones, or, when none is ticked, the highlighted ones. In
     the CR-28 stress run a row clicked outside its tick box was highlighted (blue, "selected") and its scan notes
@@ -4199,12 +4219,39 @@ class ManagerGUI(tk.Tk):
             startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             startup.wShowWindow = subprocess.SW_HIDE
             quiet = {"startupinfo": startup, "creationflags": subprocess.CREATE_NO_WINDOW}
+        # --play refuses (exit 3-6) when the load order, the mods or the patches are not in a state it will start
+        # on; its output goes to a log so a refusal can be shown, with what to do, instead of nothing happening
+        log_path = APP_DIR / "outputs" / "mwmanager_play_last.txt"
+        log = None
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log = open(log_path, "w", encoding="utf-8", errors="replace")
+        except OSError:
+            log = None
         try:
             env = dict(os.environ, MWMANAGER_CORE_FILES_CHECKED="1")
-            subprocess.Popen(command, cwd=str(APP_DIR), env=env, **quiet)
+            process = subprocess.Popen(command, cwd=str(APP_DIR), env=env, stdin=subprocess.DEVNULL,
+                                       stdout=log, stderr=subprocess.STDOUT if log else None, **quiet)
             self.status.set("Starting Morrowind…")
         except OSError as exc:
             messagebox.showerror("Could not start Morrowind", str(exc), parent=self)
+            return
+        finally:
+            if log:
+                log.close()
+        if log:
+            self._watch_play_start(process, log_path)
+
+    def _watch_play_start(self, process, log_path):
+        """Poll the --play launcher (it exits as soon as the game is started or refused); a refusal is shown."""
+        code = process.poll()
+        if code is None:
+            self.after(400, lambda: self._watch_play_start(process, log_path))
+            return
+        if code:
+            self.status.set("Morrowind was not started.")
+            title, text = play_refusal(code, log_path)
+            messagebox.showwarning(title, text, parent=self)
 
     def selected_name(self):
         selection = self.tree.selection()

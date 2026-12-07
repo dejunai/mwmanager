@@ -519,11 +519,26 @@ def run_save_update(args, plugins=None):
                 print(f"--update-saves: expected a number of saves or 'all', not {args.update_saves!r}",
                       file=sys.stderr)
                 return 2
-            # a save's plugin list must match the order the game loads (Morrowind.ini)
+            # a save's plugin list must match the order the game loads: Morrowind.ini says which plugins are on,
+            # their dates say the order (masters first). A guessed order, or a plugin whose scripts and objects
+            # look gone, would harm saves: refuse, write nothing.
             lookup = index_dir(data_dir)
-            game = [(os.path.basename(lookup[n.lower()]), lookup[n.lower()])
-                    for n in ini_game_files(default_ini(args)) if n.lower() in lookup]
-            return saves.update_saves(game or plugins, data_dir, game_dir, count, dry_run=args.dry_run,
+            listed = ini_game_files(default_ini(args))
+            missing = [n for n in listed if n.lower() not in lookup]
+            if not listed or missing:
+                print("--update-saves: " + (f"Morrowind.ini lists plugins that aren't in Data Files: "
+                                            f"{', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''} "
+                                            "(a mod manager's virtual folder, or removed mods still switched on)"
+                                            if missing else f"no plugin list in {default_ini(args)} (missing, "
+                                            "unreadable or empty)")
+                      + ", so the game's load order is unknown. Nothing was written. Fix the list, then run this "
+                      "again.", file=sys.stderr)
+                return 2
+            game = [(os.path.basename(p), p) for p in sort_vanilla([lookup[n.lower()] for n in listed])]
+            if [n.lower() for n, _p in game] != [n.lower() for n in listed]:
+                print("--update-saves: Morrowind.ini lists the plugins in another order than their dates; the game "
+                      "loads by date (masters first), so saves are fitted to that order.")
+            return saves.update_saves(game, data_dir, game_dir, count, dry_run=args.dry_run,
                                       archives=active_archives(args))
     except RuntimeError as exc:
         print(f"--update-saves: {exc}", file=sys.stderr)
@@ -870,7 +885,8 @@ def resolve(args, report):
                            f"listed in the load order, but the name is cut off (the file is "
                            f"'{os.path.basename(lookup[longer[0]])}'): the [Game Files] list reached Windows' "
                            f"{INI_SECTION_LIMIT:,}-character ini section limit, so Vortex cut it here and dropped "
-                           f"every plugin after it. Use fewer plugins (--auto-merge), then --add-all-esp")
+                           f"every plugin after it. Use fewer plugins (--auto-merge; still over: --merge-plan, then --merge), "
+                           f"then --add-all-esp")
             else:
                 report.add("ERROR", n, "", "", "listed in the load order but not found in Data Files")
         for n in bsa_names or []:
@@ -911,8 +927,24 @@ def resolve(args, report):
 def content_rules(plugins):
     """Patches load after the mod they patch, judged by content: when most of the records an .esp
     changes (leaving out anything a master .esm defines) are records another, much bigger .esp adds,
-    the smaller one is a patch for the bigger one and must load after it. Returns rules in the [Order] form: [("order", [mod, patch], why)]."""
+    the smaller one is a patch for the bigger one and must load after it. Also (LINK_WHY): a plugin whose NPCs
+    use a class, race, faction or spell that only one other, non-master plugin defines loads after that plugin.
+    Returns rules in the [Order] form: [("order", [mod, patch], why)]."""
     owners = defaultdict(list)                 # record id -> [plugin index]
+    defined, deleted, used = defaultdict(set), set(), defaultdict(set)
+
+    def note_links(n, tag, flags, body):
+        if tag in LINK_TAGS:
+            rid = (tag, cstr(first_sub(body, b"NAME") or b"").lower())
+            if has_sub(body, b"DELE") or flags & 0x20:
+                deleted.add(rid)
+            else:
+                defined[rid].add(n)
+        elif tag == "NPC_":
+            for sub, sdata in iter_subs(body):
+                target = NPC_LINK_SUBS.get(sub) and cstr(sdata).lower()
+                if target:
+                    used[n].add((NPC_LINK_SUBS[sub], target))
     counts = []
     ours = {x.lower() for x in OUR_PATCHES} | {AUTO_MERGE_NAME.lower()} | {
         k.lower() for k in read_merge_record(os.path.dirname(os.path.dirname(os.path.abspath(plugins[0][1]))))
@@ -929,6 +961,7 @@ def content_rules(plugins):
             with open(p, "rb") as f:
                 data = f.read()
             for off, tag, flags, body in iter_records(data):
+                note_links(n, tag, flags, body)
                 if tag not in CONTENT_SKIP_TAGS:
                     rid = record_id(tag, body)
                     if rid is not None:
@@ -943,6 +976,7 @@ def content_rules(plugins):
             with open(p, "rb") as f:
                 data = f.read()
             for off, tag, flags, body in iter_records(data):
+                note_links(n, tag, flags, body)
                 if tag in CONTENT_SKIP_TAGS:
                     continue
                 rid = record_id(tag, body)
@@ -974,6 +1008,21 @@ def content_rules(plugins):
             if yn.lower() in masters[xn]:
                 continue                       # already a master: the hard rule covers it
             rules.append(("order", [yn, xn], f"content: {k} of {xn}'s {counts[x]} records are {yn}'s"))
+    paths = dict(plugins)
+    links = {}
+    for n in used:
+        try:
+            ms = {m.lower() for m in read_header_masters(paths[n])}
+        except (OSError, FormatError, KeyError):
+            ms = set()
+        for rid in sorted(used[n]):
+            who = defined.get(rid, set())
+            if rid in deleted or n in who or len(who) != 1:
+                continue                       # deleted, its own, or several sources: nothing to order by
+            d = next(iter(who))
+            if d.lower() not in ms:
+                links.setdefault((d, n), f"{LINK_WHY} its NPCs use {LINK_TAGS[rid[0]]} '{rid[1]}', which only {d} defines")
+    rules += [("order", [d, n], why) for (d, n), why in links.items()]
     return rules
 
 
@@ -1067,7 +1116,7 @@ def run_full(args):
         # Keep every internal full-pass subprocess scoped to the --init plugin list and base-game archive.
         common += ["--init-scope", "--plugins", *args.plugins]
     for flag in ("dry_run", "sync_master_sizes", "no_sounds", "no_mlox_rules", "no_content_order", "no_vortex", "no_doubled",
-                 "no_placeholders", "no_merge_objects"):
+                 "no_placeholders", "no_merge_objects", "no_voice_carry", "no_copy_dedupe"):
         if getattr(args, flag, False):
             common.append("--" + flag.replace("_", "-"))
     if getattr(args, "collide_radius", COLLIDE_SWAP_RADIUS) != COLLIDE_SWAP_RADIUS:
@@ -1207,6 +1256,9 @@ def run_full(args):
         if ans.strip().lower() in ("y", "yes"):
             set_title("mwmanager --full - interactive --cell-conflicts")
             main([args.data_dir, "--cell-conflicts"] + (["--ini", args.ini] if args.ini else []))
+    if getattr(args, "capture_logs", False):
+        print("--capture-logs is only used with --play; --full does not capture logs. Run: mwmanager.py "
+              "--play --capture-logs", file=sys.stderr)
     if args.play:
         print("\n--full: starting the game")
         return main([args.data_dir, "--play"] + (["--play-anyway"] if args.play_anyway else [])
@@ -1371,6 +1423,11 @@ def _main(argv=None):
                     help="with --play: start the game even if a plugin's master is missing or loads after it, "
                          "or MWSE core patches could not be reapplied")
     gm.add_argument("--exe", default="Morrowind.exe", help="with --play: the game executable (default Morrowind.exe)")
+    gm.add_argument("--capture-logs", action="store_true",
+                    help="with --play only (mwmanager.py --play --capture-logs): when Morrowind closes, archive its "
+                         "logs (MWSE.log, MWSE\\logs, MGE XE, Warnings.txt, Morrowind.ini, Windows Application Error "
+                         "events) to MWManager\\reports\\log-captures, so the next launch does not overwrite them. "
+                         "Keeps the newest 20")
     tc.add_argument("--cell-conflicts", action="store_true",
                     help="report plugins that don't know about each other but build in the same spot, change the "
                          "same placed objects, or change the same cell settings; in a console it then asks, "
@@ -1447,6 +1504,14 @@ def _main(argv=None):
     tc.add_argument("--clean", action="store_true",
                     help="clean .esp plugins like 'tes3cmd clean': duplicate object instances, redundant AMBI/WHGT, "
                          "records duplicated from masters, Evil GMSTs, junk cells")
+    fx.add_argument("--no-voice-carry", action="store_true",
+                    help="with --multipatch: don't put a voice add-on's lines (StartScript of a voice script) back "
+                         "on responses a later mod re-saved without them, or on a copied companion's responses with "
+                         "the voiced text (by default they are; companion_copies.txt: no-voice = <npc id or plugin>)")
+    fx.add_argument("--no-copy-dedupe", action="store_true",
+                    help="with --fix: don't delete, in Cell Fixes, an original companion placed in the same cell as "
+                         "a later mod's copy of it (same name, race and sex, its responses taken over; by default "
+                         "it is; companion_copies.txt: keep = <npc id>)")
     fx.add_argument("--no-placeholders", action="store_true",
                     help="with --fix: don't add stand-in gold coins for objects that scripts name but no mod defines")
     fx.add_argument("--restore-all", action="store_true",
@@ -1459,6 +1524,15 @@ def _main(argv=None):
     jg = ap.add_argument_group("install journal (the game folder is the parent of data_dir; nothing is changed)")
     mwmanager_journal.add_arguments(jg)
     args = ap.parse_args(argv)
+    if args.capture_logs and not args.play:
+        ap.error("--capture-logs is only used with --play: mwmanager.py --play --capture-logs (nothing was changed)")
+    if args.dry_run:                    # these act at once and have no preview: refuse rather than run them for real
+        unpreviewed = [s for s, d in (("--restore", "restore"), ("--restore-dates", "restore_dates"),
+                                      ("--restore-unused", "restore_unused"), ("--clean-up-undo", "clean_up_undo"),
+                                      ("--longpaths-undo", "longpaths_undo"), ("--merge-plan", "merge_plan"),
+                                      ("--update-saves-undo", "update_saves_undo")) if getattr(args, d, None)]
+        if unpreviewed:
+            ap.error(f"{', '.join(unpreviewed)} can't be previewed: run without --dry-run (nothing was changed)")
     discard_only = args.discard_fix_answers and not (args.fix or args.patch_esm or args.full or args.all or args.init)
     if args.discard_fix_answers:
         if not os.path.isdir(args.data_dir):
@@ -1687,7 +1761,8 @@ def _main(argv=None):
     if getattr(args, "repair_sounds", False):
         return run_repair_sounds(args)
     if not REPAIRING_INI and os.path.isdir(args.data_dir) and not (args.add_all_esp and args.sort) \
-            and not (args.header or args.restore or args.restore_all or args.restore_dates):
+            and not (args.header or args.restore or args.restore_all or args.restore_dates
+                     or args.update_saves_undo):
         cut = truncated_game_files(args)
         if cut:
             last, full, count = cut
@@ -1696,6 +1771,11 @@ def _main(argv=None):
                   + (f" (the file is '{full}')" if full else "") + ".")
             print(f"The list reached Windows' {INI_SECTION_LIMIT:,}-character ini section limit and Vortex dropped "
                   f"every plugin after that point.")
+            if args.update_saves is not None:   # saves are fitted to the load order: never re-sort one to do it
+                print("--update-saves: not fitting saves to a cut-off list, and not re-sorting your load order for "
+                      "it. Repair the list first (--add-all-esp --sort), then run this again. Nothing was written.")
+                print("=" * 70)
+                return 2
             if args.dry_run:
                 print("--dry-run: not repairing it. Without --dry-run this runs --add-all-esp --sort --yes first.")
                 print("=" * 70)
@@ -1719,7 +1799,8 @@ def _main(argv=None):
                     print(f"(The repair's own checks ended with code {rc}; carrying on.)")
                 print("\n" + "=" * 70 + "\nLoad order repaired; now running what was asked.\n" + "=" * 70)
     if not REPAIRING_INI and os.path.isdir(args.data_dir) and not args.sort \
-            and not (args.header or args.restore or args.restore_all or args.restore_dates or args.add_all_esp):
+            and not (args.header or args.restore or args.restore_all or args.restore_dates or args.add_all_esp
+                     or args.update_saves_undo):
         split = split_exact_groups(args)
         if split:
             print("=" * 70)
@@ -1731,6 +1812,11 @@ def _main(argv=None):
                 if between:
                     shown = ", ".join(n for n, _t in between[:4]) + (f" and {len(between) - 4} more" if len(between) > 4 else "")
                     print(f"  loading in between now: {shown}")
+            if args.update_saves is not None:   # saves are fitted to the load order: never re-sort one to do it
+                print("--update-saves: not re-sorting your load order to fit saves to it. Run --sort first, then "
+                      "this again. Nothing was written.")
+                print("=" * 70)
+                return 2
             if args.dry_run:
                 print("--dry-run: not re-sorting. Without --dry-run this runs --sort --yes first.")
                 print("=" * 70)

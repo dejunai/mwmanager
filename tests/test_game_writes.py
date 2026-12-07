@@ -545,10 +545,14 @@ class MwseCoreOriginalsStayInTheInstall(unittest.TestCase):
         live = sorted(p.name for p in (self.mwse / "mods").iterdir())
         names = sorted(p.name for p in (suite / "mods").iterdir())
         self.assertEqual(live, sorted(["mwsuite", "mouseBleedFix", "somemod"]))
-        shared_files = ["ownmods.json", "suitelistpages.lua", "suitelog.lua"]
+        vendored_suite = ROOT / "tools" / "steam-upstream" / "lua tools" / "MWSE" / "mods" / "mwsuite"
+        # every root .lua/.json of the suite except its own main.lua (v0.98.1 added plainpaper.lua, which
+        # mwcriminal and readBooksTake require)
+        shared_files = sorted(p.name for p in vendored_suite.iterdir()
+                              if p.is_file() and p.suffix.lower() in (".lua", ".json") and p.name.lower() != "main.lua")
+        self.assertIn("plainpaper.lua", shared_files)
         self.assertEqual(sorted(p.name for p in nested.iterdir()),
                          sorted(names + ["mwmanagermenu", "main.lua", "personalmod"] + shared_files))
-        vendored_suite = ROOT / "tools" / "steam-upstream" / "lua tools" / "MWSE" / "mods" / "mwsuite"
         for name in shared_files:
             self.assertEqual((nested / name).read_bytes(), (vendored_suite / name).read_bytes(), name)
         menu = ROOT / "reference" / "mwmanager-menu"

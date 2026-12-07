@@ -133,6 +133,7 @@ GENERATED_RUNTIME = (
     "data files/mwse/config/mwsoundguard_data.json",
     "data files/mwse/config/mwsoundfix_data.json",
     "data files/mwse/config/mwscriptfix_data.json",
+    "data files/mwse/config/mwconditionals_data.json",       # --scriptfix / --fix: the Conditionals tab's data
     "data files/mwse/config/mwinfoloop_cache.json",
 )
 

@@ -514,12 +514,18 @@ def install_mwse_lua_guards(args):
     suite_root = target_root / "mwsuite"
     bootstrap = source / "mwmanager-menu" / "bootstrap" / "main.lua"
     upstream_suite = source.parent / "tools" / "steam-upstream" / "lua tools" / "MWSE" / "mods" / "mwsuite"
-    root_files = (bootstrap,) + tuple(upstream_suite / name for name in
-                                     ("ownmods.json", "suitelistpages.lua", "suitelog.lua"))
-    for path in root_files:
+    required_root = (bootstrap,) + tuple(upstream_suite / name for name in
+                                         ("ownmods.json", "suitelistpages.lua", "suitelog.lua"))
+    for path in required_root:
         if not path.is_file():
             print(f"--init: MWSE Lua suite file not found: {path}", file=sys.stderr)
             return 2
+    # Every .lua and .json the suite keeps directly in mwsuite\ goes in, bar its own main.lua (the bootstrap replaces
+    # it): a sync that adds one (plainpaper.lua, which mwcriminal and readBooksTake require) needs no code change.
+    root_files = (bootstrap,) + tuple(sorted(
+        (p for p in upstream_suite.iterdir()
+         if p.is_file() and p.suffix.lower() in (".lua", ".json") and p.name.lower() != "main.lua"),
+        key=lambda p: p.name.lower()))
     # Data Files\\MWSE\\backups\\mods\\<name>: beside MWSE, where MWSE never loads Lua from (it runs every main.lua
     # under MWSE\\mods at any depth, so nothing that is not live may stay there).
     legacy_root = mwse_dir / "backups" / "mods"
