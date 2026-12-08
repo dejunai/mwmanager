@@ -24,7 +24,7 @@ cfg = { enabled = true, etheralGhostsSolidEnabled = true, etheralGhostsSolidPerc
   isEtheralGhostsActive = function() return cfg.detected end }
 package.loaded["mwpluginpatches.config"] = cfg
 -- the Etheral Ghosts config module, as the mod loads it
-package.loaded["etheralGhosts.config"] = { modEnabled = true, ghosts = { ["ancestor_ghost"] = true, ["bm_ghost"] = true } }
+package.loaded["etheralghosts.config"] = { modEnabled = true, ghosts = { ["ancestor_ghost"] = true, ["bm_ghost"] = true } }
 
 event = {
   register = function(name, fn, opts)
@@ -38,7 +38,7 @@ function fire(name, e) for _, h in ipairs(registered[name] or {}) do h.fn(e) end
 
 -- Etheral Ghosts' own handler, registered at the default priority
 function modActivate(e)
-  if package.loaded["etheralGhosts.config"].ghosts[e.reference.baseObject.id:lower()] then
+  if package.loaded["etheralghosts.config"].ghosts[e.reference.baseObject.id:lower()] then
     e.mobile.movementCollision = false
   end
 end
@@ -267,18 +267,40 @@ print("ok")
 
 
 @needs_luajit
+def test_a_solid_ghost_is_not_probed_again_and_one_no_longer_ours_is_released():
+    run(r"""
+local g = ghost("ancestor_ghost", 10, 100)
+activate(g)
+assert(g.mobile.movementCollision == true and liveTimers() == 1)
+local calls = rays.calls
+tickTimers() tickTimers()
+assert(rays.calls == calls, "already solid: no wall probe per tick")
+cfg.etheralGhostsSolidEnabled = false         -- our switch off while it is watched
+tickTimers()
+assert(g.mobile.movementCollision == false and liveTimers() == 0, "ethereal again, as Etheral Ghosts made it")
+cfg.etheralGhostsSolidEnabled = true
+local h = ghost("bm_ghost", 10, 100)
+activate(h)
+package.loaded["etheralghosts.config"].ghosts["bm_ghost"] = nil   -- taken off Etheral Ghosts' list
+tickTimers()
+assert(h.mobile.movementCollision == true and liveTimers() == 0, "not a ghost any more: left solid, timer gone")
+print("ok")
+""")
+
+
+@needs_luajit
 def test_other_actors_and_a_switched_off_mod_are_left_alone():
     run(r"""
 local n = ghost("scamp", 1, 100)
 activate(n)
 hit(n, 1)
 assert(n.mobile.movementCollision == true and #logs == 0)    -- not a ghost: untouched (never set false either)
-package.loaded["etheralGhosts.config"].modEnabled = false
+package.loaded["etheralghosts.config"].modEnabled = false
 local g = ghost("ancestor_ghost", 1, 100)
 g.mobile.movementCollision = false
 hit(g, 1)
 assert(g.mobile.movementCollision == false and #logs == 0)
-package.loaded["etheralGhosts.config"].modEnabled = true
+package.loaded["etheralghosts.config"].modEnabled = true
 cfg.etheralGhostsSolidEnabled = false                        -- our switch off
 hit(g, 1)
 assert(g.mobile.movementCollision == false and #logs == 0 and liveTimers() == 0)
@@ -289,12 +311,12 @@ print("ok")
 @needs_luajit
 def test_follows_the_mods_ghost_list_and_has_a_default_match_before_it_loads():
     run(r"""
-package.loaded["etheralGhosts.config"].ghosts["my_wisp"] = true
+package.loaded["etheralghosts.config"].ghosts["my_wisp"] = true
 local w = ghost("my_wisp", 1, 100)
 assert(patch.isGhost(w) and patch.isGhost(ghost("ancestor_ghost", 1, 1)))
-package.loaded["etheralGhosts.config"].ghosts["ancestor_ghost"] = nil
+package.loaded["etheralghosts.config"].ghosts["ancestor_ghost"] = nil
 assert(not patch.isGhost(ghost("ancestor_ghost", 1, 1)))
-package.loaded["etheralGhosts.config"] = nil                 -- its config module is not loaded yet
+package.loaded["etheralghosts.config"] = nil                 -- its config module is not loaded yet
 mwse = { loadConfig = function() return nil end }
 local p = assert(loadfile([[@@MOD@@/patches/etheralGhostsSolid.lua]]))()
 for _, id in ipairs({ "ancestor_ghost", "Ancestor_Guardian_Fake", "spectre_x", "welkspr_y", "und_ghst_z", "und_wrth_1", "bm_ghost" }) do

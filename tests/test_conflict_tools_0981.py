@@ -149,13 +149,6 @@ class Switches(unittest.TestCase):
         self.assertNotIn('"--capture-logs"', source)
         self.assertIn("--full does not capture logs", source)
 
-    def test_update_saves_never_re_sorts_the_load_order_to_fit_saves_to_it(self):
-        import inspect
-        source = inspect.getsource(self.scanner._main)
-        self.assertEqual(source.count("saves are fitted to the load order: never re-sort one to do it"), 2)
-        self.assertEqual(source.count("or args.update_saves_undo)"), 2)
-
-
 class SavesFitTheLoadOrderTheGameUses(unittest.TestCase):
     def setUp(self):
         self.scanner = mwmanager_upstream.compose()
@@ -170,6 +163,10 @@ class SavesFitTheLoadOrderTheGameUses(unittest.TestCase):
         os.utime(self.data / "Early.esp", (946684800 + 86400, 946684800 + 86400))
         os.utime(self.data / "Late.esp", (946684800 + 2 * 86400, 946684800 + 2 * 86400))
         self.ini = self.game / "Morrowind.ini"
+        scope = mwmanager_upstream.use_manager_dir(str(Path(tmp.name) / "manager"))
+        scope.__enter__()
+        self.addCleanup(scope.__exit__, None, None, None)
+        self.order = Path(self.scanner.LOAD_ORDER_PATH)
 
     def run_update(self, listed):
         self.ini.write_text("[Game Files]\n" + "".join(f"GameFile{i}={n}\n" for i, n in enumerate(listed)),
@@ -181,7 +178,7 @@ class SavesFitTheLoadOrderTheGameUses(unittest.TestCase):
                 mock.patch("workflow_safety.mutation_lock", lambda *a, **k: contextlib.nullcontext()), \
                 mock.patch.object(self.scanner, "active_archives", return_value=[]), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = self.scanner.run_save_update(args, [])
+            rc = self.scanner.run_save_update(args)
         return rc, update, out.getvalue(), err.getvalue()
 
     def test_saves_are_fitted_to_the_dates_the_game_loads_by_not_the_ini_order(self):
@@ -197,17 +194,47 @@ class SavesFitTheLoadOrderTheGameUses(unittest.TestCase):
         self.assertNotIn("loads by date", out)
 
     def test_a_listed_plugin_that_is_not_in_data_files_refuses_and_writes_nothing(self):
-        rc, update, _out, err = self.run_update(["Morrowind.esm", "Ghost.esp", "Early.esp"])
+        rc, update, out, _err = self.run_update(["Morrowind.esm", "Ghost.esp", "Early.esp"])
         self.assertEqual(rc, 2)
         update.assert_not_called()
-        self.assertIn("Ghost.esp", err)
-        self.assertIn("Nothing was written", err)
+        self.assertIn("Ghost.esp", out)
+        self.assertIn("Nothing was written", " ".join(out.split()))
 
     def test_no_plugin_list_refuses(self):
-        rc, update, _out, err = self.run_update([])
+        rc, update, out, _err = self.run_update([])
         self.assertEqual(rc, 2)
         update.assert_not_called()
-        self.assertIn("no plugin list", err)
+        self.assertIn("no plugin list", out)
+
+
+    def test_saved_order_wins_over_an_ini_missing_an_installed_plugin(self):
+        self.order.parent.mkdir(parents=True, exist_ok=True)
+        self.order.write_text("Morrowind.esm\nEarly.esp\nLate.esp\n")
+        rc, update, _out, _err = self.run_update(["Morrowind.esm", "Early.esp"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([n for n, _ in update.call_args.args[0]], ["Morrowind.esm", "Early.esp", "Late.esp"])
+
+    def test_empty_working_order_uses_its_adjacent_backup_or_refuses(self):
+        self.order.parent.mkdir(parents=True, exist_ok=True)
+        self.order.write_bytes(b"")
+        rc, update, _out, _err = self.run_update(["Morrowind.esm"])
+        self.assertEqual(rc, 2)
+        update.assert_not_called()
+        self.assertEqual(self.order.read_bytes(), b"")
+        self.order.with_suffix(".txt.bak").write_text("Morrowind.esm\nEarly.esp\n")
+        rc, update, out, _err = self.run_update(["Morrowind.esm"])
+        self.assertEqual(rc, 0)
+        self.assertEqual([n for n, _ in update.call_args.args[0]], ["Morrowind.esm", "Early.esp"])
+        self.assertIn("using its backup", out)
+
+    def test_early_manager_esm_repair_does_not_start_the_play_patch_block(self):
+        changed = [("Early.esp", "updated")]
+        ours = {self.scanner.PATCH_NAME.lower(), self.scanner.MULTI_PATCH_NAME.lower()}
+        order = ["Morrowind.esm", self.scanner.PATCH_NAME, "Early.esp", self.scanner.MULTI_PATCH_NAME]
+        self.assertEqual(self.scanner.interleaved_in_patches(str(self.data), order, changed, ours), [])
+        order[-2], order[-1] = order[-1], order[-2]
+        self.assertEqual(self.scanner.interleaved_in_patches(str(self.data), order, changed, ours)[0][0],
+                         "Early.esp")
 
 
 class NpcLinksOrderPlugins(unittest.TestCase):

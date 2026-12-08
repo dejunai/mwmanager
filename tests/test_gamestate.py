@@ -52,6 +52,18 @@ class GameStateTests(unittest.TestCase):
         self.assertFalse((self.manager / "mwmanager_conflict_answers.json").exists())
 
 
+    def test_working_order_backup_follows_its_game(self):
+        gamestate.use_game(self.manager, self.steam)
+        name = "mwmanager_sort_order.txt.bak"
+        self.write(name, "steam.esp")
+        gamestate.use_game(self.manager, self.gog)
+        self.assertFalse((self.manager / name).exists())
+        self.write(name, "gog.esp")
+        gamestate.use_game(self.manager, self.steam)
+        self.assertEqual((self.manager / name).read_text(encoding="utf-8"), "steam.esp")
+        gamestate.use_game(self.manager, self.gog)
+        self.assertEqual((self.manager / name).read_text(encoding="utf-8"), "gog.esp")
+
     def test_a_folder_in_temp_changes_nothing(self):
         gamestate.use_game(self.manager, self.gog)
         with mock.patch.object(gamestate.tempfile, "gettempdir", return_value=str(self.steam.parent)):

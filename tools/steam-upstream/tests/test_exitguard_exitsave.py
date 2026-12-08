@@ -85,7 +85,7 @@ print("ok")
 
 PRUNE = r"""
 files = { "exitsave_20261201-100000.ess", "exitsave_20261203-100000.ess", "exitsave_20261202-100000.ess",
-          "sss_1.ess", "quicksave.ess", "exitsave.ess", "my exitsave_x.ess" }
+          "sss_1.ess", "quicksave.ess", "exitsave.ess", "my exitsave_x.ess", "exitsave_000-manual.ess" }
 removed = {}
 lfs = { dir = function(d) assert(d == "Saves") local i = 0 return function() i = i + 1 return files[i] end end }
 os.remove = function(p) removed[#removed + 1] = p return true end

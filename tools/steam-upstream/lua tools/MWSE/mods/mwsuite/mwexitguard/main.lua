@@ -19,14 +19,15 @@ local exit = require("mwexitguard.exit")
 local function exitSaveFile() return os.date("exitsave_%Y%m%d-%H%M%S") end
 local function exitSaveName() return os.date("Exit Save (%m/%d/%y %H:%M:%S)") end
 
--- Keep the newest config.exitSaveKeep exit saves; only exitsave_*.ess, never other saves.
+-- Keep the newest config.exitSaveKeep exit saves; only exitsave_YYYYMMDD-HHMMSS.ess (the name exitSaveFile gives),
+-- never other saves, even one named exitsave_<something else> by hand.
 -- The YYYYMMDD-HHMMSS stamp sorts by name in time order.
 local function pruneExitSaves()
     local keep = math.max(1, math.floor(tonumber(config.exitSaveKeep) or 35))
     local names = {}
     local ok, err = pcall(function()
         for name in lfs.dir("Saves") do
-            if name:lower():match("^exitsave_.*%.ess$") then names[#names + 1] = name end
+            if name:lower():match("^exitsave_%d%d%d%d%d%d%d%d%-%d%d%d%d%d%d%.ess$") then names[#names + 1] = name end
         end
     end)
     if not ok then logInfo("[mwexitguard] Could not list Saves to prune exit saves: %s", tostring(err)) return end

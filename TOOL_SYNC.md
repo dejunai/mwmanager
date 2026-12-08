@@ -441,3 +441,13 @@ Behaviour changes:
 - Not adopted: Conflict Tools' own `--full` saves prompt (`confirm_full_if_saves`) and `--preserve-saves`, which
   MWManager's non-interactive `--full` does not use, and the tidy MWSE core re-apply, which MWManager's own
   MWSE core handling replaces.
+
+## Conflict Tools sync to v0.98.4-beta, `7b52b8f` (2026-12-07, Pacific)
+
+- Refreshed the vendored tools, Lua suite, tests, and source manifests from the published tag.
+- Save maintenance reads MWManager's saved order and its adjacent backup before falling back to a valid INI.
+  It validates the list before the ordinary scanner can rebuild it. The per-install save backup and mutation
+  lock still apply.
+- The Play sort guard treats MWManager's ESM fixes as an early patch and checks the final generated patches
+  separately. A plugin sorted between the early ESM fixes and Multipatch no longer triggers exit 6 for that position.
+- The upstream suite now includes mwmanagermenu. MWManager deploys one menu metadata file and keeps its bootstrap.

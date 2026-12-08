@@ -12135,8 +12135,6 @@ def _main(argv=None):
         import mwdialog_saves as MS
         return MS.undo(os.path.dirname(os.path.abspath(args.data_dir)))
 
-    report = Report()
-    plugins, bsas, data_dirs = resolve(args, report)
     if args.update_saves:
         import mwdialog_saves as MS
         try:
@@ -12147,12 +12145,15 @@ def _main(argv=None):
         data_dir = os.path.abspath(args.data_dir)
         # the order the game loads, which a save's plugin list must match: our load order file says which plugins
         # are on (Morrowind.ini is only written from it at --play, so outside a run it may be cut off), their dates
-        # say the order (masters first); resolve() puts our generated patches in an order of its own
+        # say the order (masters first); resolve() puts our generated patches in an order of its own. This runs
+        # before resolve(), which would rebuild an empty load order file from Morrowind.ini.
         game, rc = game_order_for_saves(args, data_dir)
         if game is None:
             return rc
         return MS.update_saves(game, data_dir, os.path.dirname(data_dir), count, dry_run=args.dry_run,
                                archives=active_archives(args))
+    report = Report()
+    plugins, bsas, data_dirs = resolve(args, report)
     if args.merge_plan:
         import mwdialog_mergeplan as MPL
         data_dir = os.path.abspath(args.data_dir)

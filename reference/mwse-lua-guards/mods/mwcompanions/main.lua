@@ -238,13 +238,11 @@ local function realFoe()
     return nil
 end
 
---- whether the player is in a fight with someone who is not one of their own. With a list to read, only a real enemy
---- in it counts; with nothing listed, the engine's own flag decides (as before).
+--- whether the player is in a fight with someone who is not one of their own: only a living enemy on the player's
+--- hostile list counts. The engine's combat flag alone doesn't, since a stuck flag held a recovery forever (t305u).
 local function playerInRealFight()
     local me = tes3.mobilePlayer
-    if not me or not me.inCombat then return false end
-    if realFoe() then return true end
-    return #(me.hostileActors or {}) == 0
+    return me ~= nil and me.inCombat and realFoe() ~= nil
 end
 
 --- `mob` (the player's side) is in a fight with the player: ended on both sides, the hit count reset, and the player
@@ -322,7 +320,7 @@ end
 -- Attend Me's Attack orders (its action menu, or its key held and released on a target) are the player's own: the
 -- fight they start in that frame is let through. Attend Me's files are not touched; these run before its handlers.
 local function attendMeActions()
-    local m = package.loaded["AttendMeMWSE.actions"]
+    local m = package.loaded["attendmemwse.actions"]
     return type(m) == "table" and m or nil
 end
 
@@ -1098,7 +1096,7 @@ event.register(tes3.event.loaded, function()
     muteUntil = 0
     ordering = false
     engage, barkMute, backOffLogs = setmetatable({}, WEAK), setmetatable({}, WEAK), 0
-    lastLog, logCount = {}, 0
+    lastLog, logCount, feudLogs = {}, 0, 0
     reported, rebuilt, forced, apart = {}, {}, {}, {}
     watched, history = {}, {}
     restartTick()

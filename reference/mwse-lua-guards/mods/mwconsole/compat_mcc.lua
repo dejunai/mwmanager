@@ -10,7 +10,7 @@
 local registry = require("mwconsole.registry")
 local log = require("mwconsole.log")
 
-local MODULE = "JosephMcKean.commands.interop"
+local MODULE = "josephmckean.commands.interop"   -- MWSE keeps modules in package.loaded by lower-case name
 local REAL_FILE = "Data Files\\MWSE\\mods\\JosephMcKean\\commands\\interop.lua"
 
 local compat = {}
@@ -73,14 +73,14 @@ function compat.publish()
         return false
     end
     package.loaded[MODULE] = interop
-    package.loaded["JosephMcKean.commands.data"] = data
+    package.loaded["josephmckean.commands.data"] = data
     compat.published = true
     return true
 end
 
 function compat.unpublish()
     if package.loaded[MODULE] == interop then package.loaded[MODULE] = nil end
-    if package.loaded["JosephMcKean.commands.data"] == data then package.loaded["JosephMcKean.commands.data"] = nil end
+    if package.loaded["josephmckean.commands.data"] == data then package.loaded["josephmckean.commands.data"] = nil end
     compat.published = false
 end
 

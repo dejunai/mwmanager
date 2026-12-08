@@ -61,7 +61,7 @@ def test_a_load_order_file_plugin_missing_from_data_files_refuses_and_names_the_
     seen = capture(monkeypatch)
     assert MC.main([str(data), "--update-saves"]) == 2
     out = said(capsys)
-    assert seen == [] and "mwdialog_load_order.txt lists plugins that aren't in Data Files: Gone.esp" in out
+    assert seen == [] and "mwdialog_load_order.txt lists names that aren't plugin files in Data Files: Gone.esp" in out
     assert "Nothing was written" in out
 
 
@@ -96,3 +96,34 @@ def test_an_empty_load_order_file_and_no_ini_refuse(tmp_path):
     msgs = []
     order, rc = LO.game_order_for_saves(types.SimpleNamespace(data_dir=str(data), ini=None), str(data), log=msgs.append)
     assert order is None and rc == 2 and "no plugin list" in msgs[0] and "Nothing was written" in msgs[0]
+
+
+def snapshot(tmp_path):
+    return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file() and "game-locks" not in p.parts}
+
+
+def test_an_empty_load_order_file_refuses_and_writes_nothing(tmp_path, monkeypatch, capsys):
+    data = game(tmp_path, ["Base.esm"], ["Base.esm"])          # the ini lists only the master; A..C are on disk
+    path = tmp_path / "generated" / LO.LOAD_ORDER_FILE
+    if not path.exists():
+        path = next(tmp_path.rglob(LO.LOAD_ORDER_FILE))
+    path.write_text("")
+    for bak in tmp_path.rglob(LO.LOAD_ORDER_FILE + ".bak"):
+        bak.write_text("")
+    before = snapshot(tmp_path)
+    seen = capture(monkeypatch)
+    assert MC.main([str(data), "--update-saves"]) == 2           # a real run: refused, not rebuilt from the ini
+    assert seen == []
+    assert snapshot(tmp_path) == before                         # the order file, its backup and the ini untouched
+    assert "lists no plugins and its backup has none either" in said(capsys)
+
+
+def test_a_folder_or_a_name_listed_twice_is_not_a_plugin(tmp_path, monkeypatch, capsys):
+    data = game(tmp_path, ["Base.esm", "Meshes"], None)
+    (data / "Meshes").mkdir()
+    seen = capture(monkeypatch)
+    assert MC.main([str(data), "--update-saves"]) == 2
+    assert seen == [] and "aren't plugin files in Data Files: Meshes" in said(capsys)
+    MC.write_load_order(str(tmp_path), ["Base.esm", "A.esp", "a.ESP"], "test")
+    assert MC.main([str(data), "--update-saves"]) == 2
+    assert seen == [] and "lists a.ESP more than once" in said(capsys)

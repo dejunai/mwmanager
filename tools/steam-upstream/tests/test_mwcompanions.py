@@ -149,11 +149,11 @@ check(core.isEscort(tes3.refs.pilgrim.mobile), "but is an escort")
 check(core.followerKind(actor("other", { package = "follow", target = {} })) == 0, "following someone else")
 check(core.followerKind(actor("watch", { package = "follow", guard = true })) == 0, "guards on a temporary follow")
 local magged = actor("magged", { package = "follow" })     -- More Attentive Guards' interop names its follower
-package.loaded["celediel.MoreAttentiveGuards.interop"] = { getGuardFollower = function() return magged end }
+package.loaded["celediel.moreattentiveguards.interop"] = { getGuardFollower = function() return magged end }
 check(core.followerKind(magged) == 0, "the guard More Attentive Guards has following a sneaking player")
-package.loaded["celediel.MoreAttentiveGuards.interop"] = { getGuardFollower = function() return nil end }
+package.loaded["celediel.moreattentiveguards.interop"] = { getGuardFollower = function() return nil end }
 check(core.followerKind(magged) == 1, "once it lets go (no follower), the same NPC is judged as any other")
-package.loaded["celediel.MoreAttentiveGuards.interop"] = nil
+package.loaded["celediel.moreattentiveguards.interop"] = nil
 check(core.followerKind(actor("imperial guard", { package = "follow" })) == 0, "blacklisted id")
 check(core.followerKind(actor("ab01trout9", { package = "follow", creature = true })) == 0,
       "a creature the excluded plugin defines (read from the file)")
@@ -227,7 +227,7 @@ def test_attend_me_recruits_are_followers_but_wait_and_move_commands_are_respect
     run(r'''
 local recruit = actor("recruit", { package = "wander", data = { attendMeCompanion = true },
   position = vec(5000, 0, 0) })
-package.loaded["AttendMeMWSE.followers"] = {}
+package.loaded["attendmemwse.followers"] = {}
 check(core.followerKind(recruit) == 2 and core.isFollower(recruit), "Attend Me recruits count as companions")
 check(not core.shouldWarp(recruit, 2, 2000), "Attend Me wait/wander commands are not overridden by warping")
 on("assist")
@@ -245,8 +245,8 @@ check(recruit.inCombat, "actively-following Attend Me companions can still assis
 def test_attend_me_auto_teleport_takes_precedence_over_mwcompanions_warp():
     run(r'''
 userConfigs.AttendMeMWSE = { teleportFollowers = true }
-package.loaded["AttendMeMWSE.followers"] = {}
-package.loaded["AttendMeMWSE.teleport"] = { process = function() end }
+package.loaded["attendmemwse.followers"] = {}
+package.loaded["attendmemwse.teleport"] = { process = function() end }
 local far = actor("recruit", { package = "follow", data = { attendMeCompanion = true },
   position = vec(5000, 0, 0) })
 party(far)
@@ -503,8 +503,13 @@ local t = timers[#timers]
 check(t.p.callback == "mwcompanions:recover" and t.p.duration == 90, "a persistent recovery timer")
 tes3.mobilePlayer.inCombat = true
 handlers["timer:mwcompanions:recover"]({ timer = { data = t.p.data } })
+check(not f.reference.data.mwcompanionsCollapsed, "a combat flag with no enemy listed doesn't hold the recovery")
+f.reference.data.mwcompanionsCollapsed = true
+tes3.mobilePlayer.hostileActors = { enemy }
+handlers["timer:mwcompanions:recover"]({ timer = { data = t.p.data } })
 check(f.reference.data.mwcompanionsCollapsed and timers[#timers].p.duration == 3, "stays down while the fight goes on")
 tes3.mobilePlayer.inCombat = false
+tes3.mobilePlayer.hostileActors = nil
 handlers["timer:mwcompanions:recover"]({ timer = { data = t.p.data } })
 check(f.package.type == tes3.aiPackage.follow and f.fatigue.currentRaw == 300 and f.health.current == 150 and not f.reference.data.mwcompanionsCollapsed,
   "wakes up and follows again")
@@ -814,13 +819,13 @@ local stranger = actor("stranger", { position = vec(0, 0, 0) })
 check(not blocked(stranger, rat), "actors who don't follow the player are not touched")
 
 -- an Attend Me Attack order is the player's own, for that frame only
-package.loaded["AttendMeMWSE.actions"] = { isOpen = function() return true end }
+package.loaded["attendmemwse.actions"] = { isOpen = function() return true end }
 handlers.mouseButtonDown({ button = 0 })
 check(not blocked(jiub, rat), "an order clicked in Attend Me's action menu goes through")
 for _, fn in ipairs(delayed) do fn() end
 delayed = {}
 check(blocked(jiub, rat), "only in that frame")
-package.loaded["AttendMeMWSE.actions"].isOpen = function() return false end
+package.loaded["attendmemwse.actions"].isOpen = function() return false end
 handlers.mouseButtonDown({ button = 0 })
 check(blocked(jiub, rat), "a click with Attend Me's menu closed is an ordinary click")
 userConfigs["AttendMeMWSE"] = { attendHotkey = { keyCode = 24 } }
@@ -832,7 +837,7 @@ handlers.keyUp({ keyCode = 24 })
 check(not blocked(jiub, rat), "Attend Me's command key released on a target goes through")
 for _, fn in ipairs(delayed) do fn() end
 delayed = {}
-package.loaded["AttendMeMWSE.actions"] = nil
+package.loaded["attendmemwse.actions"] = nil
 config.ignorePassive = false
 
 -- companions wait for the player to fight first
@@ -1056,7 +1061,7 @@ jiub.fighting, jiub.inCombat = nil, false
 -- the player's own order (Attend Me) is never turned away
 local e = { actor = jiub, target = bat }
 local am = { isOpen = function() return true end }
-package.loaded["AttendMeMWSE.actions"] = am
+package.loaded["attendmemwse.actions"] = am
 handlers.mouseButtonDown({ button = 0 })
 check(handlers.combatStart(e) == nil and not e.block, "an Attend Me order goes through")
 ''')

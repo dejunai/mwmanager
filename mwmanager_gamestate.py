@@ -15,7 +15,7 @@ OWNER = "mwmanager_state_owner.json"
 STATES = "game_states"
 # what the user decided for one install: answers, rules, orders, records of what was merged or disabled
 GAME_STATE = (
-    "mwmanager_sort_order.txt", "mwmanager_rules.txt", "mwmanager_disabled.txt",
+    "mwmanager_sort_order.txt", "mwmanager_sort_order.txt.bak", "mwmanager_rules.txt", "mwmanager_disabled.txt",
     "mwmanager_conflict_answers.json", "mwmanager_cell_winners.txt", "mwmanager_conflict_blacklist.txt",
     "mwmanager_fix_answers.json",
     "mwmanager_merged.txt", "mwmanager_merge_rebuild.txt", "mwmanager_added_masters.json",

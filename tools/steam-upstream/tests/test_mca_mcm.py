@@ -99,6 +99,28 @@ assert(saved.arrilleInnCompatibilityEnabled == nil and saved.doorLockCompatibili
 ''')
 
 
+
+def test_an_old_water_life_quickloot_off_carries_over():
+    for old, new, want in (("false", "nil", "false"), ("false", "true", "true"), ("true", "nil", "nil")):
+        run(r'''
+package.path = [[MODS\?.lua;]] .. package.path
+local saved
+mwse = {
+    loadConfig = function(name)
+        if name == "mwpluginpatches" then
+            return { enabled = true, abotFishQuickLootEnabled = OLD, quickLootScriptedCorpsesEnabled = NEW }
+        end
+    end,
+    saveConfig = function(_, value) saved = value end,
+    log = function() end,
+}
+tes3 = setmetatable({}, { __index = function() return function() return nil end end })
+lfs = { fileexists = function() return false end }
+local config = require("mwpluginpatches.config")
+assert(saved and saved.abotFishQuickLootEnabled == nil, "the old key is dropped")
+assert(saved.quickLootScriptedCorpsesEnabled == WANT, tostring(saved.quickLootScriptedCorpsesEnabled))
+'''.replace("OLD", old).replace("NEW", new).replace("WANT", want))
+
 def test_invalid_party_size_in_initialized_save_is_repaired():
     run(r'''
 package.path = [[MODS\?.lua;]] .. package.path

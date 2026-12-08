@@ -116,6 +116,7 @@ def module_state_names(manager_dir):
     own = lambda name: os.path.join(manager_dir, name)               # noqa: E731
     return {
         "mwdialog_backup": {"ROOT": own("backups")},
+        "mwdialog_loadorder": {"ESM_FIXES_PATCH": PATCH_NAME},
         "mwdialog_mastercheck": {"CACHE_FILE": own("mwmanager_mastercheck_cache.json"),
                                  "SIZES_RECORD": own("mwmanager_master_sizes.json"),
                                  "FACTS_FILE": own("mwmanager_mastercheck_facts.json")},
@@ -153,7 +154,18 @@ def tidy_state_names(manager_dir):
 
 def hook_upstream_modules():
     """Small wraps of upstream functions outside the scanner namespace (done once by compose())."""
+    import mwdialog_loadorder as loadorder
     import mwdialog_mastercheck as mc
+
+    upstream_bak_home = loadorder.bak_home
+
+    def load_order_bak_home(path, legacy=False):
+        # MWManager's writer keeps the previous working order beside the current file.
+        if not legacy and os.path.normcase(path) == os.path.normcase(loadorder.LOAD_ORDER_FILE):
+            return path
+        return upstream_bak_home(path, legacy=legacy)
+
+    loadorder.bak_home = load_order_bak_home
     if not getattr(mc.save_cache, "_mwmanager", False):
         upstream_save = mc.save_cache
 

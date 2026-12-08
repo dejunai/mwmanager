@@ -578,6 +578,14 @@ local needsSave = loadedConfig.doorLockCompatibilityEnabled ~= nil
 loadedConfig.arrilleInnCompatibilityEnabled = nil
 loadedConfig.doorLockCompatibilityEnabled = nil
 loadedConfig.doorLockedNotification = nil
+-- the Water Life fish QuickLoot skip became the scripted-corpse one: an old "off" stays off, a new choice wins
+if loadedConfig.abotFishQuickLootEnabled ~= nil then
+    if loadedConfig.quickLootScriptedCorpsesEnabled == nil and loadedConfig.abotFishQuickLootEnabled == false then
+        loadedConfig.quickLootScriptedCorpsesEnabled = false
+    end
+    loadedConfig.abotFishQuickLootEnabled = nil
+    needsSave = true
+end
 
 -- Merge with dynamic defaults so newly active plugins default on
 local defaulted = {}

@@ -64,32 +64,33 @@ local function recordScroll(book)
     end
 end
 
--- currentBook is the book whose text was asked for last; it is cleared once recorded and when menu mode ends,
--- so a scroll window opened for one note never records an earlier book
+-- A note counts as read when the scroll window shows it, not when its text is merely asked for (another mod's
+-- preview or lookup fires bookGetText too). The text can be asked for just before the window opens or while it is
+-- open: the book asked for last is kept for PENDING_SECONDS and recorded when MenuScroll opens. Menu mode ending
+-- doesn't drop it (picking a note from the inventory closes that menu before the scroll window opens).
+this.PENDING_SECONDS = 1
+local pendingAt
+
 function this.onBookGetText(e)
-    currentBook = e.book
-    -- unclaimed bookGetText is a real read (plainpaper claims its scans), so record now.
-    -- waiting for MenuScroll misses notes: menuExit can clear currentBook first, and a later
-    -- open can show stored text (tes3ui.showScrollMenu) without firing bookGetText again
-    recordScroll(e.book)
+    if scrollMenuOpen() then
+        recordScroll(e.book)
+        currentBook = nil
+        return
+    end
+    currentBook, pendingAt = e.book, os.clock()
+end
+
+local function recordPending()
+    if currentBook and pendingAt and os.clock() - pendingAt <= this.PENDING_SECONDS then recordScroll(currentBook) end
     currentBook = nil
 end
 
 function this.onScrollMenu()
-    if currentBook then
-        recordScroll(currentBook)
-        currentBook = nil
-        return
-    end
+    if currentBook then return recordPending() end
     if not (timer and timer.delayOneFrame) then return end
     timer.delayOneFrame(function()
-        recordScroll(currentBook)
-        currentBook = nil
+        if currentBook then recordPending() end
     end)
-end
-
-function this.onMenuExit()
-    currentBook = nil
 end
 
 -- drop trailing " (Read)" Book Worm appends; case and extra spaces allowed
@@ -163,9 +164,12 @@ function this.init()
     event.register(tes3.event.loaded or "loaded", this.cleanPlainPaper)
 
     if not config.readBooksTakeEnabled then return true end
+    -- notes join Book Worm's list whether or not the take below can run
+    event.register(tes3.event.bookGetText, this.onBookGetText, { priority = 1000 })
+    event.register(tes3.event.uiActivated, this.onScrollMenu, { filter = "MenuScroll" })
     local ok, mod = pcall(require, "mwcriminal.interop")
     if not ok or type(mod) ~= "table" or type(mod.takeAsPaper) ~= "function" then
-        mwse.log("[mwpluginpatches] Read books: mwcriminal's interop is missing, the take is off.")
+        mwse.log("[mwpluginpatches] Read books: mwcriminal's interop is missing, the take is off (notes still join the list).")
         return true
     end
     interop = mod
@@ -176,9 +180,6 @@ function this.init()
         elseif abot.suffixReadSkillBook then abotMarker = "suffix" end
     end
     event.register(tes3.event.activate, this.onActivate, { priority = 9400 })   -- before mwcriminal (9300)
-    event.register(tes3.event.bookGetText, this.onBookGetText, { priority = 1000 })
-    event.register(tes3.event.uiActivated, this.onScrollMenu, { filter = "MenuScroll" })
-    event.register(tes3.event.menuExit or "menuExit", this.onMenuExit)
     logInfo("[mwpluginpatches] Read books: a read book goes to the inventory without its window.")
     return true
 end

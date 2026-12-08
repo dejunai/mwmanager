@@ -935,6 +935,13 @@ local sheet = item(tes3.objectType.book, { bookType = 1, text = "<BR>  " })
 check(activate(sheet) == false and added[1] and added[1].itemData == "data" and sheet.deleted, "blank sheet goes to the inventory")
 check(sheet.itemData == nil, "item data is unhooked before the world object is deleted")
 reset()
+local stack = item(tes3.objectType.book, { bookType = 1, text = "<BR>  " })
+stack.stackSize = 3
+local realAdd = tes3.addItem
+tes3.addItem = function(p) added[#added + 1] = p; return 1 end      -- only one of three fits
+check(activate(stack) == false and not stack.deleted and stack.stackSize == 2, "a partial take leaves the rest")
+tes3.addItem = realAdd
+reset()
 local owned = item(tes3.objectType.book, { bookType = 1, text = "", owner = who.object })
 check(activate(owned) == false and #added == 0, "owned blank sheet can't be taken standing")
 sneak(true)
@@ -1413,10 +1420,12 @@ local owned = door(cell("Balmora, Tomb", true), { locked = true, owner = npc("ch
 handlers.activationTargetChanged({ current = owned })
 check(isStealRed(), "a locked door that is a crime to open uses the steal red")
 legacyConfigs["Essential Indicators"] = { ownershipColor = { r = 0.8, g = 0.0, b = 0.2, a = 1 } }
+handlers.loaded()                               -- the color is read once per load
 handlers.activationTargetChanged({ current = owned })
 check(eiColor == "mwcriminal" and eiRgb[1] == 0.8 and eiRgb[2] == 0.0 and eiRgb[3] == 0.2 and eiRgb[4] == 1,
   "the steal red follows Essential Indicators' ownership color")
 legacyConfigs["Essential Indicators"] = nil
+handlers.loaded()
 local keyedOwned = door(cell("Balmora, Tomb", true), { locked = true, owner = npc("key_owner"), key = "k" })
 inventory.k = true
 handlers.activationTargetChanged({ current = keyedOwned })

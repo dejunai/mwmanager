@@ -699,6 +699,18 @@ fire("cellChanged", { cell = here })
 e = fire("musicSelectTrack", { situation = tes3.musicSituation.explore, music = "Explore/x.mp3" })
 check(pending() == 0 and not e.claim, "an exterior bard is left alone")
 
+-- the bard dies after the scan: no silence streamed, the next track is left alone
+local doomed = npc("DM_Bard_script")
+here = cell(true, { doomed })
+fire("cellChanged", { cell = here })
+check(pending() == 1, "a living bard: the stream is scheduled")
+doomed.mobile.isDead = true
+local before = #streamed
+runTimer()
+check(#streamed == before, "killed before the stream: no silence")
+e = fire("musicSelectTrack", { situation = tes3.musicSituation.explore, music = "Explore/x.mp3" })
+check(e.music == "Explore/x.mp3" and not e.claim, "and the next track is not claimed")
+
 -- leaving the bard's place gives the music back
 here = cell(true, { npc("DM_Bard_script") })
 fire("cellChanged", { cell = here })

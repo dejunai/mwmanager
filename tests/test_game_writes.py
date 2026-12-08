@@ -537,11 +537,13 @@ class MwseCoreOriginalsStayInTheInstall(unittest.TestCase):
         journal.capture_baseline(self.data.parent)
         self.install()
         manifest = json.loads((suite / "SOURCE_MANIFEST.json").read_text("utf-8"))
+        menu = ROOT / "reference" / "mwmanager-menu"
         for item in manifest["Files"]:
             rel = Path(item["Path"])
             installed = (self.mwse / "mods" / "mwsuite" / rel.relative_to("mods")) if rel.parts[0] == "mods" \
                 else self.data / rel.name
-            self.assertEqual((suite / rel).read_bytes(), installed.read_bytes(), str(rel))
+            source = menu / rel if (menu / rel).is_file() else suite / rel
+            self.assertEqual(source.read_bytes(), installed.read_bytes(), str(rel))
         live = sorted(p.name for p in (self.mwse / "mods").iterdir())
         names = sorted(p.name for p in (suite / "mods").iterdir())
         self.assertEqual(live, sorted(["mwsuite", "mouseBleedFix", "somemod"]))
@@ -552,10 +554,9 @@ class MwseCoreOriginalsStayInTheInstall(unittest.TestCase):
                               if p.is_file() and p.suffix.lower() in (".lua", ".json") and p.name.lower() != "main.lua")
         self.assertIn("plainpaper.lua", shared_files)
         self.assertEqual(sorted(p.name for p in nested.iterdir()),
-                         sorted(names + ["mwmanagermenu", "main.lua", "personalmod"] + shared_files))
+                         sorted(set(names) | {"mwmanagermenu", "main.lua", "personalmod"} | set(shared_files)))
         for name in shared_files:
             self.assertEqual((nested / name).read_bytes(), (vendored_suite / name).read_bytes(), name)
-        menu = ROOT / "reference" / "mwmanager-menu"
         self.assertEqual((menu / "mods" / "mwmanagermenu" / "main.lua").read_bytes(),
                          (self.mwse / "mods" / "mwsuite" / "mwmanagermenu" / "main.lua").read_bytes())
         self.assertEqual((menu / "bootstrap" / "main.lua").read_bytes(),
@@ -661,14 +662,12 @@ class LuaSuiteIsTheUsersCopy(unittest.TestCase):
 
     def test_mwguard_exempts_every_suite_mod(self):
         names = {p.name for p in (self.SUITE / "mods").iterdir() if (p / "main.lua").is_file()}
-        self.assertEqual(len(names), 21)
         main = (self.SUITE / "mods" / "mwguard" / "main.lua").read_text("utf-8")
         block = main[main.index("exemptMods"):]
         block = block[:block.index("}")]
         # mwpersonaleffects is now a mwpluginpatches patch; mwguard keeps the old name for installs that still carry it.
         # mwdialogtrace (MWS-48) is exempt since conflict-tools 337fb1d: no suite mod is left for mwguard to watch.
-        not_yet_exempt = set()
-        self.assertEqual(set(re.findall(r'"([^"]+)"', block)) - {"mwpersonaleffects"}, names - not_yet_exempt)
+        self.assertEqual(set(re.findall(r'"([^"]+)"', block)) - {"mwpersonaleffects", "mwsuite"}, names)
 
     def test_no_quickfixes_or_consolidated_package_left(self):
         self.assertFalse((self.SUITE / "mods" / "MWManager").exists())

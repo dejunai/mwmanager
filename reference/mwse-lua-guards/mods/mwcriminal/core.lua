@@ -672,10 +672,14 @@ function core.takeAsPaper(ref, book)
         ref.itemData = itemData          -- nothing reached the inventory: the world book stays as it was
         return false
     end
-    ref:delete()
+    if added < count then                -- only part of the stack went in: the rest stays in the world
+        ref.stackSize = count - added
+    else
+        ref:delete()
+    end
     if owner then
         tes3.setItemIsStolen({ item = book, from = owner, stolen = true })
-        tes3.triggerCrime({ type = tes3.crimeType.theft, victim = owner, value = book.value * count })
+        tes3.triggerCrime({ type = tes3.crimeType.theft, victim = owner, value = book.value * added })
     end
     return true
 end

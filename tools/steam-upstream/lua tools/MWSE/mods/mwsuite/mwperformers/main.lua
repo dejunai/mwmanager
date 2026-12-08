@@ -656,12 +656,20 @@ local function scanBobCell(cell)
     end
 end
 
+-- the bard found at the scan may have died or been disabled since: look again (one interior's NPCs, only when the
+-- silence is about to be used)
+local function bardStillThere()
+    if not bobBard or tes3.getPlayerCell() ~= bobCell then return false end
+    scanBobCell(bobCell)
+    return bobBard
+end
+
 local function silenceOnce()
     if silenceTimer then silenceTimer:cancel() silenceTimer = nil end
     if not bobBard then return end
     silenceTimer = timer.start({ type = timer.real, duration = 0.5, iterations = 1, callback = function()
         silenceTimer = nil
-        if not bobBard or tes3.getPlayerCell() ~= bobCell then return end
+        if not bardStillThere() then return end
         local player = tes3.mobilePlayer
         if player and player.inCombat then return end
         tes3.streamMusic({ path = BOB_SILENCE })
@@ -687,7 +695,7 @@ event.register(tes3.event.cellChanged, function(e) onBobCell(e and e.cell, false
 event.register(tes3.event.musicSelectTrack, function(e)
     if not bobBard then return end
     if tes3.musicSituation and e.situation == tes3.musicSituation.combat then return end
-    if tes3.getPlayerCell() ~= bobCell then return end
+    if not bardStillThere() then return end
     e.music = BOB_SILENCE
     e.claim = true
 end, { priority = 5000 })

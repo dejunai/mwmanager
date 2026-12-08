@@ -95,11 +95,14 @@ assert(#list == 3 and list[3].id == "bk_a1_1_elone_to_Balmora" and list[3].name 
 handlers.uiActivatedMenuScroll({})
 assert(#list == 3, "the same note is not added twice")
 function tes3ui.findMenu() return nil end
--- an unclaimed bookGetText is a real read, even if MenuScroll never follows
+-- a lookup with no scroll window (another mod's preview) is not a read
+handlers.bookGetText({ book = { id = "note_peek", name = "Peeked", type = 1, text = "Not opened." } })
+assert(#list == 3, "text asked for without the scroll window is not a read")
+-- preview A, then the player opens B: only B is recorded
 handlers.bookGetText({ book = { id = "note_solo", name = "A Letter", type = 1, text = "Meet me at the silt strider." } })
+handlers.uiActivatedMenuScroll({})
 assert(#list == 4 and list[4].id == "note_solo" and list[4].name == "A Letter",
-    "a note is recorded from bookGetText without a scroll menu")
-handlers.menuExit({})
+    "the note shown in the scroll window is recorded")
 handlers.uiActivatedMenuScroll({})
 assert(#list == 4, "a later scroll window does not add a second copy")
 handlers.bookGetText({ book = { id = "sc_blank_now", name = "Sheet", type = 1, text = "<BR>  " } })
@@ -272,6 +275,7 @@ end
 -- what the engine fires: book and loadOriginalText only, never text
 local function realRead(book, raw)
     handlers.bookGetText({ book = book, loadOriginalText = function() return raw end })
+    handlers.uiActivatedMenuScroll({})
 end
 
 local elone = scroll("bk_a1_1_elone_to_Balmora", "Elone's Directions to Balmora")
@@ -295,6 +299,7 @@ assert(paper.isBlankSheet(blank) == true and #list == 1, "a blank sheet is still
 -- an event that cannot give its text files nothing
 local odd = scroll("sc_odd", "Odd")
 handlers.bookGetText({ book = odd })
+handlers.uiActivatedMenuScroll({})
 assert(#list == 1, "an unreadable text is not recorded")
 print("ok")
 """.replace("[[PATCH]]", "[[" + PATCH.as_posix() + "]]").replace("[[SUITE]]", "[[" + SUITE.as_posix() + "]]"))

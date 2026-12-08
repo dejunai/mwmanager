@@ -45,6 +45,7 @@ table.insert(package.loaders, 2, function(name)
   if name:match("^mwpluginpatches%.patches%.") then return function() return { init = function() end } end end
 end)
 local function include(name)
+  name = name:gsub("[/\\]", "."):lower()   -- as MWSE's include does
   if package.loaded[name] ~= nil then return package.loaded[name] end
   local loader = package.preload[name]
   if loader then
@@ -85,8 +86,8 @@ def test_off_when_master_or_patch_or_consumers_are_off():
             .replace("ENABLED", enabled).replace("PATCH", patch) + r"""
 assert(loadfile("MOD/main.lua"))()
 assert(include("MWCA.interop") == nil, "the stub stays off")
-assert(package.loaded["MWCA.interop"] == nil)
-assert(package.preload["MWCA.interop"] == nil)
+assert(package.loaded["mwca.interop"] == nil)
+assert(package.preload["mwca.interop"] == nil)
 print("ok")
 """)
 
@@ -94,7 +95,7 @@ print("ok")
 def test_existing_interop_file_is_left_alone():
     run(BOOT.replace("CONSUMERS", "true").replace("REAL", "true")
         .replace("ENABLED", "true").replace("PATCH", "true") + r"""
-package.loaded["MWCA.interop"] = { kept = true }
+package.loaded["mwca.interop"] = { kept = true }
 assert(loadfile("MOD/main.lua"))()
 local mwca = include("MWCA.interop")
 assert(mwca and mwca.kept == true and mwca[1] == nil, "a real interop table is not replaced")

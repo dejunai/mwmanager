@@ -252,8 +252,11 @@ def test_wired_into_main_mcm_config_and_docs():
     config = read(MOD, "config.lua")
     assert "quickLootScriptedCorpsesEnabled = config.isQuickLootScriptedCorpsesActive()" in config
     assert "herbert100/more quickloot/main.lua" in config
-    for gone in ("isAbotWaterLifeActive", "isAbotBirdsActive", "isCreaturesAndCrittersActive", "abotFishQuickLoot"):
+    for gone in ("isAbotWaterLifeActive", "isAbotBirdsActive", "isCreaturesAndCrittersActive"):
         assert gone not in config, gone
+    # the retired switch is only read to carry an old "off" over, then dropped
+    assert all("loadedConfig.abotFishQuickLootEnabled" in line
+               for line in config.splitlines() if "abotFishQuickLoot" in line)
     gating = config[config.index("function config.isQuickLootScriptedCorpsesActive()"):]
     assert gating.split("end", 1)[0].strip().endswith("return config.isMoreQuickLootInstalled()")
     assert "OnActivate" in read(ROOT, "docs", "MORE_INFO.md")

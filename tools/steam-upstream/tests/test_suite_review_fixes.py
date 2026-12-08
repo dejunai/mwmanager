@@ -316,6 +316,7 @@ check(#made == 1 and made[1].p.callback == "mwcompanions:recover", "the collapse
 handlers.mobileActivated({ reference = f.reference })
 check(#made == 1, "coming into a cell while it is pending adds none: " .. #made)
 tes3.mobilePlayer.inCombat = true
+tes3.mobilePlayer.hostileActors = { enemy }             -- a real enemy holds the recovery
 handlers["timer:mwcompanions:recover"]({ timer = { data = made[1].p.data } })
 check(#made == 2 and made[2].p.duration == 3, "the retry is the one pending timer")
 handlers.mobileActivated({ reference = f.reference })

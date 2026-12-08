@@ -497,8 +497,9 @@ def write_missing_door_data(data_dir, world):
         lambda: _upstream_write_missing_door_data(data_dir, world))
 
 
-def run_save_update(args, plugins=None):
+def run_save_update(args):
     """Run explicit save maintenance under MWManager's shared per-game lock and backup namespace."""
+    import mwdialog_loadorder as loadorder
     import mwdialog_saves as saves
     import workflow_safety
 
@@ -519,25 +520,15 @@ def run_save_update(args, plugins=None):
                 print(f"--update-saves: expected a number of saves or 'all', not {args.update_saves!r}",
                       file=sys.stderr)
                 return 2
-            # a save's plugin list must match the order the game loads: Morrowind.ini says which plugins are on,
-            # their dates say the order (masters first). A guessed order, or a plugin whose scripts and objects
-            # look gone, would harm saves: refuse, write nothing.
-            lookup = index_dir(data_dir)
-            listed = ini_game_files(default_ini(args))
-            missing = [n for n in listed if n.lower() not in lookup]
-            if not listed or missing:
-                print("--update-saves: " + (f"Morrowind.ini lists plugins that aren't in Data Files: "
-                                            f"{', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''} "
-                                            "(a mod manager's virtual folder, or removed mods still switched on)"
-                                            if missing else f"no plugin list in {default_ini(args)} (missing, "
-                                            "unreadable or empty)")
-                      + ", so the game's load order is unknown. Nothing was written. Fix the list, then run this "
-                      "again.", file=sys.stderr)
+            ini_args = copy.copy(args)
+            ini_args.plugins = None
+            if not loadorder.load_order_file_exists(args) and truncated_game_files(ini_args):
+                print("--update-saves: Morrowind.ini's plugin list was cut off. Repair it before updating saves. "
+                      "Nothing was written.", file=sys.stderr)
                 return 2
-            game = [(os.path.basename(p), p) for p in sort_vanilla([lookup[n.lower()] for n in listed])]
-            if [n.lower() for n, _p in game] != [n.lower() for n in listed]:
-                print("--update-saves: Morrowind.ini lists the plugins in another order than their dates; the game "
-                      "loads by date (masters first), so saves are fitted to that order.")
+            game, rc = loadorder.game_order_for_saves(args, data_dir)
+            if rc:
+                return rc
             return saves.update_saves(game, data_dir, game_dir, count, dry_run=args.dry_run,
                                       archives=active_archives(args))
     except RuntimeError as exc:
@@ -1594,6 +1585,8 @@ def _main(argv=None):
         return 2
     if MAIN_DEPTH == 1:
         TOP_ARGS = args
+    if args.update_saves is not None or args.update_saves_undo:
+        return run_save_update(args)
     if args.init:
         if not args.dry_run and _install_ledger() is None:
             print("--init: record this install's rollback baseline with --capture-baseline before running --init.",
@@ -1761,8 +1754,7 @@ def _main(argv=None):
     if getattr(args, "repair_sounds", False):
         return run_repair_sounds(args)
     if not REPAIRING_INI and os.path.isdir(args.data_dir) and not (args.add_all_esp and args.sort) \
-            and not (args.header or args.restore or args.restore_all or args.restore_dates
-                     or args.update_saves_undo):
+            and not (args.header or args.restore or args.restore_all or args.restore_dates):
         cut = truncated_game_files(args)
         if cut:
             last, full, count = cut
@@ -1771,11 +1763,6 @@ def _main(argv=None):
                   + (f" (the file is '{full}')" if full else "") + ".")
             print(f"The list reached Windows' {INI_SECTION_LIMIT:,}-character ini section limit and Vortex dropped "
                   f"every plugin after that point.")
-            if args.update_saves is not None:   # saves are fitted to the load order: never re-sort one to do it
-                print("--update-saves: not fitting saves to a cut-off list, and not re-sorting your load order for "
-                      "it. Repair the list first (--add-all-esp --sort), then run this again. Nothing was written.")
-                print("=" * 70)
-                return 2
             if args.dry_run:
                 print("--dry-run: not repairing it. Without --dry-run this runs --add-all-esp --sort --yes first.")
                 print("=" * 70)
@@ -1799,8 +1786,7 @@ def _main(argv=None):
                     print(f"(The repair's own checks ended with code {rc}; carrying on.)")
                 print("\n" + "=" * 70 + "\nLoad order repaired; now running what was asked.\n" + "=" * 70)
     if not REPAIRING_INI and os.path.isdir(args.data_dir) and not args.sort \
-            and not (args.header or args.restore or args.restore_all or args.restore_dates or args.add_all_esp
-                     or args.update_saves_undo):
+            and not (args.header or args.restore or args.restore_all or args.restore_dates or args.add_all_esp):
         split = split_exact_groups(args)
         if split:
             print("=" * 70)
@@ -1812,11 +1798,6 @@ def _main(argv=None):
                 if between:
                     shown = ", ".join(n for n, _t in between[:4]) + (f" and {len(between) - 4} more" if len(between) > 4 else "")
                     print(f"  loading in between now: {shown}")
-            if args.update_saves is not None:   # saves are fitted to the load order: never re-sort one to do it
-                print("--update-saves: not re-sorting your load order to fit saves to it. Run --sort first, then "
-                      "this again. Nothing was written.")
-                print("=" * 70)
-                return 2
             if args.dry_run:
                 print("--dry-run: not re-sorting. Without --dry-run this runs --sort --yes first.")
                 print("=" * 70)
@@ -1890,8 +1871,6 @@ def _main(argv=None):
 
     report = Report()
     plugins, bsas, data_dirs = resolve(args, report)
-    if args.update_saves is not None or args.update_saves_undo:
-        return run_save_update(args, plugins)
     if args.merge_plan:
         import mwdialog_mergeplan as MPL
         data_dir = os.path.abspath(args.data_dir)

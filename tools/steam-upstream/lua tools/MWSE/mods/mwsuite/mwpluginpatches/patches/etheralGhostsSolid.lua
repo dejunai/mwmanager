@@ -30,7 +30,7 @@ this.PRIORITY = -1000       -- below Etheral Ghosts' mobileActivated handler, so
 this.TICK_SECONDS = 1
 this.PROBE = 64             -- how far a ray looks for a surface (game units)
 this.DEFAULT_PERCENT = 15
-this.MOD_CONFIG = "etheralGhosts.config"
+this.MOD_CONFIG = "etheralghosts.config"   -- MWSE keeps modules in package.loaded by lower-case name
 this.DEFAULT_IDS = { "ghost", "ancestor_guardian", "spectre", "welkspr", "und_ghst", "und_wrth" }
 
 local registered = false
@@ -196,17 +196,18 @@ function this.evaluate(ref, mobile, killed)
         return "solid"
     end
     if isHurt(mobile) then
+        if solid[ref] == true then              -- already out of the walls: no new probe
+            setCollision(mobile, true)          -- the mod's own handler may have run again since
+            watchRef(ref)                       -- it may heal
+            return "solid"
+        end
         if this.isInsideGeometry(ref, mobile) then
             watchRef(ref)
             return "waiting"
         end
-        if solid[ref] ~= true then
-            if setCollision(mobile, true) then
-                solid[ref] = true
-                logInfo("[mwpluginpatches] Etheral Ghosts: %s is below %d%% health and now solid.", name(ref), this.percent())
-            end
-        else
-            setCollision(mobile, true)          -- the mod's own handler may have run again since
+        if setCollision(mobile, true) then
+            solid[ref] = true
+            logInfo("[mwpluginpatches] Etheral Ghosts: %s is below %d%% health and now solid.", name(ref), this.percent())
         end
         watchRef(ref)                           -- it may heal
         return "solid"
@@ -232,8 +233,16 @@ tick = function()
         if not mobile or get(object, "deleted") == true then
             watch[ref] = nil                    -- unloaded or gone: its mobile activating checks it again
         else
-            local done = pcall(this.evaluate, object, mobile)
-            if not done then watch[ref] = nil end
+            local done, state = pcall(this.evaluate, object, mobile)
+            if not done then
+                watch[ref] = nil
+            elseif state == nil then            -- no longer ours (this patch or Etheral Ghosts off, off its list)
+                if solid[ref] == true and not isDown(mobile) and this.isGhost(object) then
+                    setCollision(mobile, false) -- still a ghost to Etheral Ghosts: ethereal again, as it made it
+                end
+                solid[ref] = nil
+                watch[ref] = nil
+            end
         end
     end
     if next(watch) == nil then stopTicker() end

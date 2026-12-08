@@ -46,10 +46,10 @@ class UnifiedMenu(unittest.TestCase):
         # stays in its own folder and the host's tab includes it, so the guest is covered
         # rather than omitted.
         own_page = sorted(p.name for p in SUITE.iterdir()
-                          if (p / "main.lua").is_file() and _registers_own_mcm(p))
+                          if p.name != MENU.parent.name and (p / "main.lua").is_file() and _registers_own_mcm(p))
         self.assertEqual(listed, own_page)
         hosted = re.findall(r"(\w+) has no tab of its own:\s*its settings are in (\w+)'s", text)
-        on_disk = {p.name for p in SUITE.iterdir() if (p / "main.lua").is_file()}
+        on_disk = {p.name for p in SUITE.iterdir() if p.name != MENU.parent.name and (p / "main.lua").is_file()}
         covered = set(listed)
         for guest, host in hosted:
             self.assertIn(guest, on_disk)
@@ -64,11 +64,14 @@ class UnifiedMenu(unittest.TestCase):
         self.assertEqual(sorted(covered), sorted(on_disk))
 
     def test_it_ships_with_a_metadata_file_that_loads_it_before_the_suite(self):
-        toml = (ROOT / "reference" / "mwmanager-menu" / "metadata" / "mwmanagermenu-metadata.toml").read_text("utf-8")
-        mine = int(re.search(r"load-priority\s*=\s*(\d+)", toml).group(1))
-        for other in (ROOT / "reference" / "mwse-lua-guards" / "metadata").glob("*-metadata.toml"):
+        import mwmanager_upstream
+        menu_metadata = ROOT / "reference" / "mwmanager-menu" / "metadata" / "mwmanagermenu-metadata.toml"
+        _, _, metadata = mwmanager_upstream.compose()._suite_source()
+        self.assertEqual([p for p in metadata if p.name == menu_metadata.name], [menu_metadata])
+        mine = int(re.search(r"load-priority\s*=\s*(\d+)", menu_metadata.read_text("utf-8")).group(1))
+        for other in metadata:
             m = re.search(r"load-priority\s*=\s*(\d+)", other.read_text("utf-8"))
-            if m and other.name != "mwguard-metadata.toml":          # mwguard goes first, and registers later
+            if m and other.name not in {menu_metadata.name, "mwguard-metadata.toml", "mwsuite-metadata.toml"}:          # mwguard goes first, and registers later
                 self.assertGreater(mine, int(m.group(1)), other.name)
 
     def test_bootstrap_loads_first_and_resolves_unqualified_suite_modules(self):

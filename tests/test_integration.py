@@ -118,12 +118,15 @@ class IncompatibleWorkflow(unittest.TestCase):
                              [name for name, _path in plugins]))
             return 0
 
-        for name in ("A.esm", "B.esp"):
-            self.plugin(self.data / name, [])
-        self.ini.write_text("[Game Files]\nGameFile0=B.esp\nGameFile1=A.esm\n", encoding="cp1252")
-        resolved = [(name, str(self.data / name)) for name in ("A.esm", "B.esp")]
+        for data in (self.data, other_data):
+            for name in ("A.esm", "B.esp"):
+                self.plugin(data / name, [])
+            (data.parent / "Morrowind.ini").write_text(
+                "[Game Files]\nGameFile0=B.esp\nGameFile1=A.esm\n", encoding="cp1252")
         original_backup = saves.SAVES_BACKUP
-        with mock.patch.object(self.scanner, "resolve", return_value=(resolved, [], [])), \
+        with mock.patch.object(self.scanner, "resolve", side_effect=AssertionError("save update must not resolve")), \
+                mock.patch.object(self.scanner, "release_lost_winners",
+                                  side_effect=AssertionError("save update must not change the order")), \
                 mock.patch.object(saves, "update_saves", side_effect=update):
             for game_dir, switch in zip(game_dirs, ("--update-saves", "--unscrew-saves")):
                 data_dir = game_dir / "Data Files"
@@ -135,13 +138,13 @@ class IncompatibleWorkflow(unittest.TestCase):
         self.assertEqual([entry[4] for entry in seen],
                          [os.path.join("saves", self.scanner.MP.game_key(game_dir))
                           for game_dir in game_dirs])
-        # a save's plugin list follows Morrowind.ini; without one, the resolved order is used
-        self.assertEqual([entry[5] for entry in seen], [["B.esp", "A.esm"], ["A.esm", "B.esp"]])
+        self.assertEqual([entry[5] for entry in seen], [["A.esm", "B.esp"], ["A.esm", "B.esp"]])
         self.assertEqual(saves.SAVES_BACKUP, original_backup)
         with mock.patch.object(self.scanner, "resolve", return_value=([], [], [])), \
                 mock.patch.object(saves, "undo") as undo:
-            self.assertEqual(self.scanner.main(
-                [str(self.data), "--update-saves-undo", "--dry-run", "--no-vortex", "--no-sounds"]), 2)
+            with self.assertRaises(SystemExit) as refused:
+                self.scanner.main([str(self.data), "--update-saves-undo", "--dry-run", "--no-vortex", "--no-sounds"])
+            self.assertEqual(refused.exception.code, 2)
         undo.assert_not_called()
 
     def test_full_intermediate_fix_scan_excludes_stale_cell_fixes(self):

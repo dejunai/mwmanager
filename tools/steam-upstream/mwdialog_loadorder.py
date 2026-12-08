@@ -77,23 +77,13 @@ def default_ini(args):
 def read_load_order(args):
     """The active plugins, from mwdialog_load_order.txt. The first time, it is made from Morrowind.ini."""
     game_dir = os.path.dirname(os.path.abspath(args.data_dir))
-    path = MP.state_path(game_dir, LOAD_ORDER_FILE)
-    for source in (path, bak_home(path) + ".bak"):
-        if not os.path.isfile(source):
-            continue
-        out = []
-        with open(source, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                s = line.strip()
-                if s and not s.startswith(";"):
-                    out.append(s)
-        if out:
-            if source != path:
-                print(f"{LOAD_ORDER_FILE} has no plugins (damaged?): using its backup {source}", file=sys.stderr)
-                if not getattr(args, "dry_run", False):
-                    write_load_order(game_dir, out, "restored from its backup")
-            return out
-        print(f"{source} lists no plugins (damaged?): not used", file=sys.stderr)
+    out, source = saved_load_order(args)
+    if out:
+        if source != MP.state_path(game_dir, LOAD_ORDER_FILE):
+            print(f"{LOAD_ORDER_FILE} has no plugins (damaged?): using its backup {source}", file=sys.stderr)
+            if not getattr(args, "dry_run", False):
+                write_load_order(game_dir, out, "restored from its backup")
+        return out
     ini = default_ini(args)
     if not os.path.isfile(ini):
         return None
@@ -107,18 +97,30 @@ def read_load_order(args):
 
 
 def saved_load_order(args):
-    """The plugin list in mwdialog_load_order.txt (or its backup when that one is empty), read only: nothing is
-    written, whatever state the files are in. None when there is no such list."""
+    """(the plugin list in mwdialog_load_order.txt, or in its backup when that one is empty or unreadable; the file
+    it came from), read only: nothing is written, whatever state the files are in. (None, None) when there is no
+    such list."""
     game_dir = os.path.dirname(os.path.abspath(args.data_dir))
     path = MP.state_path(game_dir, LOAD_ORDER_FILE)
     for source in (path, bak_home(path) + ".bak"):
         if not os.path.isfile(source):
             continue
-        with open(source, "r", encoding="utf-8", errors="replace") as f:
-            out = [s for s in (line.strip() for line in f) if s and not s.startswith(";")]
+        try:
+            with open(source, "r", encoding="utf-8", errors="replace") as f:
+                out = [s for s in (line.strip() for line in f) if s and not s.startswith(";")]
+        except OSError as e:
+            print(f"{source} can't be read ({e.strerror or e}): not used", file=sys.stderr)
+            continue
         if out:
-            return out
-    return None
+            return out, source
+        print(f"{source} lists no plugins (damaged?): not used", file=sys.stderr)
+    return None, None
+
+
+def load_order_file_exists(args):
+    """Whether mwdialog_load_order.txt (or its backup) is there, usable or not."""
+    path = MP.state_path(os.path.dirname(os.path.abspath(args.data_dir)), LOAD_ORDER_FILE)
+    return os.path.isfile(path) or os.path.isfile(bak_home(path) + ".bak")
 
 
 def game_order_for_saves(args, data_dir, log=print):
@@ -127,20 +129,38 @@ def game_order_for_saves(args, data_dir, log=print):
     Which plugins are on comes from this tool's own load order file (mwdialog_load_order.txt): Morrowind.ini's
     [Game Files] is only written from it when --play starts the game or a run changes the order, so outside a run it
     can be cut off (Windows' 32,767-character section limit, a mod manager) or stale. The ini is read only when
-    there is no load order file at all. The dates say the order (masters first), as the game loads them."""
+    there is no load order file at all; one that is there but empty or unreadable (and its backup too) is refused,
+    as is an ini list that was cut off. Every name must be a plugin file in Data Files (not a folder), listed once.
+    The dates say the order (masters first), as the game loads them."""
     ini = default_ini(args)
-    saved = saved_load_order(args)
-    listed = saved if saved is not None else ini_game_files(ini)
+    saved, source = saved_load_order(args)
+    refuse = None
+    if saved is None and load_order_file_exists(args):
+        refuse = (f"{LOAD_ORDER_FILE} is there but lists no plugins and its backup has none either (damaged or "
+                  "unreadable), and Morrowind.ini may be stale")
+    listed = saved if saved is not None else ([] if refuse else ini_game_files(ini))
     where = LOAD_ORDER_FILE if saved is not None else "Morrowind.ini"
-    lookup = index_dir(data_dir)
+    if saved is not None and os.path.normcase(source) != os.path.normcase(
+            MP.state_path(os.path.dirname(os.path.abspath(args.data_dir)), LOAD_ORDER_FILE)):
+        log(f"--update-saves: {LOAD_ORDER_FILE} lists no plugins; using its backup {source}.")
+    lookup = {k: p for k, p in index_dir(data_dir).items() if k.endswith(PLUGIN_EXTS) and os.path.isfile(p)}
     missing = [n for n in listed if n.lower() not in lookup]
-    if not listed or missing:       # a guessed order, or a plugin's scripts and objects looking gone, harms saves
-        log("--update-saves: " + (f"{where} lists plugins that aren't in Data Files: "
-                                  f"{', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''} (a mod "
-                                  "manager's virtual folder, or removed mods still switched on)"
-                                  if missing else f"no plugin list in {where if saved is not None else ini} "
-                                  "(missing, unreadable or empty)")
-            + ", so the game's load order is unknown. Nothing was written. Fix the list, then run this again.")
+    seen, twice = set(), []
+    for n in listed:
+        if n.lower() in seen:
+            twice.append(n)
+        seen.add(n.lower())
+    if refuse is None and twice:
+        refuse = f"{where} lists {', '.join(twice[:10])} more than once"
+    if refuse is None and missing:      # a plugin's scripts and objects looking gone harms saves
+        refuse = (f"{where} lists names that aren't plugin files in Data Files: {', '.join(missing[:10])}"
+                  f"{' ...' if len(missing) > 10 else ''} (a folder, a mod manager's virtual folder, or removed mods "
+                  "still switched on)")
+    if refuse is None and not listed:
+        refuse = f"no plugin list in {ini} (missing, unreadable or empty)"
+    if refuse:
+        log(f"--update-saves: {refuse}, so the game's load order is unknown. Nothing was written. Fix the list, "
+            "then run this again.")
         return None, 2
     if saved is not None:
         have = {n.lower() for n in listed}

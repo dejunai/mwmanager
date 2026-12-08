@@ -37,10 +37,10 @@ function this.init()
         return nil
     end
     stub = {}
-    package.preload["MWCA.interop"] = function()
+    package.preload["mwca.interop"] = function()
         return stub
     end
-    package.loaded["MWCA.interop"] = stub
+    package.loaded["mwca.interop"] = stub   -- MWSE's include looks both up by lower-case name
     logInfo("[mwpluginpatches] MWCA interop stub active (Animated Containers addons can register meshes).")
     return stub
 end

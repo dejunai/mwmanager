@@ -40,16 +40,15 @@ function herb(id, x, y, script)
       self.detached[#self.detached + 1] = child
       if type(child) == "table" then child.parent = nil; child.parentNode = nil end
     end,
-    detachEffect = function(self, light) self.effectDetached = light end,
   }
   local ref = { object = o, baseObject = o, position = vec(x, y), data = {}, sceneNode = scene }
   ref.getOrCreateAttachedDynamicLight = function(self, node)
     self.own = node
     node.parent = self.sceneNode
     node.parentNode = self.sceneNode
-    node.affectedNodes = { self.sceneNode }
     return { light = node }
   end
+  ref.detachDynamicLightFromAffectedNodes = function(self) if self.own then self.own.unlinked = true end end
   ref.deleteDynamicLightAttachment = function(self, removeFromParent)
     assert(removeFromParent ~= true, "deleteDynamicLightAttachment(true) is unsafe")
     self.deletedWith = removeFromParent
@@ -80,8 +79,6 @@ function fireTimers() local f = timers timers = {} for _, g in ipairs(f) do g() 
 function nextFrame() local f = frames frames = {} for _, g in ipairs(f) do g() end end
 niPointLight = { new = function() return {
   setRadius = function(self, r) self.radius = r end,
-  detachedNodes = {},
-  detachAffectedNode = function(self, node) self.detachedNodes[#self.detachedNodes + 1] = node end,
 } end }
 tes3 = {
   event = setmetatable({}, { __index = function(_, k) return k end }),
@@ -307,8 +304,7 @@ handlers.activate({ target = m1 }) m1.data.GH = 1
 nextFrame()
 assert(not m1.own, "picked: that plant's light is out")
 assert(m1.deletedWith == false, "deleteDynamicLightAttachment(false), never true")
-assert(light.detachedNodes[1] == m1.sceneNode, "unlinked from the node it lit")
-assert(m1.sceneNode.effectDetached == light, "the effect is detached")
+assert(light.unlinked, "unlinked from the nodes it lit")
 assert(m1.sceneNode.effectsUpdated > afterAttach, "the scene is told after the light is removed")
 assert(m1.sceneNode.detached[1] == light, "taken off its parent")
 m2.own.parentNode = nil m2.own.parent = nil

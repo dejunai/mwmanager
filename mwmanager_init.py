@@ -467,14 +467,14 @@ LUA_SOURCES = ("mwse-lua-guards", "mwmanager-menu")
 def _suite_source():
     """(reference folder, {mod name: its source folder}, [metadata toml files])."""
     reference = Path(os.path.dirname(os.path.abspath(__file__))) / "reference"
-    mods, metadata = {}, []
+    mods, metadata = {}, {}
     for folder in LUA_SOURCES:
         root = reference / folder
         if (root / "mods").is_dir():
             mods.update({p.name: p for p in sorted((root / "mods").iterdir()) if (p / "main.lua").is_file()})
         if (root / "metadata").is_dir():
-            metadata += sorted((root / "metadata").glob("*-metadata.toml"))
-    return reference, mods, metadata
+            metadata.update({p.name.casefold(): p for p in sorted((root / "metadata").glob("*-metadata.toml"))})
+    return reference, mods, list(metadata.values())
 
 
 def _unique_archive(root, name):

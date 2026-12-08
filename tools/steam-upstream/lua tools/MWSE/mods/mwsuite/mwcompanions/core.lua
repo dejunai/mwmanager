@@ -11,7 +11,7 @@ local core = {}
 local function lower(s) return s and s:lower() or "" end
 
 local function attendMeFollowers()
-    local mod = package.loaded["AttendMeMWSE.followers"]
+    local mod = package.loaded["attendmemwse.followers"]   -- MWSE keeps modules by lower-case name
     return type(mod) == "table" and mod or nil
 end
 
@@ -27,7 +27,7 @@ function core.isAttendMeCompanion(ref)
 end
 
 function core.attendMeHandlesWarping()
-    local mod = package.loaded["AttendMeMWSE.teleport"]
+    local mod = package.loaded["attendmemwse.teleport"]
     if type(mod) ~= "table" or type(mod.process) ~= "function" then return false end
     local ok, cfg = pcall(mwse.loadConfig, "AttendMeMWSE")
     return ok and type(cfg) == "table" and cfg.teleportFollowers == true
@@ -69,7 +69,7 @@ end
 
 function core.isGuard(ref)
     if instanceIsGuard(ref) then return true end
-    local mag = package.loaded["celediel.MoreAttentiveGuards.interop"]
+    local mag = package.loaded["celediel.moreattentiveguards.interop"]
     if mag and mag.getGuardFollower then
         local ok, g = pcall(mag.getGuardFollower)
         if ok and g and (g == ref or g == ref.mobile) then return true end

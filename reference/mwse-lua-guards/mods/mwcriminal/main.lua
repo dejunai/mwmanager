@@ -471,13 +471,15 @@ end
 local ei
 local STEAL_RED = { 1.0, 0.1, 0.1, 1.0 }   -- Essential Indicators' default ownershipColor
 
+local stealRGBA          -- read once per load: Essential Indicators' saved settings file
 local function stealColor()
-    local c = mwse.loadConfig("Essential Indicators")
-    local col = c and c.ownershipColor
-    if type(col) == "table" and type(col.r) == "number" then
-        return col.r, col.g or 0.1, col.b or 0.1, col.a or 1.0
+    if not stealRGBA then
+        local c = mwse.loadConfig("Essential Indicators")
+        local col = c and c.ownershipColor
+        stealRGBA = (type(col) == "table" and type(col.r) == "number")
+            and { col.r, col.g or 0.1, col.b or 0.1, col.a or 1.0 } or STEAL_RED
     end
-    return STEAL_RED[1], STEAL_RED[2], STEAL_RED[3], STEAL_RED[4]
+    return stealRGBA[1], stealRGBA[2], stealRGBA[3], stealRGBA[4]
 end
 
 local function onTargetChanged(e)
@@ -587,6 +589,7 @@ event.register("keyDown", function(e)
 end)
 event.register(tes3.event.loaded, function()
     opener = nil
+    stealRGBA = nil
     core.invitedCell = nil
     core.knockPass = nil
     cancelPendingKnock()
