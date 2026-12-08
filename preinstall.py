@@ -708,7 +708,7 @@ def _payload_root(extracted: Path, key: str) -> Path | None:
 
 
 def install_prerequisite_archive(key: str, archive: Path, game_dir: Path, manager_dir: Path,
-                                 progress, runner=subprocess.run) -> bool:
+                                 progress, runner=subprocess.run, *, expected_mge=None) -> bool:
     """Keep one prerequisite archive, safely extract portable packages, and install or launch it."""
     archive = Path(archive).resolve()
     store = Path(manager_dir) / "pre-reqs" / key
@@ -722,7 +722,7 @@ def install_prerequisite_archive(key: str, archive: Path, game_dir: Path, manage
     else:
         kept = archive
     progress(f"Preflight: using {kept}.")
-    if kept.suffix.casefold() == ".exe":
+    if kept.suffix.casefold() == ".exe" and expected_mge is None:
         return _run_prereq_program(kept, progress, runner)
 
     from plugin_install import extract_archive
@@ -731,18 +731,31 @@ def install_prerequisite_archive(key: str, archive: Path, game_dir: Path, manage
         extract_archive({"archive": str(kept), "trusted_prerequisite": True},
                         extracted, Path(manager_dir))
         payload = _payload_root(extracted, key)
+        if expected_mge is not None:
+            version = mwmanager_prereqs._detect_mge(payload)["version"] if payload else None
+            if mwmanager_prereqs.g7_version_key(version) != mwmanager_prereqs.g7_version_key(expected_mge):
+                raise RuntimeError(f"{kept.name} does not contain the expected MGE XE {expected_mge} build")
         if payload is None:
             installer = next((path for path in extracted.rglob("*.exe")
                               if any(word in path.name.casefold() for word in ("setup", "install"))), None)
             if installer:
                 return _run_prereq_program(installer, progress, runner)
             raise RuntimeError(f"{kept.name} does not contain the expected {mwmanager_prereqs.PAGES[key]['name']} files")
+        payload_files = [path.relative_to(payload).as_posix() for path in payload.rglob("*") if path.is_file()] \
+            if key == "mge_xe" else []
         for source in payload.iterdir():
             destination = Path(game_dir) / source.name
             if source.is_dir():
                 shutil.copytree(source, destination, dirs_exist_ok=True, copy_function=shutil.copy2)
             else:
                 shutil.copy2(source, destination)
+        if payload_files:
+            import mwmanager_journal
+            changed = mwmanager_journal.Journal(Path(manager_dir) / "journal").rehash_changed_prerequisites(
+                game_dir, layers=("prereq:mge_xe",), reason="MGE XE portable archive installed",
+                detail=[kept.name], added=dict.fromkeys(payload_files, "prereq:mge_xe"), only_paths=payload_files)
+            if changed:
+                progress(f"Preflight: fingerprinted {len(changed)} MGE XE file(s) for rollback.")
     progress(f"Preflight: installed the portable {mwmanager_prereqs.PAGES[key]['name']} files into {game_dir}.")
     return True
 
@@ -834,20 +847,31 @@ def _offer_missing(report: dict, progress, game_dir: Path, manager_dir: Path, ar
         if not install_prerequisite_archive(first, selected, game_dir, manager_dir, progress, runner=runner):
             return False
         return _post_prerequisite(first, game_dir, progress, latest, runner=runner, state=state, manager_dir=manager_dir)
-    download_root = prereq_root / first
+    if not _download_prerequisite(first, choice, game_dir, manager_dir, progress, runner):
+        return False
+    return _post_prerequisite(first, game_dir, progress, latest, runner=runner, state=state, manager_dir=manager_dir)
+
+
+def _download_prerequisite(key, choice, game_dir, manager_dir, progress, runner, *, expected_mge=None, ask=None):
+    ask = ask or progress.ask_yes_no
+    download_root = Path(manager_dir) / "pre-reqs" / key
     download_root.mkdir(parents=True, exist_ok=True)
     download_dir = Path(tempfile.mkdtemp(prefix="download-", dir=download_root))
-    where = mwmanager_prereqs.open_download_page(choice, download_dir)
+    page = mwmanager_prereqs.PAGES[choice]["also"] if expected_mge else None
+    if page:
+        where = mwmanager_prereqs.open_download_page(choice, download_dir, page=page)
+    else:
+        where = mwmanager_prereqs.open_download_page(choice, download_dir)
     if where == "declined":
         import mwnexus_browser
         progress(mwnexus_browser.DECLINED_STATUS)
         return False
-    progress(f"Opened {mwmanager_prereqs.PAGES[choice]['page']} in the "
+    progress(f"Opened {page or mwmanager_prereqs.PAGES[choice]['page']} in the "
              + ("MWManager browser." if where == "embedded" else "system browser."))
-    ready = progress.ask_yes_no(
+    ready = ask(
         "Download the prerequisite",
-        "Complete any security check in the browser and save the downloaded installer/archive here:\n\n"
-        f"{download_dir}\n\nClose the browser after the download finishes. MWManager will then process and launch it. Continue now?")
+        "Complete the download in the browser and save the installer or archive here:\n\n"
+        f"{download_dir}\n\nChoose Yes once the download finishes so MWManager can install it.")
     if ready and where == "embedded":
         try:
             import mwnexus_browser
@@ -856,15 +880,42 @@ def _offer_missing(report: dict, progress, game_dir: Path, manager_dir: Path, ar
             pass
     if not ready:
         return False
-    if _prereq_ready(first, game_dir):
-        return _post_prerequisite(first, game_dir, progress, latest, runner=runner, state=state, manager_dir=manager_dir)
-    downloaded = mwmanager_prereqs.prerequisite_archives(first, download_dir)
+    if expected_mge is None and _prereq_ready(key, game_dir):
+        return True
+    downloaded = mwmanager_prereqs.prerequisite_archives(key, download_dir)
     if not downloaded:
-        progress(f"Preflight: no matching {mwmanager_prereqs.PAGES[first]['name']} archive was found in {download_dir}.")
+        progress(f"Preflight: no matching {mwmanager_prereqs.PAGES[key]['name']} archive was found in {download_dir}.")
         return False
-    if not install_prerequisite_archive(first, downloaded[0], game_dir, manager_dir, progress, runner=runner):
-        return False
-    return _post_prerequisite(first, game_dir, progress, latest, runner=runner, state=state, manager_dir=manager_dir)
+    if expected_mge is None:
+        return install_prerequisite_archive(key, downloaded[0], game_dir, manager_dir, progress, runner=runner)
+    return install_prerequisite_archive(
+        key, downloaded[0], game_dir, manager_dir, progress, runner=runner, expected_mge=expected_mge)
+
+
+def offer_g7_update(game_dir, manager_dir, progress, runner=subprocess.run, *, ask=None, dry_run=False):
+    mge = mwmanager_prereqs._detect_mge(Path(game_dir))
+    installed = mwmanager_prereqs.g7_version_key(mge.get("version"))
+    if not installed or not (mge.get("g7") or mge.get("g7_files_without_settings")):
+        return
+    latest = mwmanager_prereqs.latest_g7_version()
+    release = mwmanager_prereqs.g7_version_key(latest)
+    if not release:
+        progress("Preflight: could not check GitHub for a Greatness7 update.")
+        return
+    if release <= installed:
+        return
+    if dry_run:
+        progress(f"--dry-run: would offer Greatness7 {latest} (installed {mge['version']}).")
+        return
+    ask = ask or progress.ask_yes_no
+    if not ask(
+            "MGE XE Greatness7 update available",
+            f"Installed version {mge['version']}. Latest version {latest}.\n\n"
+            "Close Morrowind and MGE XE, then choose Yes to download and install the update."):
+        return
+    if not _download_prerequisite(
+            "mge_xe", "mge_g7", game_dir, manager_dir, progress, runner, expected_mge=latest, ask=ask):
+        progress("Preflight: the Greatness7 update was skipped or no archive was received.")
 
 
 def _prepare_first_run(game_dir: Path, manager_dir: Path, progress, archive_source: str | None) -> bool:
@@ -1026,6 +1077,8 @@ def run_preinstall(game_dir: Path, manager_dir: Path, progress, *,
             overrides.append("mge-not-confirmed-g7")
         else:
             progress("Preflight: " + text)
+
+    offer_g7_update(game_dir, manager_dir, progress, runner)
 
     mwse = report["mwse"]
     if mwse.get("state") == "outdated" and mwse.get("updater") and not prereq_state.get("mwse_update_offered"):

@@ -553,6 +553,26 @@ class PrerequisiteRehashAfterUpdate(Repo):
         self.assertEqual(touched, set())
         self.assertEqual(plan["unexplained"], [])
 
+    def test_new_mwse_file_is_fingerprinted_with_automatic_luafix_disabled(self):
+        self.start_outdated()
+        added = "Data Files/MWSE/core/new.lua"
+
+        def runner(*args, **kwargs):
+            write(self.game / added, "-- new official file")
+            write(self.game / "mwse-version.txt", LATEST)
+            return mock.Mock(returncode=0)
+
+        with mock.patch("mwmanager_prereqs.latest_mwse_build", return_value=(LATEST, None)):
+            result = core.offer_mwse_update(
+                self.game, yes=True, manager_dir=self.md(), runner=runner, reapply_after=False)
+        self.assertIn(added, result["rehashed"])
+        self.assertIn(added, self.journal.prerequisites()["files"])
+        default = self.journal.plan_rollback(self.game)
+        self.assertEqual(default["unexplained"], [])
+        self.assertNotIn(added, {step["path"] for step in default["steps"]})
+        gog_only = self.journal.plan_rollback(self.game, preserve_prerequisites=False)
+        self.assertIn({"op": "delete", "path": added}, gog_only["prerequisite_steps"])
+
     def test_skipped_update_does_not_rehash(self):
         before = self.start_outdated()
         result, _progress = self.run_update(yes=False, write_dll=False)
@@ -579,14 +599,14 @@ class PrerequisiteRehashAfterUpdate(Repo):
         self.assertEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
         self.assertNotIn("rehashed", self.journal.prerequisites())
 
-    def test_skipped_luafix_does_not_rehash(self):
+    def test_verified_update_is_fingerprinted_when_luafix_is_disabled_in_settings(self):
         before = self.start_outdated()
         core.write_ini_flags({"apply_core_patches": False}, self.md())
         result, _progress = self.run_update()
         self.assertTrue(result["updated"])
         self.assertIsNone(result["patches"])
-        self.assertEqual(result.get("rehashed") or [], [])
-        self.assertEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
+        self.assertIn("MWSE.dll", result["rehashed"])
+        self.assertNotEqual(self.journal.prerequisites()["files"]["MWSE.dll"]["sha256"], before["MWSE.dll"])
 
     def test_force_reapply_without_an_updater_run_does_not_rehash(self):
         self.write_stock()

@@ -488,15 +488,17 @@ class Journal:
         """Record the installed prerequisite layer and keep exact copies for the default rollback target."""
         game_dir = Path(game_dir).resolve()
         baseline = {key(rel): info for rel, info in self.baseline()["files"].items()}
+        previous = self.prerequisites()
+        recorded_layers = {key(rel): info["layer"] for rel, info in previous["files"].items()}
         files = {}
         for path in walk_files(game_dir):
             rel = rel_of(game_dir, path)
-            layer = classify(rel)
-            prior = baseline.get(key(rel))
-            digest = sha256_file(path)
-            if not (layer.startswith("prereq:") or layer == "game-exe" or
-                    key(rel) == "mwedit/customfunctions.dat"):
+            k = key(rel)
+            layer = recorded_layers.get(k) or classify(rel)
+            if not (layer.startswith("prereq:") or layer == "game-exe" or k == "mwedit/customfunctions.dat"):
                 continue
+            prior = baseline.get(k)
+            digest = sha256_file(path)
             stat = path.stat()
             kept = self.root / "prerequisites" / "files" / digest
             if not kept.exists():
@@ -506,6 +508,8 @@ class Journal:
                           "layer": layer, "baseline_sha256": prior["sha256"] if prior else None,
                           "backup": f"journal:prerequisites/files/{digest}"}
         record = {"version": 1, "captured": now(), "game_dir_name": game_dir.name, "files": files}
+        if previous.get("rehashed"):
+            record["rehashed"] = previous["rehashed"]
         self.prerequisites_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.prerequisites_file.with_suffix(".tmp")
         temporary.write_text(json.dumps(record, indent=0, sort_keys=True), encoding="utf-8")
@@ -1672,11 +1676,19 @@ class Journal:
         """Take the current files as the checkpoint's copies. The old copies stay in journal\\prerequisites\\files
         (named by hash) and the record keeps where each came from."""
         record = self.prerequisites()
+        if "version" not in record:
+            record.update(version=1, captured=now(), game_dir_name=Path(game_dir).name)
+        baseline = None
         stamp = now()
         for step in steps:
             rel = step["path"]
             path = Path(game_dir) / rel
-            info = record["files"][rel]
+            info = record["files"].get(rel)
+            if info is None:
+                if baseline is None:
+                    baseline = {key(name): entry["sha256"] for name, entry in self.baseline()["files"].items()}
+                info = {"layer": step["layer"], "baseline_sha256": baseline.get(key(rel))}
+                record["files"][rel] = info
             digest = sha256_file(path)
             kept = self.root / "prerequisites" / "files" / digest
             if not kept.exists():
@@ -1686,31 +1698,43 @@ class Journal:
                 raise RuntimeError(f"journal copy is corrupt: {kept}")
             stat = path.stat()
             entry = {
-                "ts": stamp, "path": rel, "from_sha256": info["sha256"], "from_backup": info["backup"],
+                "ts": stamp, "path": rel, "from_sha256": info.get("sha256"), "from_backup": info.get("backup"),
                 "to_sha256": digest, "layer": step.get("layer"), "detail": step.get("detail")}
             if step.get("reason"):
                 entry["reason"] = step["reason"]
             record.setdefault("rehashed", []).append(entry)
             info.update(size=stat.st_size, mtime_ns=stat.st_mtime_ns, sha256=digest,
                         backup=f"journal:prerequisites/files/{digest}")
+        self.prerequisites_file.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.prerequisites_file.with_suffix(".tmp")
         temporary.write_text(json.dumps(record, indent=0, sort_keys=True), encoding="utf-8")
         os.replace(temporary, self.prerequisites_file)
 
-    def rehash_changed_prerequisites(self, game_dir, *, layers=None, reason=None, detail=None) -> list[str]:
-        """Take the current bytes of recorded prerequisite files that have changed as the new checkpoint
-        copies. The previous copies stay in journal\\prerequisites\\files (named by hash). layers, if given,
-        limits the update to those checkpoint layers (for example ("prereq:mwse",)). Returns the relative
-        paths that were re-hashed."""
+    def rehash_changed_prerequisites(self, game_dir, *, layers=None, reason=None, detail=None,
+                                    added=None, only_paths=None) -> list[str]:
+        """Refresh checkpoint copies and enroll explicit update payload files supplied by the caller."""
         game_dir = Path(game_dir).resolve()
-        if not self.has_baseline() or not self.prerequisites_file.is_file():
+        if not self.has_baseline():
             return []
         note = list(detail or [])
         if reason and reason not in note:
             note.append(reason)
         steps = []
-        for rel, info in self.prerequisites()["files"].items():
+        files = self.prerequisites()["files"]
+        known = {key(rel) for rel in files}
+        selected = {key(rel) for rel in only_paths} if only_paths is not None else None
+        for rel, layer in sorted((added or {}).items()):
+            k = key(rel)
+            if k in known or not layer.startswith("prereq:") or classify(rel) not in {layer, DEFAULT_LAYER}:
+                continue
+            if not (game_dir / rel).resolve().is_relative_to(game_dir):
+                continue
+            files[rel] = {"layer": layer, "sha256": None}
+            known.add(k)
+        for rel, info in files.items():
             if layers is not None and info.get("layer") not in layers:
+                continue
+            if selected is not None and key(rel) not in selected:
                 continue
             path = game_dir / rel
             if not path.is_file():

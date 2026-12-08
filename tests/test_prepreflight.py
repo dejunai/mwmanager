@@ -659,6 +659,43 @@ class PreflightTests(Base):
         self.assertIn('"Game mechanics", not "Beta"', progress.asked[0][2])
         self.assertIn("mods/26348", progress.asked[0][2])
 
+    def test_g7_update_offer_installs_and_fingerprints_release_files(self):
+        from mwmanager_journal import Journal, key
+
+        game = make_game(self.tmp / "g")
+        journal = Journal(self.manager / "journal")
+        journal.capture_baseline(game)
+        journal.capture_prerequisites(game)
+        added = "G7 New Runtime.dll"
+
+        def download(choice, folder, *, page):
+            self.assertEqual(choice, "mge_g7")
+            self.assertEqual(page, "https://github.com/Greatness7/MGE-XE/releases")
+            with zipfile.ZipFile(folder / "MGE-XE-G7-v0.21.1.zip", "w") as package:
+                package.writestr("MGEXEgui.exe", b"new GUI")
+                package.writestr(added, b"new runtime")
+            return "system"
+
+        def get_version(path):
+            return "0.21.1.0" if path.read_bytes() == b"new GUI" else "0.21.0.0"
+
+        progress = Progress(yes_no=[True, True])
+        with mock.patch.object(mp, "latest_g7_version", return_value="0.21.1"), \
+                mock.patch.object(mp, "pe_version", side_effect=get_version), \
+                mock.patch.object(mp, "open_download_page", side_effect=download) as browser:
+            preinstall.offer_g7_update(game, self.manager, progress)
+            preinstall.offer_g7_update(game, self.manager, progress)
+        browser.assert_called_once()
+        self.assertEqual(progress.asked[0][1], "MGE XE Greatness7 update available")
+        self.assertEqual((game / added).read_bytes(), b"new runtime")
+        journal.capture_prerequisites(game)
+        self.assertEqual(journal.prerequisites()["files"][added]["layer"], "prereq:mge_xe")
+        default = journal.plan_rollback(game)
+        self.assertEqual(default["unexplained"], [])
+        self.assertNotIn(key(added), {key(step["path"]) for step in default["steps"]})
+        gog_only = journal.plan_rollback(game, preserve_prerequisites=False)
+        self.assertIn({"op": "delete", "path": added}, gog_only["prerequisite_steps"])
+
     def test_prerequisite_archive_is_kept_safely_and_installed(self):
         game = self.tmp / "game"
         game.mkdir()

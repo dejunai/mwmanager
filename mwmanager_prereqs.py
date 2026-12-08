@@ -262,6 +262,29 @@ def cached_archive_status(key: str, archive: Path, timeout: float = 5) -> tuple[
     return "unknown", "the cached filename does not identify its Nexus version"
 
 
+def g7_version_key(version: str | None) -> tuple[int, ...]:
+    if not version or not re.fullmatch(r"v?[0-9]+(?:\.[0-9]+){1,3}", version):
+        return ()
+    parts = tuple(int(part) for part in version.removeprefix("v").split("."))
+    return parts + (0,) * (4 - len(parts))
+
+
+def latest_g7_version(timeout: float = 8) -> str | None:
+    from urllib.request import Request, urlopen
+
+    url = "https://api.github.com/repos/Greatness7/MGE-XE/releases/latest"
+    request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "MWManager"})
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            release = json.load(response)
+    except (OSError, ValueError):
+        return None
+    tag = release.get("tag_name") if isinstance(release, dict) else None
+    if isinstance(tag, str) and g7_version_key(tag):
+        return tag.removeprefix("v")
+    return None
+
+
 def latest_mwse_build(timeout: float = 8) -> tuple[str | None, str | None]:
     """(commit, None) of the build MWSE-Update.exe would install, or (None, reason) when it can't be checked.
 
@@ -428,9 +451,9 @@ def summary_lines(found: dict) -> list[str]:
     return lines
 
 
-def open_download_page(key: str, download_dir=None) -> str:
+def open_download_page(key: str, download_dir=None, *, page=None) -> str:
     """Open the official page for an interactive download; return "embedded", "system", or "declined"."""
-    url = PAGES[key]["page"]
+    url = page or PAGES[key]["page"]
     import mwnexus_browser
     try:
         return mwnexus_browser.open_visible(url, download_dir=download_dir)

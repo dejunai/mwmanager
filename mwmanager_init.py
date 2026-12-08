@@ -677,6 +677,10 @@ def initialize_manager(args):
     audit_core_files(data_dir, game_dir, initializing=True, dry_run=args.dry_run,
                      db_path=getattr(args, "catalog_db", None))
     warn_mcp_beta(game_dir, show_ui=not args.dry_run)
+    from preinstall import offer_g7_update
+    from mwmanager_mwse_core import _ask_user
+    offer_g7_update(game_dir, os.path.dirname(os.path.abspath(__file__)), print, ask=_ask_user,
+                    dry_run=args.dry_run)
     offer_mwse_update(game_dir, dry_run=args.dry_run, yes=args.yes)
     if planned_ini != original_ini:
         if args.dry_run:
