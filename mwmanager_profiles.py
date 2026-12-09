@@ -23,6 +23,7 @@ STATE_FILES = (
     "mwmanager_core_addons.json",
     "mwmanager_plugin_overrides.json",
     "protected_replacer_textures.json",
+    "mwmanager_texture_compatibility.json",
     "outputs/mwmanager_pending_options.json",
 )
 SECRET_KEYS = {"apikey", "api_key", "nexus_api_key", "token", "access_token", "password", "secret"}

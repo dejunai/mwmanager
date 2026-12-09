@@ -18,11 +18,13 @@ import zipfile
 from datetime import datetime
 
 import mwdialog_offlayout as OL
+from mesh_texture_protection import TEXTURE_SUFFIXES, TextureProtection, asset_key, asset_path, pack_identity
+import deploy_sharing
 
 from core_addons import (ARCHIVE_EXTENSIONS, _members, _member_preflight,
                          _archive_rank, _archive_esm_masters, _seven_zip_listing, _uses_zip_reader,
                          LARGE_ARCHIVE_BYTES,
-                         _quiet_subprocess_options, _seven_zip, stamped_backup_path)
+                         _quiet_subprocess_options, _read_staged_archive_marker, _seven_zip, stamped_backup_path)
 
 SKIP_DIRS = {"off", "bugreports", "fomod", "extras", "docs", "screenshots"}
 
@@ -1816,13 +1818,19 @@ def _deployment_backup_path(off_root: Path, relative: Path) -> Path:
 
 def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                    protected_texture_file: Path | None = None, *,
-                   transaction=None, manager: Path | None = None) -> tuple[int, int, list[dict]]:
-    """Deploy tidied files, retaining replacer textures against later unrelated overrides."""
+                   transaction=None, manager: Path | None = None,
+                   held_textures: dict[str, set[str]] | None = None,
+                   paths_checked: bool = False,
+                   providers: "deploy_sharing.ProviderIndex | None" = None) -> tuple[int, int, list[dict]]:
+    """Deploy tidied files, retaining replacer textures against later unrelated overrides. With providers (and a
+    transaction), a file whose exact bytes another tracked deployment already links at the target is recorded as
+    a second provider ("shared") instead of being moved aside and relinked; it counts as skipped."""
     tool = staged_tool_detail(package, plugin_label, manager)
     if tool:
         _log_tool_detail(tool)
         raise ValueError(f"{plugin_label}: {tool['reason']}")
-    check_deploy_path_lengths(package, data_dir, plugin_label)
+    if not paths_checked:
+        check_deploy_path_lengths(package, data_dir, plugin_label)
     linked = skipped = 0
     operations = []
     pending_links = []
@@ -1847,19 +1855,32 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                                                if resolved_backup is not None else None),
                            "size": deployed.st_size, "mtime_ns": deployed.st_mtime_ns, "sha256": None})
 
-    def flush_new_links():
+    def record_shared(source, target, rel, root_kind, provider, source_sha256):
+        info = source.stat()
+        target_root = game_root if root_kind == "game" else data_root
+        resolved_source, resolved_target = source.resolve(), target.resolve()
+        handoff = _deployment_backup_path(off_root, rel).resolve()
+        operations.append({"source": str(resolved_source), "target": str(resolved_target), "backup": None,
+                           "source_relative": str(resolved_source.relative_to(package_root)),
+                           "target_relative": str(resolved_target.relative_to(target_root)),
+                           "target_root": root_kind, "backup_relative": None,
+                           "size": info.st_size, "mtime_ns": info.st_mtime_ns, "sha256": source_sha256,
+                           "shared": provider,
+                           "handoff_backup_relative": str(handoff.relative_to(package_root))})
+
+    def flush_links():
         if not pending_links:
             return
-        transaction.link_many([(source, target, backup, None, None)
-                               for source, target, backup, _root_kind in pending_links])
-        for source, target, _backup, root_kind in pending_links:
-            record_link(source, target, None, root_kind)
+        records = transaction.link_many([(source, target, backup, None, None)
+                                         for source, target, backup, _root_kind in pending_links])
+        for (source, target, _backup, root_kind), record in zip(pending_links, records, strict=True):
+            kept = Path(record["backup"]) if record.get("backup") else None
+            record_link(source, target, kept, root_kind)
         pending_links.clear()
         pending_targets.clear()
 
     off_root = Path(OL.off_path(str(package), "replaced files", hint=_safe_name(Path(plugin_label).stem)))
-    texture_paths = set()
-    meshes_present = False
+    texture_paths, meshes = set(), {}
     for base, dirs, files in os.walk(package):
         kept = []
         for name in dirs:
@@ -1870,22 +1891,22 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
             if name.casefold() not in SKIP_DIRS:
                 kept.append(name)
         dirs[:] = kept
-        for name in files:
-            suffix = Path(name).suffix.casefold()
-            rel = (Path(base) / name).relative_to(package)
-            if suffix == ".nif":
-                meshes_present = True
-            elif suffix in {".dds", ".tga", ".bmp", ".png", ".jpg", ".jpeg"} and not is_loading_splash(rel):
-                texture_paths.add(str(rel).replace("\\", "/").casefold())
-    protected = set()
-    if protected_texture_file:
-        try:
-            value = json.loads(protected_texture_file.read_text(encoding="utf-8"))
-            if isinstance(value, list):
-                protected = {str(path).replace("\\", "/").casefold() for path in value}
-        except (OSError, ValueError):
-            pass
-    protect_this_package = meshes_present and bool(texture_paths)
+        if protected_texture_file:
+            for name in files:
+                source = Path(base) / name
+                rel = asset_key(source.relative_to(package))
+                if source.suffix.casefold() == ".nif" and asset_path(rel, "meshes"):
+                    if _path_is_link(source):
+                        raise ValueError(f"Staged package contains a symbolic link or junction: {rel}")
+                    meshes[rel] = source
+                elif source.suffix.casefold() in TEXTURE_SUFFIXES and asset_path(rel, "textures"):
+                    texture_paths.add(rel)
+    protection = None
+    delivered = set()
+    if protected_texture_file and texture_paths:
+        pack = pack_identity(package, _read_staged_archive_marker(package))
+        protection = TextureProtection(protected_texture_file, data_dir, pack, meshes, texture_paths)
+        protection.check_bundle()
     for base, dirs, files in os.walk(package):
         kept = []
         for name in dirs:
@@ -1914,11 +1935,16 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
             loading_splash = is_loading_splash(rel)
             target_key = str(target).casefold()
             if loading_splash or target_key in pending_targets:
-                flush_new_links()
+                flush_links()
             target = splash_deploy_target(source, target) if loading_splash else _on_disk_name(target)
-            rel_key = str(rel).replace("\\", "/").casefold()
-            is_texture = source.suffix.casefold() in {".dds", ".tga", ".bmp", ".png", ".jpg", ".jpeg"}
-            if is_texture and not loading_splash and target.exists() and rel_key in protected and not protect_this_package:
+            if paths_checked and max(len(str(source)), len(str(target))) >= WINDOWS_MAX_PATH:
+                raise ValueError(f"Deployment path changed after preflight and exceeds MAX_PATH: {source} -> {target}")
+            rel_key = asset_key(rel)
+            track_texture = protection is not None and rel_key in texture_paths
+            blocked_owners = protection.blocked_by(rel_key) if track_texture else set()
+            if blocked_owners:
+                if held_textures is not None:
+                    held_textures[rel_key] = blocked_owners
                 retained = Path(OL.off_path(str(package), "protected textures", str(rel),
                                             hint=_safe_name(Path(plugin_label).stem)))
                 retained.parent.mkdir(parents=True, exist_ok=True)
@@ -1928,6 +1954,8 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                     shutil.move(str(source), str(retained))
                 skipped += 1
                 continue
+            if track_texture:
+                delivered.add(rel_key)
             if target.is_file() and target.stat().st_size == source.stat().st_size:
                 # Avoid hashing every large asset; exact same-file links are common during resume.
                 try:
@@ -1936,6 +1964,16 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                         continue
                 except OSError:
                     pass
+                if (providers is not None and transaction is not None and not loading_splash
+                        and os.path.splitdrive(str(source.resolve()))[0].casefold()
+                        == os.path.splitdrive(str(data_root))[0].casefold()):
+                    provider = providers.lookup(target, package_root)
+                    if provider:
+                        source_sha256 = _sha256_file(source)
+                        if source_sha256 == _sha256_file(target):
+                            record_shared(source, target, rel, root_kind, provider, source_sha256)
+                            skipped += 1
+                            continue
             backup = None
             target_exists = target.exists()
             if target_exists:
@@ -1946,15 +1984,17 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                     _move_file(target, backup)
             elif transaction:
                 backup = _deployment_backup_path(off_root, rel)
+            if paths_checked and backup is not None and len(str(backup)) >= WINDOWS_MAX_PATH:
+                raise ValueError(f"Deployment backup path exceeds MAX_PATH: {backup}")
             copied = os.path.splitdrive(str(source.resolve()))[0].casefold() != \
                 os.path.splitdrive(str(data_dir.resolve()))[0].casefold()
-            if transaction and not copied and not target_exists and not loading_splash:
+            if transaction and not copied and not loading_splash:
                 pending_links.append((source, target, backup, root_kind))
                 pending_targets.add(target_key)
                 if len(pending_links) >= 160:
-                    flush_new_links()
+                    flush_links()
                 continue
-            flush_new_links()
+            flush_links()
             if transaction:
                 if copied:
                     tx_operation = transaction.copy(source, target, backup)
@@ -1968,16 +2008,9 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
                     shutil.copy2(source, target)
                     copied = True
             record_link(source, target, backup, root_kind)
-    flush_new_links()
-    if protect_this_package:
-        protected.update(texture_paths)
-    if protected_texture_file:
-        protected_texture_file.parent.mkdir(parents=True, exist_ok=True)
-        if transaction:
-            transaction.snapshot(protected_texture_file)
-        temp = protected_texture_file.with_suffix(protected_texture_file.suffix + ".tmp")
-        temp.write_text(json.dumps(sorted(protected), indent=2) + "\n", encoding="utf-8")
-        os.replace(temp, protected_texture_file)
+    flush_links()
+    if protection:
+        protection.record(delivered, transaction)
     return linked, skipped, operations
 
 
@@ -2240,8 +2273,12 @@ def _merge_redeployment(deployments: list[dict], entry: dict) -> dict:
     for op in entry.get("operations") or []:
         key = _op_key(op)
         first = operations.get(key)
-        operations[key] = ({**op, "backup": first.get("backup"), "backup_relative": first.get("backup_relative")}
-                           if first else op)
+        if not first or first.get("shared"):
+            operations[key] = op                # a second-provider record has no backup to keep
+        elif op.get("shared"):
+            pass                                # keep the earlier link record and the file it replaced
+        else:
+            operations[key] = {**op, "backup": first.get("backup"), "backup_relative": first.get("backup_relative")}
     registered = []
     for other in earlier + [entry]:
         for name in other.get("registered_archives") or []:
@@ -2281,8 +2318,9 @@ def record_deployment(manager: Path, item: dict, package: Path, operations: list
     if save_now:
         _write_deployment_state(manager, state)
     if data_dir is not None:
-        journal.record_deployment(
-            Path(data_dir).parent, operations, tool="plugin_install.py", tag="plugin-deployment",
+        journal.record_deployment(       # a second provider changed nothing on disk: the first still owns it
+            Path(data_dir).parent, [op for op in operations if not op.get("shared")],
+            tool="plugin_install.py", tag="plugin-deployment",
             inputs={"archive": source_archive or label, "plugins": entry["plugins"]}, mod=entry["mod"],
             label=label)
     return entry
@@ -2324,6 +2362,9 @@ def remove_deployments(manager: Path, data_dir: Path, deployment_ids: set[str]) 
     import mwmanager_journal
     kept, removed, restored, pending, unpack = [], 0, 0, [], []
     journal_records, altered_moves = [], []
+    claims = deploy_sharing.claims_index(state, exclude=deployment_ids)
+    plugin_staging = manager / "staging" / "plugins"
+    handoffs, handed_over = [], 0
     journal = mwmanager_journal.Journal(manager / "journal")
     expected = journal.expected_state() if journal.has_baseline() else {}
     ini_path = data_dir.parent / "Morrowind.ini"
@@ -2348,7 +2389,10 @@ def remove_deployments(manager: Path, data_dir: Path, deployment_ids: set[str]) 
             package = Path(deployment.get("staging_package", "")).resolve()
             operations_pending = []
             planned = []
+            handoff_planned = []
             for operation in reversed(deployment.get("operations", [])):
+                if operation.get("shared"):
+                    continue        # a second provider: the file stays with the deployment whose link it is
                 source_raw = Path(operation.get("source", ""))
                 target_raw = Path(operation.get("target", ""))
                 backup_raw = Path(operation["backup"]) if operation.get("backup") else None
@@ -2376,7 +2420,18 @@ def remove_deployments(manager: Path, data_dir: Path, deployment_ids: set[str]) 
                     backup_rel = _relative_to_root_identity(
                         backup_raw, package, label="Deployment backup")
                     backup = _safe_child(package, backup_rel, label="Deployment backup")
-                if target.is_file():
+                heir = None
+                if claims and target.is_file():
+                    waiting = claims.get((deploy_sharing.PLUGIN, deployment.get("id"), deploy_sharing.path_key(target)))
+                    if waiting and deploy_sharing._samefile(source, target):
+                        heir = deploy_sharing.heir_for(waiting, plugin_staging)
+                if heir:                # another mod still supplies these bytes: it takes the file over
+                    altered = None
+                    if not _as_deployed(target, source, operation, expected, data_dir.parent):
+                        altered = mwmanager_journal.free_path(
+                            altered_assets(data_dir, deployment.get("label") or package.name) / target_rel)
+                    handoff_planned.append((target, backup, altered, heir))
+                elif target.is_file():
                     if not _as_deployed(target, source, operation, expected, data_dir.parent):
                         altered = mwmanager_journal.free_path(
                             altered_assets(data_dir, deployment.get("label") or package.name) / target_rel)
@@ -2406,6 +2461,27 @@ def remove_deployments(manager: Path, data_dir: Path, deployment_ids: set[str]) 
                     journal_records.append((deployment.get("mod"), deployment.get("label"), target, "replace"))
                     if recovery is None:
                         recoveries.append((None, target, backup))
+            for target, backup, altered, heir in handoff_planned:
+                recovery = None
+                if altered is not None:
+                    altered.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(target, altered)
+                    altered_moves.append((altered, target))
+                else:
+                    recovery = target.with_name(f".{target.name}.{uuid.uuid4().hex}.mwmanager-remove")
+                    os.replace(target, recovery)
+                step = [recovery, target, heir[2], None, backup]
+                handoffs.append(step)
+                os.link(heir[2], target)
+                moved = None
+                if backup and backup.is_file():
+                    moved = deploy_sharing.handoff_backup(heir[3], heir[1])
+                    _move_file(backup, moved)
+                    step[3] = moved
+                deploy_sharing.take_over(heir, target, moved)
+                handed_over += 1
+                journal_records.append((deployment.get("mod"), deployment.get("label"), target, "remove"))
+                journal_records.append((heir[0].get("mod"), heir[0].get("label"), target, "handoff"))
             if operations_pending:
                 pending.append({**deployment, "operations": list(reversed(operations_pending))})
                 continue
@@ -2451,6 +2527,16 @@ def remove_deployments(manager: Path, data_dir: Path, deployment_ids: set[str]) 
             journal.retire_mod(item.get("mod"))
     except BaseException:
         rollback_errors = []
+        for recovery, target, heir_source, moved, backup in reversed(handoffs):
+            try:
+                if target.is_file() and heir_source.is_file() and os.path.samefile(target, heir_source):
+                    target.unlink()
+                if moved and moved.exists() and backup and not backup.exists():
+                    _move_file(moved, backup)
+                if recovery and recovery.exists() and not target.exists():
+                    os.replace(recovery, target)
+            except OSError as exc:
+                rollback_errors.append(str(exc))
         for recovery, target, backup in reversed(recoveries):
             try:
                 if target.exists() and backup and not backup.exists():
@@ -2497,10 +2583,13 @@ def remove_deployments(manager: Path, data_dir: Path, deployment_ids: set[str]) 
     for recovery, _target, _backup in recoveries:
         if recovery:
             recovery.unlink(missing_ok=True)
+    for recovery, *_rest in handoffs:
+        if recovery:
+            recovery.unlink(missing_ok=True)
     if not kept and not pending:
         import mwmanager_generated
         mwmanager_generated.cleanup_generated(manager, data_dir.parent)
-    return {"removed": removed, "restored": restored,
+    return {"removed": removed, "restored": restored, "handed_over": handed_over,
             "pending": sum(len(item["operations"]) for item in pending),
             "unpack": unpack,
             "altered": [str(altered) for altered, _target in altered_moves]}
@@ -2543,6 +2632,11 @@ def _journal_removal(manager: Path, data_dir: Path, records: list) -> None:
         if action == "remove":
             out.append({"run": run["run"], "path": rel, "action": "remove", "after_sha256": None,
                         "original": None, "tag": "plugin-removal", "owner": mod, "label": label})
+            continue
+        if action == "handoff":        # a second provider's own link now supplies the file
+            out.append({"run": run["run"], "path": rel, "action": "replace",
+                        "after_sha256": mwmanager_journal.stat_marker(target.stat()), "original": None,
+                        "tag": "plugin-handoff", "owner": mod, "label": label})
             continue
         before = next(((o, l) for o, l in reversed(history.get(mwmanager_journal.key(rel), [])) if o != mod),
                       (None, None))
@@ -2598,8 +2692,8 @@ def repair_package_from_archive(manager: Path, package: Path, archive: str | Pat
         for op in entry.get("operations") or []:
             rel = op.get("source_relative")
             target = op.get("target")
-            if not rel or not target:
-                continue
+            if not rel or not target or op.get("shared"):
+                continue                # a second provider's target is another deployment's link
             source = (package / Path(str(rel).replace("\\", "/"))).resolve()
             try:
                 source.relative_to(package)

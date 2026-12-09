@@ -1319,6 +1319,8 @@ def removal_summary(result):
     pending = result.get("pending", 0)
     status = f"Removed {result['removed']:,} file(s); restored {result['restored']:,}."
     extra = []
+    if result.get("handed_over"):
+        extra.append(f"{result['handed_over']:,} file(s) stayed because another installed mod ships the same bytes")
     if pending:
         extra.append(f"{pending:,} changed file(s) stay tracked for review in the recovery center")
     if altered:
@@ -3422,13 +3424,14 @@ class ManagerGUI(tk.Tk):
                     for path in (
                             ini, SORT_FILE,
                             APP_DIR / "plugin_deployments.json",
-                            APP_DIR / "protected_replacer_textures.json",
                             APP_DIR / "journal" / "install.jsonl",
                             APP_DIR / "journal" / "runs.jsonl",
                             APP_DIR / "game_catalog.sqlite3",
                             PLUGIN_STAGE_MANIFEST):
                         transaction.snapshot(path, database=path.name == "game_catalog.sqlite3")
                     deployment_state = _read_deployment_state(APP_DIR, strict=True)
+                    from deploy_sharing import ProviderIndex
+                    providers = ProviderIndex(APP_DIR, deployment_state)
                     for package, label in pending:
                         progress(f"Deploying {label}…")
                         item = pending_items[str(package)]
@@ -3441,9 +3444,11 @@ class ManagerGUI(tk.Tk):
                                 f"{altered_assets(data_dir, deployed_label)}\n\nWhat should happen to them?",
                                 [("Restore them over the fresh files", "restore"), ("Delete them", "delete"),
                                  ("Skip (leave them in Off)", "skip")], "skip")))
+                        held_textures = {}
                         linked, skipped, operations = deploy_package(
                             package, data_dir, label, APP_DIR / "protected_replacer_textures.json",
-                            transaction=transaction, manager=APP_DIR)
+                            transaction=transaction, manager=APP_DIR, held_textures=held_textures,
+                            paths_checked=True, providers=providers)
                         archives = sorted(package.glob("*.bsa"), key=lambda path: path.name.casefold())
                         if defer_asset_only_checks:
                             load_order_inputs_changed |= bool(archives) or any(
@@ -3456,10 +3461,20 @@ class ManagerGUI(tk.Tk):
                         registrations = register_archives(data_dir.parent / "Morrowind.ini", archives, APP_DIR)
                         plugins = package_plugins[package]
                         item["selected_plugins"] = plugins
-                        record_deployment(APP_DIR, item, package, operations, archives, registrations, data_dir,
-                                          state=deployment_state)
+                        providers.note(record_deployment(APP_DIR, item, package, operations, archives,
+                                                         registrations, data_dir, state=deployment_state))
+                        shared = sum(1 for operation in operations if operation.get("shared"))
+                        if shared:
+                            log_install_phase(f"{label}: {shared:,} identical file(s) recorded as a second provider "
+                                              "instead of relinking")
                         catalog_entries.append((plugins, archives))
-                        progress(deployed_files_line(label, linked, skipped))
+                        unchanged = skipped - len(held_textures)
+                        if linked or unchanged or not held_textures:
+                            progress(deployed_files_line(label, linked, unchanged))
+                        if held_textures:
+                            owners = sorted({owner for packs in held_textures.values() for owner in packs})
+                            progress(f"{label}: kept {len(held_textures):,} texture file(s) in Off to protect "
+                                     f"installed meshes from {', '.join(owners)}.")
                     enabled, skipped = enable_deployed_plugins(
                         data_dir, [name for plugins in package_plugins.values() for name in plugins],
                         SORT_FILE, DISABLED_RECORD, APP_DIR / "journal", merged=merged_now, ini=ini)
@@ -5529,7 +5544,9 @@ class ManagerGUI(tk.Tk):
                 f"Masters: {', '.join(result['masters'])}\n"
                 f"Deployed hardlinks removed: {result['removed']:,}\n"
                 f"Preserved files restored: {result['restored']:,}\n"
-                f"Archive registrations removed: {result['registrations']:,}\n\n"
+                f"Archive registrations removed: {result['registrations']:,}\n"
+                + (f"Kept for plugins that ship the same bytes: {result['handed_over']:,}\n"
+                   if result.get("handed_over") else "") + "\n"
                 "Staged masters and BSAs remain ready for deployment.")
             edited = result.get("edited") or []
             if edited:

@@ -17,6 +17,7 @@ import struct
 from collections import deque
 
 from workflow_safety import DurableTransaction, mutation_lock, require_space
+import deploy_sharing
 import managed_processes
 
 # What BSAPack accepts; anything else (png, wav, bik, ...) stays loose or BSAPack aborts the whole pack.
@@ -928,10 +929,14 @@ def remove_deployed(staging: Path, data_dir: Path, manager_dir: Path, progress=N
         try:
             _snapshot_metadata(tx, manager_dir, data_dir)
             result = _remove_deployed(staging, data_dir, manager_dir, progress, tx=tx, remove_edited=remove_edited)
+            handoffs = result.pop("handoffs", [])
+            result["handed_over"] = len(handoffs)
+            handed = {deploy_sharing.path_key(item["target"]) for item in handoffs}
             changed = {Path(op[key]) for op in tx.state["operations"] for key in ("source", "target")
-                       if Path(op[key]).is_relative_to(data_dir.parent)}
-            if changed:
-                from mwmanager_journal import Journal, rel_of
+                       if Path(op[key]).is_relative_to(data_dir.parent)
+                       and deploy_sharing.path_key(op[key]) not in handed}
+            if changed or handoffs:
+                from mwmanager_journal import Journal, rel_of, stat_marker
                 ledger = Journal(manager_dir / "journal")
                 run = ledger.start_run("major_master_deploy.py", {"operation": "remove deployment"})
                 for path in sorted(changed):
@@ -939,6 +944,12 @@ def remove_deployed(staging: Path, data_dir: Path, manager_dir: Path, progress=N
                                   "replace" if path.is_file() else "remove",
                                   sha256(path) if path.is_file() else None,
                                   {"kind": "absent"}, tag="major-master-removal")
+                if handoffs:            # the plugin that ships the same bytes now owns the file
+                    ledger.record_many([{"run": run["run"], "path": rel_of(data_dir.parent, Path(item["target"])),
+                                         "action": "replace", "after_sha256": stat_marker(Path(item["target"]).stat()),
+                                         "original": None, "tag": "major-master-handoff",
+                                         "owner": item.get("mod"), "label": item.get("label")}
+                                        for item in handoffs], batch_min=1)
                 ledger.finish_run(run)
             tx.commit()
             return result
@@ -958,6 +969,9 @@ def _remove_deployed(staging: Path, data_dir: Path, manager_dir: Path, progress=
         raise ValueError("Major-master staging and Data Files must be on the same drive.")
     removed = restored = registrations = 0
     all_masters, all_archives, pending_deployments, edited = [], [], [], []
+    plugin_state = deploy_sharing.read_state(manager_dir / deploy_sharing.PLUGIN_STATE)
+    claims = deploy_sharing.claims_index(plugin_state)
+    handoffs = []
     ini_path = data_dir.parent / "Morrowind.ini"
     order_warnings = _removal_order_warnings(deployments)
     if order_warnings and progress:
@@ -1004,6 +1018,20 @@ def _remove_deployed(staging: Path, data_dir: Path, manager_dir: Path, progress=
             # Legacy records have no installed hash: preserve uncertain edits.
             elif source_matches and operation.get("verification") != "hardlink":
                 source_matches = False
+            heir = None
+            if source_matches and claims:
+                waiting = claims.get((deploy_sharing.MAJOR, None, deploy_sharing.path_key(target)))
+                heir = deploy_sharing.heir_for(waiting, manager_dir / "staging" / "plugins") if waiting else None
+            if heir:                # a plugin ships the same bytes: its own link replaces the master's
+                tx.link(heir[2], target, tx.root / ("removed-" + uuid.uuid4().hex))
+                moved = None
+                if backup and backup.is_file() and (backup.is_relative_to(staging) or
+                        backup.is_relative_to(manager_dir / "deployment_backups")):
+                    moved = deploy_sharing.handoff_backup(heir[3], heir[1])
+                    tx.move(backup, moved)
+                deploy_sharing.take_over(heir, target, moved)
+                handoffs.append({"target": str(target), "mod": heir[0].get("mod"), "label": heir[0].get("label")})
+                continue
             if source_matches:
                 tx.move(target, tx.root / ("removed-" + uuid.uuid4().hex))
                 removed += 1
@@ -1048,7 +1076,12 @@ def _remove_deployed(staging: Path, data_dir: Path, manager_dir: Path, progress=
                 db.commit()
     state["deployments"] = list(reversed(pending_deployments))
     _write_deployment_state(manager_dir, state)
+    if handoffs:
+        from workflow_safety import atomic_json
+        tx.snapshot(manager_dir / deploy_sharing.PLUGIN_STATE)
+        atomic_json(manager_dir / deploy_sharing.PLUGIN_STATE, plugin_state)
     return {"masters": list(dict.fromkeys(all_masters)), "removed": removed, "restored": restored,
+            "handoffs": handoffs,
             "archives": list(dict.fromkeys(all_archives)), "registrations": registrations, "edited": edited,
             "pending": sum(len(item.get("operations", [])) + len(item.get("moves", []))
                             for item in pending_deployments),

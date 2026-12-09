@@ -740,13 +740,19 @@ def write_generated(data_dir, game_dir, items, log):
         made.append(rel)
     if made:
         import mwmanager_journal
+        records = []
         for rel in made:
             full = Path(data_dir) / rel
-            install_ledger.record(
-                ledger_run["run"], mwmanager_journal.rel_of(Path(game_dir), full), "create",
-                mwmanager_journal.sha256_file(full), {"kind": "absent"}, tag="generated-asset",
-                mod=owner.get(rel.lower()) or None,
-            )
+            records.append({
+                "run": ledger_run["run"],
+                "path": mwmanager_journal.rel_of(Path(game_dir), full),
+                "action": "create",
+                "after_sha256": mwmanager_journal.sha256_file(full),
+                "original": {"kind": "absent"},
+                "tag": "generated-asset",
+                "mod": owner.get(rel.lower()) or None,
+            })
+        install_ledger.record_many(records)
         install_ledger.finish_run(ledger_run)
         entries = read_generated_record(rec_path)          # earlier runs' files, with the plugin each was for
         for rel in made:

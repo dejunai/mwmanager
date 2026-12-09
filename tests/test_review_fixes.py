@@ -498,6 +498,52 @@ class PluginPathSafetyTests(unittest.TestCase):
             transaction.rollback()
             self.assertEqual([(data / asset).read_bytes() for asset in assets], [b"\0", b"\1"])
 
+    def test_prechecked_deploy_reuses_validation_but_rechecks_actual_backup_path(self):
+        from workflow_safety import DurableTransaction
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            package, data = root / "stage", root / "game" / "Data Files"
+            package.mkdir()
+            data.mkdir(parents=True)
+            (package / "plugin.esp").write_bytes(b"staged plugin")
+            (data / "plugin.esp").write_bytes(b"newly present target")
+            tx = DurableTransaction(root / "transaction", [root]).begin()
+            long_backup = package / "Off" / ("x" * 250 + ".esp")
+            with mock.patch.object(plugin_install, "check_deploy_path_lengths") as check, \
+                    mock.patch.object(plugin_install, "_deployment_backup_path", return_value=long_backup):
+                with self.assertRaisesRegex(ValueError, "backup path exceeds MAX_PATH"):
+                    plugin_install.deploy_package(package, data, "plugin", transaction=tx, paths_checked=True)
+            check.assert_not_called()
+            self.assertEqual((data / "plugin.esp").read_bytes(), b"newly present target")
+            tx.rollback()
+
+    def test_replacement_links_share_a_journal_flush_and_restore_originals(self):
+        from workflow_safety import DurableTransaction
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data, package = root / "game" / "Data Files", root / "staging"
+            names = ("first.mp3", "second.mp3", "third.mp3")
+            for path in (package / "Sound", data / "Sound"):
+                path.mkdir(parents=True)
+            for name in names:
+                (package / "Sound" / name).write_bytes(f"new {name}".encode())
+                (data / "Sound" / name).write_bytes(f"old {name}".encode())
+            transaction = DurableTransaction(root / "transaction", [root]).begin()
+            with mock.patch.object(transaction, "record_many", wraps=transaction.record_many) as record:
+                linked, skipped, operations = plugin_install.deploy_package(
+                    package, data, "Voices", transaction=transaction)
+            self.assertEqual((linked, skipped), (3, 0))
+            record.assert_called_once()
+            intents = record.call_args.args[0]
+            self.assertEqual(len(intents), 3)
+            self.assertTrue(all(intent["sha256"] and intent["original_sha256"] for intent in intents))
+            self.assertTrue(all(Path(op["backup"]).is_file() for op in operations))
+            self.assertTrue(all((data / "Sound" / name).read_bytes() == f"new {name}".encode() for name in names))
+            transaction.rollback()
+            self.assertTrue(all((data / "Sound" / name).read_bytes() == f"old {name}".encode() for name in names))
+
     def test_fresh_asset_links_share_a_durable_batch_and_recover_partway_failure(self):
         from workflow_safety import DurableTransaction
 

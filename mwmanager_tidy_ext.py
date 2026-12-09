@@ -419,9 +419,20 @@ def plan_mod(mod_dir):
             move(folder, os.path.join(extras, relative),
                  "FOMOD support image folder -> Extras/<plugin> with its relative path")
             return True
+        from mwdialog_assets import SPLASH_IMAGE_EXTS
+
+        splash_folders = {"splash", "splashes"}
+        is_splash_folder = os.path.basename(folder).casefold() in splash_folders
         for path in files_under(folder):
-            move(path, screenshot_dest(os.path.relpath(path, folder)),
-                 "image-only folder -> Screenshots/<plugin name>")
+            parts = Path(os.path.relpath(path, folder)).parts
+            splash_image = Path(path).suffix.casefold() in SPLASH_IMAGE_EXTS
+            if splash_image and is_splash_folder:
+                move(path, os.path.join(mod_dir, "Splash", *parts), "loading screen -> Splash")
+            elif splash_image and len(parts) > 1 and parts[0].casefold() in splash_folders:
+                move(path, os.path.join(mod_dir, "Splash", *parts[1:]), "wrapped loading screen -> Splash")
+            else:
+                move(path, screenshot_dest(os.path.join(*parts)),
+                     "image-only folder -> Screenshots/<plugin name>")
         moves.append((folder, None, "remove the emptied image-only folder"))
         return True
 

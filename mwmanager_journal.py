@@ -1954,7 +1954,8 @@ def _finish_rollback(journal, game_dir, args, plan, summary) -> int:
     stamp = archived.stem if archived else f"install-{_dt.datetime.now():%Y%m%d-%H%M%S}"
     for name in ("disabled_plugins", "mwmanager_disabled.txt", "mwmanager_conflict_answers.json",
                  "mwmanager_fix_answers.json", "mwmanager_cell_winners.txt", "mwmanager_rules.txt", "mwmanager_sort_order.txt",
-                 "mwmanager_added_masters.json", "mwmanager_merged.txt", "mwmanager_merge_rebuild.txt"):
+                 "mwmanager_added_masters.json", "mwmanager_merged.txt", "mwmanager_merge_rebuild.txt",
+                 "protected_replacer_textures.json"):
         if (manager_dir / name).exists():
             (journal.root / "history").mkdir(parents=True, exist_ok=True)
             os.replace(manager_dir / name, journal.root / "history" / f"{stamp}-{name}")

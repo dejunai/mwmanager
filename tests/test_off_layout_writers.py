@@ -438,6 +438,20 @@ class TidyAndInstallWriters(unittest.TestCase):
         self.assertEqual(dest, package / "Off" / "Mod" / "lua repairs" / "MWSE" / "mods" / "x" / "main.lua")
         self.assertTrue(old.is_file())
 
+    def test_image_only_loading_screens_keep_the_splash_directory(self):
+        mwmanager_upstream.compose_tidy()
+        import vortex_tidy as tidy
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        package = Path(tmp.name) / "Pack"
+        wrapped = put(package / "Loading Screens (OpenMW)" / "splash" / "01.jpg", b"image")
+        data_files = put(package / "Data Files" / "Splash" / "02.jpg", b"image")
+        preview = put(package / "Loading Screens (OpenMW)" / "Preview.jpg", b"image")
+        plan = {Path(source): Path(target) for source, target, _reason in tidy.plan_mod(str(package)) if target}
+        self.assertEqual(plan[wrapped], package / "Splash" / "01.jpg")
+        self.assertEqual(plan[data_files], package / "Splash" / "02.jpg")
+        self.assertEqual(plan[preview].parent.parent, package / "Screenshots")
+
     def test_tidy_writers_use_canonical_reason_folders_and_leave_old_spellings(self):
         mwmanager_upstream.compose_tidy()
         import vortex_tidy as tidy

@@ -80,6 +80,15 @@ setup** after a pause; optional community masters can also be explicitly skipped
 - **2048 limits:** the setup and Options windows offer *Reduce textures larger than 2048 to 2048* and *Reduce
   splash screens wider than 2048 to 2048* (`mwmanager.ini` `[Staging]` `reduce_textures_2048` / `reduce_splash_2048`,
   default true). Off keeps full size; mipmap, alpha and non-TGA splash repairs still apply.
+- **Mesh-linked textures:** MWManager records loose textures shipped alongside the NIFs that reference them.
+  Later texture packs keep conflicting files under their staged `Off` folder while those meshes are installed.
+  Declare a compatible variant in `mwmanager_texture_compatibility.json` by mapping its package ID to the
+  mesh package IDs it supports, for example `{"nexus:200:file:21": ["nexus:100:file:10"]}`.
+  Recorded owner IDs appear in `protected_replacer_textures.json`.
+- **Identical files:** when a mod ships the exact bytes another tracked deployment (a plugin or a major master)
+  already linked, MWManager records it as a second provider instead of moving the file aside and relinking it.
+  Removing either mod keeps the file while the other still supplies it; the remaining mod's own copy is linked
+  in and it inherits the backup of the file the first one replaced, so full rollback still restores the original.
 - **Readable progress:** the window is resizable; explicit stage/archive counts use determinate progress.
   Scrolling up pauses automatic following. The Follow output checkbox jumps back to the latest output.
 - **Safe stopping:** Stop after current operation requests a cooperative stop. File operations and running
