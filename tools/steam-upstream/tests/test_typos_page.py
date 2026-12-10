@@ -1,5 +1,5 @@
 """Plugin Patches' Typos page: Typo Fixes has its own page after Quests (setting, key and default unchanged), with
-the known fixes listed under the switch by mod, then topic, 100 to a page with Previous/Next. The two list files
+the known fixes listed on the Known Typos page after it, by mod, then topic, 100 to a page with Previous/Next. The two list files
 (typos.txt and the user's mwpluginpatches_typos.txt) are read only when the page is opened, and the parse is kept
 until a file's stamp changes."""
 import os
@@ -102,6 +102,8 @@ local function pageNamed(label)
 end
 local typos = pageNamed("Typos")
 assert(typos, "no Typos page")
+local known = pageNamed("Known Typos")
+assert(known, "no Known Typos page")
 """
 
 
@@ -128,7 +130,8 @@ def test_typos_page_follows_quests_and_keeps_the_setting(tmp_path):
 local order = {}
 for _, q in ipairs(pages) do order[#order + 1] = q.label end
 local joinedOrder = table.concat(order, ",")
-assert(joinedOrder:find("Quests,Typos,Startup", 1, true), joinedOrder)
+assert(joinedOrder:find("Quests,Typos,Known Typos,Startup", 1, true), joinedOrder)
+assert(#typos.cats == 1, "only the switch is on the Typos page")
 local quests = pageNamed("Quests")
 for _, c in ipairs(quests.cats) do assert(not tostring(c.label):find("Typo"), "no typo category left on Quests") end
 assert(typos.cats[1].label == "Typo Fixes (all plugins)", tostring(typos.cats[1].label))
@@ -145,15 +148,15 @@ def test_list_is_read_lazily_grouped_by_mod_then_topic(tmp_path):
     run_lua(r"""
 MODS_ACTIVE = { "Morrowind.esm", "AFFresh.esm", "Service_Requirements.esp" }
 assert(reads == 0, "building the menu reads no typo file")
-local host = typos.cats[2]
+local host = known.cats[1]
 host:postCreate()
 assert(reads == 2, "opening the page reads typos.txt and the user's file once: " .. reads)
-assert(typos.infos[1].text:find("typos.txt", 1, true) and typos.infos[1].text:find("mwpluginpatches_typos.txt", 1, true))
-local summary = typos.infos[2].elements.info.text
+assert(known.infos[1].text:find("typos.txt", 1, true) and known.infos[1].text:find("mwpluginpatches_typos.txt", 1, true))
+local summary = known.infos[2].elements.info.text
 assert(summary:find("^4 typo fix%(es%) from 3 plugin%(s%)"), summary)
 assert(not summary:find("is off", 1, true))
-assert(typos.infos[3].elements.info.text == "Page 1 of 1")
-assert(typos.buttons.Previous.disabled and typos.buttons.Next.disabled)
+assert(known.infos[3].elements.info.text == "Page 1 of 1")
+assert(known.buttons.Previous.disabled and known.buttons.Next.disabled)
 local g = host.components
 assert(#g == 3, #g)
 assert(g[1].label == "AFFresh.esm (2)" and g[2].label == "Clean Tales of Seyda Neen.esp [Not detected] (1)"
@@ -179,7 +182,7 @@ print("ok")
 def test_user_fixes_are_listed_and_marked_and_any_topic_is_named(tmp_path):
     run_lua(r"""
 MODS_ACTIVE = { "Morrowind.esm" }
-local host = typos.cats[2]
+local host = known.cats[1]
 host:postCreate()
 local g = host.components
 assert(#g == 5, #g)
@@ -199,9 +202,9 @@ def test_pages_of_100_with_previous_and_next(tmp_path):
     user = "".join("Big.esp | T%d | wrong%03d | right%03d\n" % (i % 3, i, i) for i in range(230))
     run_lua(r"""
 MODS_ACTIVE = { "Big.esp" }
-local host = typos.cats[2]
+local host = known.cats[1]
 host:postCreate()
-local summary = typos.infos[2].elements.info.text
+local summary = known.infos[2].elements.info.text
 assert(summary:find("^234 typo fix%(es%) from 4 plugin%(s%)"), summary)
 local function itemCount()
   local n, titles = 0, {}
@@ -211,25 +214,25 @@ local function itemCount()
   end
   return n, table.concat(titles, " / ")
 end
-assert(typos.infos[3].elements.info.text == "Page 1 of 3")
-assert(typos.buttons.Previous.disabled == true and typos.buttons.Next.disabled == false)
+assert(known.infos[3].elements.info.text == "Page 1 of 3")
+assert(known.buttons.Previous.disabled == true and known.buttons.Next.disabled == false)
 local n, titles = itemCount()
 assert(n == 100, n)
 assert(titles == "AFFresh.esm [Not detected] (2) / Big.esp (230)", titles)
-typos.buttons.Next.callback()
-assert(typos.infos[3].elements.info.text == "Page 2 of 3")
-assert(typos.buttons.Previous.disabled == false and typos.buttons.Next.disabled == false)
+known.buttons.Next.callback()
+assert(known.infos[3].elements.info.text == "Page 2 of 3")
+assert(known.buttons.Previous.disabled == false and known.buttons.Next.disabled == false)
 n, titles = itemCount()
 assert(n == 100 and titles == "Big.esp (cont.)", n .. " " .. titles)
-typos.buttons.Next.callback()
-assert(typos.infos[3].elements.info.text == "Page 3 of 3" and typos.buttons.Next.disabled == true)
+known.buttons.Next.callback()
+assert(known.infos[3].elements.info.text == "Page 3 of 3" and known.buttons.Next.disabled == true)
 n, titles = itemCount()
 assert(n == 34, n)
 assert(titles:find("Big.esp (cont.) / Clean Tales of Seyda Neen.esp [Not detected] (1) / Service_Requirements.esp [Not detected] (1)", 1, true), titles)
-typos.buttons.Next.callback()
-assert(typos.infos[3].elements.info.text == "Page 3 of 3", "Next stops on the last page")
-typos.buttons.Previous.callback(); typos.buttons.Previous.callback(); typos.buttons.Previous.callback()
-assert(typos.infos[3].elements.info.text == "Page 1 of 3", "Previous stops on page one")
+known.buttons.Next.callback()
+assert(known.infos[3].elements.info.text == "Page 3 of 3", "Next stops on the last page")
+known.buttons.Previous.callback(); known.buttons.Previous.callback(); known.buttons.Previous.callback()
+assert(known.infos[3].elements.info.text == "Page 1 of 3", "Previous stops on page one")
 print("ok")
 """, tmp_path, user=user)
 
@@ -237,26 +240,26 @@ print("ok")
 @need_lua
 def test_missing_empty_and_switched_off_say_so_in_one_line(tmp_path):
     run_lua(r"""
-local host = typos.cats[2]
+local host = known.cats[1]
 host:postCreate()
-local text = typos.infos[2].elements.info.text
+local text = known.infos[2].elements.info.text
 assert(text:find("typos.txt was not found", 1, true) and not text:find("\n"), text)
-assert(typos.infos[3].elements.info.text == "" and #host.components == 0)
-assert(typos.buttons.Previous.disabled and typos.buttons.Next.disabled)
+assert(known.infos[3].elements.info.text == "" and #host.components == 0)
+assert(known.buttons.Previous.disabled and known.buttons.Next.disabled)
 print("ok")
 """, tmp_path, shipped="MISSING")
     run_lua(r"""
-local host = typos.cats[2]
+local host = known.cats[1]
 host:postCreate()
-local text = typos.infos[2].elements.info.text
+local text = known.infos[2].elements.info.text
 assert(text:find("No typo fixes are listed", 1, true), text)
 print("ok")
 """, tmp_path, shipped="# nothing yet\n")
     run_lua(r"""
 config.textFixesEnabled = false
-local host = typos.cats[2]
+local host = known.cats[1]
 host:postCreate()
-local text = typos.infos[2].elements.info.text
+local text = known.infos[2].elements.info.text
 assert(text:find("^Fix Dialogue and Journal Typos is off, so none of these are applied%. 4 typo fix"), text)
 assert(#host.components == 3, "still listed")
 print("ok")

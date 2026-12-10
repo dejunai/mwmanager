@@ -23,6 +23,7 @@ pytestmark = pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not a
 BOOT = r"""
 local handlers, logs, mods, ran = {}, {}, { ["Guild of Vampire Hunters.ESP"] = true }, {}
 local downstream = {}
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = {
   register = function(name, fn, opts)
     local n = tostring(name)

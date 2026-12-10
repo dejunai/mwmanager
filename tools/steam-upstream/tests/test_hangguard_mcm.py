@@ -98,7 +98,7 @@ def run(tmp_path, body):
 def test_one_template_named_guard_and_hang_watch(tmp_path):
     run(tmp_path, r"""
 assert(registered, "no template registered")
-assert(registered.data.name == "Guard & Hang Watch", tostring(registered.data.name))
+assert(registered.data.name == "MW Suite: Guard & Hang Watch", tostring(registered.data.name))
 local labels = {}
 for _, p in ipairs(registered.components) do
     if p.data and p.data.label then labels[#labels + 1] = p.data.label end

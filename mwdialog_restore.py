@@ -11,6 +11,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_text as MT  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
 import mwdialog_tes3 as _T  # noqa: E402
 from mwdialog_backup import (  # noqa: E402
     backup_candidates, backup_path, index_dir)
@@ -20,8 +21,6 @@ from mwdialog_console import (  # noqa: E402
     print)
 from mwdialog_patchfile import (  # noqa: E402
     PATCH_NAME)
-from mwdialog_redundant import (  # noqa: E402
-    OUR_PATCHES)
 from mwdialog_tes3 import (  # noqa: E402
     read_plugin_bytes, safe_write_bytes)
 import mwdialog_paths as MP  # noqa: E402
@@ -72,8 +71,8 @@ PLUGIN_EXTS = (".esp", ".esm", ".omwaddon")
 PARK_DIR_NAMES = frozenset({
     "grass", "off", "extras", "docs", "openmw", "bugreports", "mcpatch",
 })
-# generated plugins the tools may set aside as backups only (OUR_PATCHES + AutoMerge)
-SET_ASIDE_NAMES = {x.lower() for x in OUR_PATCHES} | {"mwdialog_check automerge.esp"}
+# generated plugins the tools may set aside as backups only
+SET_ASIDE_NAMES = set(OUR.GENERATED_LOWER)
 CLEANUP_JOURNAL = "mwdialog_cleanup_journal.jsonl"
 CLEANUP_OFF_FEATURE = "cleanup"
 
@@ -572,7 +571,7 @@ def run_clean_up(args):
 def restore_all(data_dir, assume_yes, fix_log, dry_run=False):
     """Put every plugin back to its OLDEST backup (the original). What is replaced is backed up first and no
     backup is removed: the file there may be a newer version of the mod (--restore NAME brings it back)."""
-    ours = {x.lower() for x in OUR_PATCHES}
+    ours = set(OUR.GENERATED_LOWER)      # generated plugins (the AutoMerge too) are rebuilt, never restored
     groups = {}                                    # plugin path -> its backups, oldest first
     lookup = index_dir(data_dir)
     for name, path in lookup.items():

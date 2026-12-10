@@ -7,12 +7,14 @@ local pandsfixes = require("mwpluginpatches.patches.pandsfixes")
 local ysmirShield = require("mwpluginpatches.patches.ysmirShield")
 local jiubDelay = require("mwpluginpatches.patches.jiubDelay")
 local friendsAndFrensLore = require("mwpluginpatches.patches.friendsAndFrensLore")
+local jiubJoinedJournal = require("mwpluginpatches.patches.jiubJoinedJournal")
 local lostHeirDelay = require("mwpluginpatches.patches.lostHeirDelay")
 local mabrDist = require("mwpluginpatches.patches.mabrDist")
 local questTidy = require("mwpluginpatches.patches.questTidy")
 local trainerLogUnlock = require("mwpluginpatches.patches.trainerLogUnlock")
 local coastGuardContraband = require("mwpluginpatches.patches.coastGuardContraband")
 local graphicHerbalismRespawn = require("mwpluginpatches.patches.graphicHerbalismRespawn")
+local companionLevelerInnate = require("mwpluginpatches.patches.companionLevelerInnate")
 local bardicInstruments = require("mwpluginpatches.patches.bardicInstruments")
 local aiVoicesConsole = require("mwpluginpatches.patches.aiVoicesConsole")
 local uiExpansionTopics = require("mwpluginpatches.patches.uiExpansionTopics")
@@ -23,6 +25,9 @@ local partyAlchemyModuleBox = require("mwpluginpatches.patches.partyAlchemyModul
 local kegDripCadence = require("mwpluginpatches.patches.kegDripCadence")
 local essentialAttackerFilter = require("mwpluginpatches.patches.essentialAttackerFilter")
 local magicantMenuGuard = require("mwpluginpatches.patches.magicantMenuGuard")
+local npcBirthsignsContextGuard = require("mwpluginpatches.patches.npcBirthsignsContextGuard")
+local transferUnequipGuard = require("mwpluginpatches.patches.transferUnequipGuard")
+local robenHoodCompanions = require("mwpluginpatches.patches.robenHoodCompanions")
 local aheadOfTheClassesEquip = require("mwpluginpatches.patches.aheadOfTheClassesEquip")
 local attendMeRays = require("mwpluginpatches.patches.attendMeRays")
 local attendMeRecruitLabel = require("mwpluginpatches.patches.attendMeRecruitLabel")
@@ -95,7 +100,8 @@ end
 -- run before Character Sound Overhaul and Impact Sounds (default priority 0).
 -- All of that happens after this file loads, so the intercepts go in now and see every one.
 for _, patch in ipairs({ wtsMetadataLog, partyAlchemyModuleBox, kegDripCadence, essentialAttackerFilter, magicantMenuGuard,
-    attendMeRays, attendMeRecruitLabel, g7ContainersLinkCache, ruinesRelicsJournal, keepThisSale, gitdWindowLights, immersiveTravelAutosave, potionDrinkSound, stAlchemyMossWebs }) do
+    attendMeRays, attendMeRecruitLabel, g7ContainersLinkCache, ruinesRelicsJournal, keepThisSale, gitdWindowLights, immersiveTravelAutosave, potionDrinkSound, stAlchemyMossWebs,
+    npcBirthsignsContextGuard, robenHoodCompanions }) do
     local ok, err = pcall(patch.init)
     if not ok then
         mwse.log("[mwpluginpatches] An intercept failed to start: %s", tostring(err))
@@ -141,6 +147,9 @@ local function onInitialized()
     if config.friendsAndFrensLoreEnabled and config.isFriendsAndFrensActive() then
         safeInit("friendsAndFrensLore", function() return friendsAndFrensLore.init() end)
     end
+    if config.jiubJoinedJournalEnabled and config.isFriendsAndFrensActive() then
+        safeInit("jiubJoinedJournal", function() return jiubJoinedJournal.init() end)
+    end
 
     -- 5. The Lost Heir Delayer
     if config.lostHeirDelayEnabled and config.isLostHeirActive() then
@@ -170,6 +179,9 @@ local function onInitialized()
     end
     if config.graphicHerbalismRespawnEnabled and config.isGraphicHerbalismActive() then
         safeInit("graphicHerbalismRespawn", function() return graphicHerbalismRespawn.init() end)
+    end
+    if config.companionLevelerInnateEnabled and config.isCompanionLevelerInstalled() then
+        safeInit("companionLevelerInnate", function() return companionLevelerInnate.init() end)
     end
     if config.musicalInstrumentsEnabled and config.isBardicInspirationActive() then
         safeInit("bardicInstruments", function() return bardicInstruments.init() end)
@@ -302,6 +314,7 @@ local function onInitialized()
     end
     safeInit("fakeGoldCoin", function() return fakeGoldCoin.init() end)
     safeInit("readBooksTake", function() return readBooksTake.init() end)
+    safeInit("transferUnequipGuard", function() return transferUnequipGuard.init() end)
     logInfo("[mwpluginpatches] Unified plugin compatibility patches initialized.")
 end
 

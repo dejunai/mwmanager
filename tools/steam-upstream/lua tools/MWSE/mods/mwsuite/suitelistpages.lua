@@ -15,6 +15,10 @@
     The file is read only when the page is opened, never while playing, and the result is kept: opening the
     page again costs one file-attribute check (it is read again only if mwdialog_check rewrote it).
     It is not a mod of its own (no main.lua): the suite root main.lua puts this folder on package.path.
+
+    createEntryPage is the editable kind: a list the player adds to in game (a hide key, a blacklist key) shown as
+    the standard exclusions page. Listed entries are on the left; a click takes one off (it moves right) or, for one
+    taken off this session, puts it back.
 ]]
 
 local M = {}
@@ -441,6 +445,59 @@ function M.createListPage(template, opts)
         end,
     })
     return page, state
+end
+
+-- The right-hand list only holds entries taken off while this game runs (known, below): added to every entry page.
+M.SESSION_NOTE = "The list on the right only shows entries taken off during this game session. After a restart it is empty."
+
+-- opts: label, description, leftListLabel, rightListLabel,
+--   items()        -> { [display label] = item } for what is listed now (read each time the page asks)
+--   apply(changes) -> carry out { { item = item, listed = true/false }, ... }: one call per click
+function M.createEntryPage(template, opts)
+    local known = {}                     -- label -> item, listed or taken off this session
+    local function listed()
+        local map = {}
+        local ok, items = pcall(opts.items)
+        if not (ok and type(items) == "table") then
+            if not ok then mwse.log("[suitelistpages] %s could not be listed: %s", tostring(opts.label), tostring(items)) end
+            return map
+        end
+        for label, item in pairs(items) do
+            known[label] = item
+            map[label] = true
+        end
+        return map
+    end
+    local description = opts.description or ""
+    if description ~= "" and not description:match("\n$") then description = description .. "\n\n" end
+    description = description .. M.SESSION_NOTE
+    return template:createExclusionsPage({
+        label = opts.label,
+        description = description,
+        leftListLabel = opts.leftListLabel,
+        rightListLabel = opts.rightListLabel,
+        showAllBlocked = true,
+        variable = mwse.mcm.createCustom({
+            getter = function() return listed() end,
+            setter = function(_, map)
+                local now, changes = listed(), {}
+                for label, item in pairs(known) do
+                    local want = type(map) == "table" and map[label] == true
+                    if want ~= (now[label] == true) then changes[#changes + 1] = { item = item, listed = want } end
+                end
+                if #changes == 0 then return end
+                local ok, err = pcall(opts.apply, changes)
+                if not ok then mwse.log("[suitelistpages] changing %s failed: %s", tostring(opts.label), tostring(err)) end
+            end,
+        }),
+        filters = { { label = opts.label, callback = function()
+            listed()
+            local list = {}
+            for label in pairs(known) do list[#list + 1] = label end
+            table.sort(list)
+            return list
+        end } },
+    })
 end
 
 return M

@@ -34,6 +34,7 @@ import zipfile
 from collections import Counter
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_backup as MB  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
 import mwdialog_paths as MP  # noqa: E402
 import mwdialog_tes3 as T  # noqa: E402
 import mwdialog_text as MT  # noqa: E402
@@ -782,7 +783,7 @@ def check(world, mw, args=None, only_plugins=None):
         path = paths.get(plugin_l)
         if only_plugins is not None and plugin_l not in only_plugins:
             continue
-        if not path or not plugin_l.endswith(".esp") or mw.is_our_patch(plugin):
+        if not path or not plugin_l.endswith(".esp") or OUR.is_generated_name(plugin):
             continue
         declared = world.masters.get(plugin_l)
         if declared is None:

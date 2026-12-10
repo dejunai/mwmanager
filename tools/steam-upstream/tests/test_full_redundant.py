@@ -4,10 +4,17 @@ import sys
 
 import pytest
 
-from conftest import m, misc
+import struct
+
+from conftest import m, misc, rec, sub, z
 from test_redundant import game, order, run, BASE, MW
 
 SPEC = [BASE, ("Small.esp", [misc("a", 7)], MW, ""), ("Big.esp", [misc("a", 7), misc("b", 9)], MW, "")]
+
+
+def cell_of(name):
+    """A cell of its own: a plugin with one does something nothing else must use (never an unused-records orphan)."""
+    return rec("CELL", sub("NAME", z(name)) + sub("DATA", struct.pack("<Iii", 1, 0, 0)))
 
 
 def full_args(tmp_path, **kw):
@@ -118,10 +125,10 @@ def test_redundant_automerge_input_marks_the_merge_for_rebuild(tmp_path):
     """Small.esp is inside the AutoMerge (not in the load order itself): measured as the merge's inputs, it is
     redundant; it is recorded off, the merge is marked for rebuild, and --unmerge leaves it off."""
     from test_redundant import write
-    df, paths = game(tmp_path, [BASE, ("Other.esp", [misc("o", 1)], MW, ""),
+    df, paths = game(tmp_path, [BASE, ("Other.esp", [misc("o", 1), cell_of("Other Cell")], MW, ""),
                                 ("Big.esp", [misc("a", 7), misc("b", 9)], MW, "")])
     write(df, "Small.esp", [misc("a", 7)], MW, "")
-    write(df, "Other2.esp", [misc("o2", 1)], MW, "")
+    write(df, "Other2.esp", [misc("o2", 1), cell_of("Other2 Cell")], MW, "")
     write(df, "mwdialog_check AutoMerge.esp", [misc("a", 7), misc("o2", 1)], MW, "")
     (tmp_path / m.MERGE_RECORD).write_text("[mwdialog_check AutoMerge.esp]\nSmall.esp\nOther2.esp\n", encoding="utf-8")
     m.write_load_order(str(tmp_path), ["Morrowind.esm", "Other.esp", "mwdialog_check AutoMerge.esp", "Big.esp"])
@@ -138,7 +145,7 @@ def test_unmerge_dry_run_preserves_merge_order_and_records(tmp_path, capsys):
     from test_redundant import write
     df, _paths = game(tmp_path, [BASE, ("Big.esp", [misc("a", 7)], MW, "")])
     write(df, "Small.esp", [misc("a", 7)], MW, "")
-    write(df, "Other2.esp", [misc("o2", 1)], MW, "")
+    write(df, "Other2.esp", [misc("o2", 1), cell_of("Other2 Cell")], MW, "")
     merge = "mwdialog_check AutoMerge.esp"
     write(df, merge, [misc("a", 7), misc("o2", 1)], MW, "")
     (tmp_path / m.MERGE_RECORD).write_text(f"[{merge}]\nSmall.esp\nOther2.esp\n", encoding="utf-8")
@@ -162,7 +169,7 @@ def test_undo_of_a_merged_input_waits_for_the_merge(tmp_path):
     from test_redundant import write
     df, _p = game(tmp_path, [BASE, ("Big.esp", [misc("a", 7), misc("b", 9)], MW, "")])
     write(df, "Small.esp", [misc("a", 7)], MW, "")
-    write(df, "Other2.esp", [misc("o2", 1)], MW, "")
+    write(df, "Other2.esp", [misc("o2", 1), cell_of("Other2 Cell")], MW, "")
     write(df, "mwdialog_check AutoMerge.esp", [misc("a", 7), misc("o2", 1)], MW, "")
     (tmp_path / m.MERGE_RECORD).write_text("[mwdialog_check AutoMerge.esp]\nSmall.esp\nOther2.esp\n", encoding="utf-8")
     m.write_load_order(str(tmp_path), ["Morrowind.esm", "mwdialog_check AutoMerge.esp", "Big.esp"])
@@ -171,3 +178,32 @@ def test_undo_of_a_merged_input_waits_for_the_merge(tmp_path):
     assert "Small.esp" not in order(tmp_path)                 # still inside the merge: not doubled
     assert m.read_redundant(str(tmp_path))[0] == {} and m.read_merge_rebuild(str(tmp_path)) == {}
     assert "--redundant-undo: turned Small.esp back on" in open(tmp_path / "fix.log", encoding="utf-8").read()
+
+
+def _summary_tail(out):
+    i = out.index("--full summary")
+    return out[i:]
+
+
+def test_full_summary_ends_with_the_unneeded_line(staged, tmp_path, capsys):
+    from test_redundant_orphan import scpt, cell
+    from test_redundant import write
+    write(str(tmp_path / "Data Files"), "Orph - Script Fix.esp", [scpt("orphscript")], [], "")
+    m.write_load_order(str(tmp_path), order(tmp_path) + ["Orph - Script Fix.esp"])
+    capsys.readouterr()
+    m.run_full(full_args(tmp_path))
+    tail = _summary_tail(capsys.readouterr().out)
+    assert "1 mod disabled as unneeded" in tail
+    assert "Orph - Script Fix.esp" not in order(tmp_path)
+
+
+def test_full_summary_says_zero_when_nothing_was_disabled(staged, tmp_path, capsys):
+    capsys.readouterr()
+    m.run_full(full_args(tmp_path))
+    assert "0 mods disabled as unneeded" in _summary_tail(capsys.readouterr().out)
+
+
+def test_full_summary_has_no_unneeded_line_when_the_redundant_step_is_skipped(staged, tmp_path, capsys):
+    capsys.readouterr()
+    m.run_full(full_args(tmp_path, no_redundant=True))
+    assert "disabled as unneeded" not in _summary_tail(capsys.readouterr().out)

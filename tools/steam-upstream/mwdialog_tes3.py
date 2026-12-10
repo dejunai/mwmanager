@@ -32,6 +32,10 @@ REF_TAGS = {"ALCH", "APPA", "ARMO", "BOOK", "CLOT", "INGR", "LIGH", "LOCK", "MIS
 
 ENAM_TAGS = {"ARMO", "BOOK", "CLOT", "WEAP"}
 
+# Ids no plugin has to define (lowercase): the engine's own player references and "FFFF", the "no faction" value
+# an INFO's faction filters hold. A reference to one of these is never dangling.
+BUILTIN_IDS = frozenset(("player", "playersavegame", "ffff"))
+
 
 # Records with a 3D model (MODL), checked against the meshes and textures that exist
 MODEL_TAGS = {"ACTI", "ALCH", "APPA", "ARMO", "BODY", "BOOK", "CLOT", "CONT", "CREA", "DOOR", "INGR", "LIGH",

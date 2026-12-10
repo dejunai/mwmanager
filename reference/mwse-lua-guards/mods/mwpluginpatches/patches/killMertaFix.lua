@@ -1,3 +1,4 @@
+local suiteScript = require("suitescript")
 
 local logInfo = require("suitelog").info
 -- Guild of Vampire Hunters: the rumor stage of "Vampire Hunters: Kill Merta"
@@ -77,7 +78,7 @@ local function scriptHasNoLore(script)
 end
 
 local function contextHasNoLore(ref)
-    local ok, ctx = pcall(function() return ref.context end)
+    local ok, ctx = pcall(suiteScript.context, ref)
     if not (ok and ctx) then return false end
     for _, n in ipairs({ "NoLore", "T_Local_NoLore" }) do
         local got, v = pcall(function() return ctx[n] end)

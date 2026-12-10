@@ -10,16 +10,19 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_tes3 as _T  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
 from mwdialog_console import (  # noqa: E402
     print)
 from mwdialog_datatree import (  # noqa: E402
     hard_link_names)
 from mwdialog_mastercheck import (  # noqa: E402
-    script_ids)
+    REF_SUBS, script_ids)
 from mwdialog_patchfile import (  # noqa: E402
     PATCH_NAME)
+from mwdialog_records import (  # noqa: E402
+    DANGLING_TAGS, dangling_values)
 from mwdialog_state import (  # noqa: E402
-    CELL_WINNER_PATCH)
+    CELL_WINNER_PATCH, REDUNDANT_RECORD)
 from mwdialog_tes3 import (  # noqa: E402
     FormatError, MW_ERRORS, cell_key, cstr, first_sub, iter_records, iter_subs,
     record_id, read_plugin_bytes)
@@ -27,14 +30,15 @@ from mwdialog_tes3 import (  # noqa: E402
 
 # Placeholder coins and the hidden cell go in a second patch that loads LAST: a placed reference is
 # resolved when its plugin loads, so the objects it names (often from .esp mods) must already exist.
-PLACE_PATCH_NAME = "mwdialog_check PlaceholderCell ESP Patch.esp"
+PLACE_PATCH_NAME = OUR.PLACE_PATCH_NAME
 
-PERFORMER_PATCH = "mwdialog_check Performers Patch.esp"
+PERFORMER_PATCH = OUR.PERFORMER_PATCH
 
-SCRIPTFIX_NAME = "mwdialog_check - MWScriptFix.esp"   # mwdialog_scriptfix's patch (same name there)
+SCRIPTFIX_NAME = OUR.SCRIPTFIX_NAME   # mwdialog_scriptfix's patch (same name there)
 
-OUR_PATCHES = (PATCH_NAME, PLACE_PATCH_NAME, "mwdialog_check Multipatch.esp", CELL_WINNER_PATCH, PERFORMER_PATCH,
-               SCRIPTFIX_NAME)
+# The patches these tools rebuild from scratch. The generated plugins are declared once, in mwdialog_ourplugins
+# (GENERATED_PLUGINS also has the merge outputs: the AutoMerge).
+OUR_PATCHES = OUR.PATCH_PLUGINS
 
 AUTO_SKIP_TAGS = {"CELL", "LAND", "PGRD"}          # placing/moving objects, land, pathgrids: not merged
 SCRIPT_REF_RE = re.compile(r'"([^"\n]+)"|([A-Za-z_][\w\'\-]*)')
@@ -172,7 +176,7 @@ def object_use(plugins, *, refresh=False):
     key = tuple(key)
     if not refresh and key in _OBJECT_USE:
         return _OBJECT_USE[key]
-    skip = {x.lower() for x in OUR_PATCHES} | {CELL_WINNER_PATCH.lower(), PERFORMER_PATCH.lower()}
+    skip = set(OUR.PATCH_LOWER)       # a merge output counts as one plugin: it holds its inputs' uses
     print("  Reading which plugins use which objects...", file=sys.stderr)
     out = {}
     for n, p in plugins:
@@ -231,7 +235,7 @@ def disable_dependents(plugins, masters, roots, also_off=(), rebuild=(), use=Non
             plan[name] = ("generated", "")
             gone.add(name)
     use = use if use is not None else object_use(plugins, refresh=True)   # a session passes its one read
-    skipped = {name.lower() for name in OUR_PATCHES}
+    skipped = set(OUR.PATCH_LOWER)
     unreadable = names.keys() - use.keys() - skipped
     if unreadable:
         raise ValueError("could not read object dependencies in " + ", ".join(sorted(names[name] for name in unreadable)))
@@ -303,11 +307,82 @@ REDUNDANT_VARIANT_MIN = 5         # ...and at least this many shared records
 
 REDUNDANT_MAX_VERSIONS = 12       # records in more plugins than this (GMSTs, busy cells) don't pair plugins up
 
+MASTER_EXTS = (".esm", ".omwgame")   # masters: never turned off by --redundant, never its "kept" partner
 
-def plugin_summary(path):
-    """What --redundant shows and compares for one plugin: {key: digest}, record counts by type, header."""
+
+def is_master_file(name):
+    """A master file (.esm, .omwgame; Morrowind/Tribunal/Bloodmoon.esm above all): --redundant never turns one
+    off and never names one as the plugin kept in place of another."""
+    return str(name).lower().endswith(MASTER_EXTS)
+
+
+# --- plugins that only add records nothing uses ("orphans": a patch for a mod that isn't there) ---
+# Record types whose every use is something this module reads (a cell placing it, a container or leveled list, a
+# script or a dialogue result naming it, an enchanted item, a speaker). A new record of any other type (a body
+# part, a race, a class, a skill, a magic effect, a region, a cell, land, a pathgrid, a spell, a start script...)
+# is used in ways not followed here, so a plugin adding one is never called an orphan.
+ORPHAN_TAGS = frozenset(("ACTI", "ALCH", "APPA", "ARMO", "BOOK", "CLOT", "CONT", "CREA", "DIAL", "DOOR", "ENCH",
+                         "GLOB", "INFO", "INGR", "LEVC", "LEVI", "LIGH", "LOCK", "MISC", "NPC_", "PROB", "REPA",
+                         "SCPT", "STAT", "WEAP"))
+ORPHAN_PARTNER = "(its records are unused)"     # stands in for the second plugin of a "keep both" answer
+_USE_TAGS = frozenset(REF_SUBS) | DANGLING_TAGS | {"SCPT", "SSCR", "INFO"}
+_NOT_USED = {"", "player", "self"}
+_CELL_REF_RE = re.compile(rb"FRMR\x04\x00\x00\x00....NAME", re.S)
+# a placed object's key, trap, owner, owner faction, soul and global (the same fields --fix checks for records
+# that don't exist); a stray match in other data only names an id that keeps a plugin on
+_CELL_KEY_RE = re.compile(rb"(?:KNAM|TNAM|ANAM|CNAM|XSOL|BNAM)")
+
+
+def _text_words(text):
+    return {(q or w).lower() for q, w in SCRIPT_REF_RE.findall(text)}
+
+
+def _cell_uses(body, out):
+    """Objects a cell places (every FRMR's NAME), and the records they name (key, trap, owner, soul...): raw names added to `out`
+    (a set of bytes; decoded once per plugin, since a cell repeats the same few ids over and over)."""
+    n = len(body)
+    for mo in _CELL_REF_RE.finditer(body):
+        p = mo.end()
+        if p + 4 <= n:
+            out.add(body[p + 4:p + 4 + struct.unpack_from("<I", body, p)[0]])
+    for mo in _CELL_KEY_RE.finditer(body):
+        p = mo.end()
+        if p + 4 <= n:
+            out.add(body[p + 4:p + 4 + struct.unpack_from("<I", body, p)[0]])
+
+
+def _record_uses(tag, body, own):
+    """The ids one record names (lowercase), not counting its own: what the orphan check follows."""
+    out = set()
+    want = REF_SUBS.get(tag, ())
+    for n, d in iter_subs(body):
+        if n in want:
+            out.add(cstr(d).lower())
+        elif n in ("NPCO", "CNTO") and tag in ("NPC_", "CREA", "CONT") and len(d) >= 5:
+            out.add(cstr(d[4:]).lower())
+        elif n in ("AI_F", "AI_E") and len(d) >= 46:
+            out.add(cstr(d[14:46]).lower())            # who an NPC follows or escorts
+        elif n == "SCTX" or (tag == "INFO" and n == "BNAM"):
+            out |= _text_words(d.decode(_T.ENC, MW_ERRORS))
+        elif tag == "INFO" and n == "SCVR" and len(d) > 5:
+            out.add(d[5:].decode(_T.ENC, MW_ERRORS).split("\0")[0].lower())
+        elif tag == "SSCR" and n == "NAME":
+            out.add(cstr(d).lower())                   # the script it starts
+    if tag in DANGLING_TAGS:                           # sleep lists, AI targets, sounds...: what --fix checks
+        out.update(x.lower() for _n, x in dangling_values(tag, body))
+    out.discard(own)
+    out -= _NOT_USED
+    return frozenset(sys.intern(x) for x in out)
+
+
+def plugin_summary(path, uses=False):
+    """What --redundant shows and compares for one plugin: {key: digest}, record counts by type, header.
+    With uses=True the same pass also fills info["uses"] ({record key: ids it names}), info["cell_uses"] (the
+    objects its cells place), info["topics"] (topics it has dialogue for) and info["infos"] ({INFO key: (topic,
+    speaker)}): what the orphan check follows, read once with the records."""
     data = read_plugin_bytes(path)
     recs, counts, info = {}, Counter(), {"author": "", "desc": "", "masters": []}
+    use_map, cell_use, topics, infos, topic = {}, set(), set(), {}, None
     for _off, tag, flags, body in iter_records(data):
         if tag == "TES3":
             h = first_sub(body, b"HEDR")
@@ -325,15 +400,37 @@ def plugin_summary(path):
             rid = (tag,) + tuple(rid[1:])
         counts[tag] += 1
         recs[rid] = hashlib.md5(struct.pack("<I", flags & 0x20) + body, usedforsecurity=False).digest()
+        if uses:
+            if tag == "DIAL":
+                topic = rid[1]
+            elif tag == "INFO":
+                if topic:
+                    topics.add(topic)
+                infos[rid] = (topic or "", cstr(first_sub(body, b"ONAM") or b"").strip().lower())   # ONAM: the actor (ANAM is the cell)
+            else:
+                topic = None
+            if tag == "CELL":
+                _cell_uses(body, cell_use)
+            elif tag in _USE_TAGS:
+                u = _record_uses(tag, body, rid[1] if isinstance(rid[1], str) else "")
+                if u:
+                    use_map[rid] = u
     info["counts"] = counts
+    if uses:
+        cell_use = {x for x in (cstr(b).lower() for b in cell_use) if x}
+        info.update(uses=use_map, cell_uses=cell_use, topics=topics, infos=infos)
     return recs, info
 
 
-def lua_required_plugins(data_dir):
-    """Plugin names MWSE Lua code or mod metadata asks for (tes3.isModActive, *-metadata.toml), lowercase.
-    Unlike lua_named_plugins, settings and caches (MWSE\\config, listing every plugin) and mods set aside in
-    an 'off' folder don't count."""
-    names = set()
+_LUA_STRING_RE = re.compile(r'"((?:[^"\\\n]|\\.){1,64})"|\'((?:[^\'\\\n]|\\.){1,64})\'')
+
+
+def lua_mentions(data_dir):
+    """(plugin names, string literals) that MWSE Lua code mentions, lowercase. The plugins come from Lua code and
+    mod metadata (tes3.isModActive, *-metadata.toml); the literals from Lua code only: a record id a mod uses
+    (tes3.addItem{item = "quest_token"}) without naming its plugin. Settings and caches (MWSE\\config, listing
+    every plugin) and mods set aside in an 'off' folder don't count. An id Lua builds at run time is not seen."""
+    names, ids = set(), set()
     pat = re.compile(r'"([^"\n]{1,120}\.(?:esp|esm))"|\'([^\'\n]{1,120}\.(?:esp|esm))\'|\[\[([^\]\n]{1,120}\.(?:esp|esm))\]\]',
                      re.I)
     files = []
@@ -352,7 +449,14 @@ def lua_required_plugins(data_dir):
             continue
         for mt in pat.finditer(text):
             names.add((mt.group(1) or mt.group(2) or mt.group(3)).lower())
-    return names
+        if path.lower().endswith(".lua"):
+            ids.update((a or b).lower() for a, b in _LUA_STRING_RE.findall(text))
+    return names, ids
+
+
+def lua_required_plugins(data_dir):
+    """Plugin names MWSE Lua code or mod metadata asks for (tes3.isModActive, *-metadata.toml), lowercase."""
+    return lua_mentions(data_dir)[0]
 
 
 def vortex_mod_name(path, root):
@@ -376,12 +480,128 @@ def _id_text(key):
     return str(key[1]) if len(key) == 2 else " ".join(str(x) for x in key[1:])
 
 
-def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), soft_masters=()):
+def _generated_plugins(no_candidates):
+    """Plugins this tool generates (never a candidate, a kept partner, a version, a master's dependent or a user of
+    anything's records): mwdialog_ourplugins.GENERATED_PLUGINS (the AutoMerge too) and whatever the caller names
+    in no_candidates (recorded merges and the plugins it already knows are its own)."""
+    return OUR.generated_lower(extra=no_candidates)
+
+
+def find_orphans(low, recs, info, versions, gone, blocked, why_not, pos, keep_both=(), kept=None, lua_ids=()):
+    """Plugins that add only records nothing else uses. [{"plugin", "keep": "", "records", "itm", "copies": {},
+    "confidence": "high", "kind": "orphan", "orphans": [record keys]}], in load order. Reads what plugin_summary
+    already collected (info["uses"] ...): no plugin is read again.
+    `kept`: a list, when given, that gets the orphans that are not offered because something protects them
+    ({"plugin", ..., "kept": why}): one another plugin needs as a master, one an MWSE Lua mod names, or one you
+    chose to keep. A master and this tool's own plugins are never orphans at all, so they are not listed. They stay on.
+    `lua_ids`: string literals in MWSE Lua code (lua_mentions): a record whose id Lua names is used."""
+    generated = _generated_plugins(blocked)
+    live = [x for x in low if x not in gone and x not in generated]
+    protected = {}
+
+    def shape(l, gone=gone):
+        """(itm, [new keys]) when everything l has is ITM, an identical copy, or new (of a type followed here)."""
+        own = recs[l]
+        if not own or "uses" not in info[l] or l in generated:
+            return None                                # ours: never a candidate, and not among the versions
+        # every active dependent protects it: an exact or covered candidate in `gone` may still stay on (asked,
+        # skipped, kept both), and orphans are turned off without asking
+        if why_not(l, frozenset()):
+            protected[l] = why_not(l, frozenset())
+        elif frozenset((l, ORPHAN_PARTNER)) in keep_both:
+            protected[l] = "you chose to keep it (remembered in " + REDUNDANT_RECORD + ")"
+        itm, new = 0, []
+        for k, d in own.items():
+            vs = [x for x in versions[k] if x not in gone and x not in generated]
+            if vs == [l]:
+                if k[0] not in ORPHAN_TAGS:
+                    return None
+                new.append(k)
+                continue
+            i = vs.index(l)
+            if i > 0 and recs[vs[i - 1]][k] == d:
+                itm += 1                                   # ITM: the same as the version before it
+            elif i < len(vs) - 1 and any(recs[x][k] == d for x in vs if x != l):
+                itm += 1                                   # an identical copy that is not the winner
+            else:
+                return None                                # its own version of something, or a winner
+        return (itm, new) if new else None
+
+    cand = {}
+    for l in low:
+        if l in gone:
+            continue
+        r = shape(l)
+        if r:
+            cand[l] = r
+    if not cand:
+        return []
+    want = {k[1] for _itm, new in cand.values() for k in new if isinstance(k[1], str)}
+    used_by = defaultdict(set)                   # id -> the plugins that name it (this tool's own don't count)
+    for x in live:
+        inf = info[x]
+        if "uses" not in inf:
+            continue
+        for ids in inf["uses"].values():
+            for i in ids & want:
+                used_by[i].add(x)
+        for i in inf["cell_uses"] & want:
+            used_by[i].add(x)
+    topics = defaultdict(set)                    # topic -> plugins with dialogue under it
+    for x in live:
+        for t in info[x].get("topics", ()):
+            topics[t].add(x)
+
+    def speaker_elsewhere(l, who):
+        return any(x != l and ((tag, who) in recs[x]) for x in live for tag in ("NPC_", "CREA"))
+
+    out, taken = [], set(gone)
+    for l in sorted(cand, key=lambda x: pos[x]):
+        if l not in protected:
+            r = shape(l, taken)                        # again, without the orphans already chosen: of two that
+            if not r:                                  # copy each other, one stays (P2)
+                continue
+            cand[l] = r
+        itm, new = cand[l]
+        lonely = []
+        for k in new:
+            if k[1] in lua_ids:
+                break                                      # an MWSE Lua mod names it
+            if k[0] == "DIAL":
+                if topics.get(k[1], set()) - {l}:
+                    break                                  # someone else has dialogue under this topic
+            elif k[0] == "INFO":
+                who = info[l]["infos"].get(k, ("", ""))[1]
+                if not who or speaker_elsewhere(l, who):
+                    break                                  # no speaker named, or a speaker that exists
+            elif used_by.get(k[1], set()) - {l}:
+                break
+            lonely.append(k)
+        else:
+            e = {"plugin": l, "keep": "", "records": len(recs[l]), "itm": itm, "copies": {},
+                 "confidence": "high", "kind": "orphan", "orphans": lonely}
+            if l in protected:
+                if kept is not None:
+                    kept.append(dict(e, kept=protected[l]))
+            else:
+                out.append(e)
+                taken.add(l)
+    out.sort(key=lambda e: pos[e["plugin"]])
+    if kept is not None:
+        kept.sort(key=lambda e: pos[e["plugin"]])
+    return out
+
+
+def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), soft_masters=(), lua_ids=()):
     """Plugins in `plugins` ([(name, path)], load order) that do the same job as another one:
       exact - every record it has is either identical to the version before it (ITM) or identical to
               another active plugin's copy, and taking it out changes no record's winner: nothing of it is
               lost, and nothing it overrides changes. Found one at a time (two copies of each other: only
-              one of them is redundant). High confidence when one plugin holds all its non-ITM records.
+              one of them is redundant), the smaller first, so a combined plugin outlives its modular pieces.
+      covered - the same, but its records are copies spread over two or more other plugins (the pieces of a
+              combined mod; no single plugin holds them all). Every record must be ITM or byte-identical to the
+              same record in another active plugin: one record of its own or one that differs keeps it.
+              Both are high confidence.
       variant - two plugins that share most of their records, most of them identical, and look like two
               versions of one mod (same description, or the same name up to an edit word): alternatives
               where one is normally picked. Never turned off without asking. Not when each has cells of its
@@ -390,22 +610,39 @@ def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), s
     Plugins other active plugins need as masters, that MWSE Lua asks for, or in `no_candidates` (this
     tool's patches and merges) are never candidates. A master in `soft_masters` ({(plugin, master)}, lowercase:
     the masters --sort added from content rules, which no reference of the plugin uses) doesn't count: the
-    plugin loads without it, and the tool takes such a master out again when it is turned off. Returns {"exact": [...], "variant": [...], "info": {...}}."""
+    plugin loads without it, and the tool takes such a master out again when it is turned off.
+      orphan - every record is ITM / an identical copy, or new and used by nothing in the active plugins
+               (ORPHAN_TAGS says what "used" means per type): a patch for a mod that isn't there. Never a master,
+               never this tool's own plugin (those, in no_candidates, also never count as users).
+    Returns {"exact": [...], "covered": [...], "orphan": [...], "variant": [...], "info": {...}}."""
     names = [n for n, _p in plugins]
     low = [n.lower() for n in names]
     pos = {l: i for i, l in enumerate(low)}
-    recs, info = {}, {}
+    recs, info, unreadable = {}, {}, []
     for n, p in plugins:
         try:
-            recs[n.lower()], info[n.lower()] = plugin_summary(p)
+            # masters load before every .esp, so they can't name an .esp's records: only plugins that can are read
+            # for what they use (the big masters are most of the data and are skipped)
+            recs[n.lower()], info[n.lower()] = plugin_summary(p, uses=not is_master_file(n))
         except (OSError, FormatError):
-            recs[n.lower()], info[n.lower()] = {}, {"author": "", "desc": "", "masters": [], "counts": Counter()}
-    versions = defaultdict(list)                       # key -> [(position, plugin)] in load order
+            try:
+                masters = read_checked_masters(p)      # its masters still need protecting
+            except (OSError, FormatError):
+                masters = None
+                unreadable.append(n)
+            recs[n.lower()], info[n.lower()] = {}, {"author": "", "desc": "", "masters": masters or [],
+                                                    "counts": Counter()}
+    generated = _generated_plugins(no_candidates)      # ours: never a version, a kept partner or a dependent
+    versions = defaultdict(list)                       # key -> [plugin] in load order
     for l in low:
+        if l in generated:
+            continue
         for k in recs[l]:
             versions[k].append(l)
     dependents = defaultdict(list)
     for l in low:
+        if l in generated:
+            continue
         for mname in info[l]["masters"]:
             if mname.lower() in pos:
                 dependents[mname.lower()].append(l)
@@ -413,9 +650,13 @@ def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), s
     hard_dependents = {mm: [d for d in ds if (d, mm) not in soft] for mm, ds in dependents.items()}
     needed = {x.lower() for x in needed}
     lua = {x.lower() for x in lua}
-    blocked = {x.lower() for x in no_candidates}
+    blocked = {x.lower() for x in no_candidates} | generated
 
     def why_not(l, gone):
+        if is_master_file(l):
+            return "a master (.esm) is never turned off"
+        if unreadable:
+            return f"{names[pos[unreadable[0].lower()]]} can't be read, so what needs it as a master is unknown"
         if l in blocked:
             return "this tool's own plugin"
         if l in needed or [d for d in hard_dependents.get(l, []) if d not in gone]:
@@ -425,16 +666,18 @@ def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), s
         return None
 
     def exact_check(l, gone):
-        """(itm, {other plugin: identical copies of its non-ITM records}) when l is redundant, else None."""
+        """(itm, {other plugin: identical copies of its non-ITM records}, {plugin: its ITM records that repeat
+        that plugin's version}) when l is redundant, else None."""
         own = recs[l]
         if not own:
             return None
-        itm, copies = 0, Counter()
+        itm, copies, prevs = 0, Counter(), Counter()
         for k, d in own.items():
             vs = [x for x in versions[k] if x not in gone]
             i = vs.index(l)
             if i > 0 and recs[vs[i - 1]][k] == d:
                 itm += 1
+                prevs[vs[i - 1]] += 1
                 continue
             same = [x for x in vs if x != l and recs[x][k] == d]
             if not same:
@@ -443,18 +686,28 @@ def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), s
                 return None                            # it wins this record; without it another version would
             for x in same:
                 copies[x] += 1
-        return itm, copies
+        return itm, copies, prevs
 
     def classify(l, gone):
         """(phase, entry) for a redundant plugin: phase 0 all ITM, 1 one plugin holds all its other records,
-        2 its records are spread over several plugins; None when it isn't redundant."""
+        2 its records are spread over several plugins (phase only orders the work; "covered" is a kind of
+        its own: no one plugin holds all its records); None when it isn't redundant."""
         r = exact_check(l, gone)
         if r is None:
             return None
-        itm, copies = r
+        itm, copies, prevs = r
         nonitm = len(recs[l]) - itm
+        # every plugin whose version of its records it repeats or copies (not counting a master's): covered when
+        # no one of them holds all of them
+        cover = Counter(copies)
+        for x, n in prevs.items():
+            if not is_master_file(x):
+                cover[x] += n
+        spread = len(cover) >= 2 and max(cover.values()) < len(recs[l])
         if copies:
-            keep, n = max(copies.items(), key=lambda kv: (kv[1], pos[kv[0]]))
+            # the plugin holding most of them; of equals the bigger (the combined one), then the later-loading
+            keep, n = max(copies.items(), key=lambda kv: (kv[1], not is_master_file(kv[0]), len(recs[kv[0]]),
+                                                          pos[kv[0]]))
             phase = 1 if n == nonitm else 2
         else:                                          # all ITM: the plugin whose versions it repeats most
             prev = Counter()
@@ -463,34 +716,60 @@ def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), s
                 prev[vs[vs.index(l) - 1]] += 1
             keep, _n = max(prev.items(), key=lambda kv: (kv[1], pos[kv[0]]))
             phase = 0
+        if spread:
+            keep, _n = max(cover.items(), key=lambda kv: (kv[1], len(recs[kv[0]]), pos[kv[0]]))
+            return phase, {"plugin": l, "keep": keep, "records": len(recs[l]), "itm": itm, "copies": dict(cover),
+                           "confidence": "high", "kind": "covered"}
         return phase, {"plugin": l, "keep": keep, "records": len(recs[l]), "itm": itm, "copies": dict(copies),
-                       "confidence": "high" if phase < 2 else "medium"}
+                       "confidence": "high", "kind": "exact"}
 
-    # one at a time, surest first (all-ITM, then contained in one plugin, then spread out); smaller and
-    # earlier-loading first within each: of two copies of each other the later one already wins and stays
-    exact, gone = [], set()
-    order = sorted((l for l in low if not why_not(l, set())), key=lambda l: (len(recs[l]), pos[l]))
+    def holds(big, small):
+        """big has every record of small, byte for byte, and more that is real content (not a record a master
+        already has just so: that is dirty data, not a combined mod)."""
+        if len(recs[big]) <= len(recs[small]) or any(recs[big].get(k) != d for k, d in recs[small].items()):
+            return False
+        return any(not any(is_master_file(x) and recs[x][k] == recs[big][k] for x in versions[k])
+                   for k in recs[big] if k not in recs[small])
+
+    # one at a time, surest first (all-ITM, then contained in one plugin, then spread out); smaller first, then
+    # later-loading, within each. A plugin holding every record of another candidate (a combined plugin, whose
+    # pieces load before it and so are "identical to the version before") waits until its pieces are decided:
+    # the pieces go and the combined plugin, now with records of its own, stays.
+    exact, covered, gone, master_itm, master_done = [], [], set(), [], set()
+    order = sorted((l for l in low if not why_not(l, set())), key=lambda l: (len(recs[l]), -pos[l]))
     while True:
         best = None
+        found = []
         for l in order:
-            if l in gone or why_not(l, gone):
+            if l in gone or l in master_done or why_not(l, gone):
                 continue
             c = classify(l, gone)
-            if c is None:
+            if c is not None:
+                found.append((l, c))
+        for l, c in found:
+            if any(x != l and holds(l, x) for x, _c in found):
                 continue
             # a plugin restating one that loads before it (an add-on's copy) goes before one whose content a
             # later plugin carries (the later one may be the add-on)
             rank = (c[0], pos[c[1]["keep"]] > pos[l])
             if best is None or rank < best[0]:
                 best = (rank, c[1])
-                if rank == (0, False):
-                    break
         if best is None:
             break
         e = best[1]
+        if is_master_file(e["keep"]):
+            master_done.add(e["plugin"])          # stays on: still counts for the other plugins
+            # only identical to a master's records (ITM): dirty data for --clean, not a plugin doubling another
+            # plugin. Never paired with the master, which is never turned off either way.
+            master_itm.append(e)
+            continue
         gone.add(e["plugin"])
         if not any(frozenset((e["plugin"], x)) in keep_both for x in [e["keep"]] + list(e["copies"])):
-            exact.append(e)
+            (covered if e["kind"] == "covered" else exact).append(e)
+
+    orphan_kept = []
+    orphan = find_orphans(low, recs, info, versions, gone, blocked, why_not, pos, keep_both, orphan_kept,
+                          lua_ids={x.lower() for x in lua_ids})
 
     # alternative versions of one mod
     co = Counter()
@@ -524,14 +803,40 @@ def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), s
         if da != db and PATCH_WORD_RE.search(names[pos[later]]) and not PATCH_WORD_RE.search(names[pos[other]]) \
                 and not any(versions[k][0] == later for k in recs[later]):
             continue                                    # "X - Patch for Y" adding nothing of its own: a patch on top
+        if is_master_file(a) or is_master_file(b):
+            continue                                    # a master is never one of two versions to choose between
         variant.append({"a": a, "b": b, "shared": shared, "same": same,
                         "blocked": {x: why_not(x, gone) for x in (a, b) if why_not(x, gone)}})
     variant.sort(key=lambda v: -v["same"] / max(1, min(len(recs[v["a"]]), len(recs[v["b"]]))))
-    return {"exact": exact, "variant": variant, "recs": recs, "info": info, "versions": versions,
-            "dependents": dependents, "soft": soft, "pos": pos, "names": dict(zip(low, names))}
+    return {"exact": exact, "covered": covered, "orphan": orphan, "orphan_kept": orphan_kept, "variant": variant,
+            "master_itm": master_itm, "recs": recs, "info": info,
+            "versions": versions,
+            "dependents": dependents, "soft": soft, "pos": pos, "names": dict(zip(low, names)),
+            "unreadable": unreadable}
 
 
 PATCH_WORD_RE = re.compile(r"(?i)(?:^|[^a-z])(patch|fix(?:es|ed)?|compat\w*|add-?on|tweaks?)(?:$|[^a-z])")
+
+
+def orphan_hint(res, l):
+    """Supporting evidence only, for the explanation (never a reason to turn anything off): a name shaped
+    "<mod> - Script Fix" says what the plugin patches; says whether a plugin of that name is active. "" when the
+    name doesn't look like a patch."""
+    name = res["names"][l]
+    stem_, sep, rest = os.path.splitext(name)[0].partition(" - ")
+    if not sep or not PATCH_WORD_RE.search(rest) or not stem_.strip():
+        return ""
+    norm = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
+    want = norm(stem_)
+    if len(want) < 5:
+        return ""
+    skip = {e["plugin"] for k in ("exact", "covered", "orphan", "master_itm") for e in res.get(k, ())}   # not the parent mod
+    for other, nm in res["names"].items():
+        if other != l and other not in skip and want in norm(os.path.splitext(nm)[0]) \
+                and not PATCH_WORD_RE.search(os.path.splitext(nm)[0]) and not nm.lower().endswith((".esm", ".omwgame")):
+            return (f"Its name says it patches '{stem_.strip()}'; {nm} is active, but nothing uses the records "
+                    f"this adds.")
+    return f"Looks like a patch for '{stem_.strip()}', which isn't installed (no active plugin has that name)."
 
 
 def _same_mod_name(a, b):

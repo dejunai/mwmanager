@@ -29,9 +29,10 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mwdialog_ourplugins as OUR  # noqa: E402
 from mwdialog_multipatch import MERGE_TAGS, NOT_A_MOD  # noqa: E402
 from mwdialog_redundant import (  # noqa: E402
-    OUR_PATCHES, lua_named_plugins, plugin_profile)
+    lua_named_plugins, plugin_profile)
 from mwdialog_state import read_merge_record  # noqa: E402
 from mwdialog_tes3 import FormatError, cell_key, cstr, first_sub, iter_records, iter_subs, read_plugin_bytes  # noqa: E402
 import mwdialog_paths as MP  # noqa: E402
@@ -109,11 +110,13 @@ def recommend(order, data_dir, game_dir, plan_size=PLAN_SIZE, log=None):
     log = log or (lambda *_a: None)
     rec = read_merge_record(game_dir)
     pos = {n.lower(): i for i, (n, _p) in enumerate(order)}
-    ours = {x.lower() for x in OUR_PATCHES}
+    ours = OUR.generated_lower(rec, names=[n for n, _p in order])        # generated plugins and recorded merges: never read, never an input
     profs = {}
     for i, (n, p) in enumerate(order, 1):
         if i % 100 == 0:
             log(f"  read {i}/{len(order)} plugins...")
+        if n.lower() in ours:
+            continue
         try:
             profs[n.lower()] = plugin_profile(p)
         except (OSError, FormatError) as e:
@@ -124,16 +127,17 @@ def recommend(order, data_dir, game_dir, plan_size=PLAN_SIZE, log=None):
             for m in pr["masters"]:
                 master_of[m.lower()].append(k)
     lua_names = lua_named_plugins(data_dir)
-    merges = {o.lower() for o in rec}
     left, cands = {}, []
     for n, _p in order:
         low, pr = n.lower(), profs.get(n.lower())
         why = None
-        if pr is None:
+        if low in ours:
+            why = "made by mwdialog_check"
+        elif pr is None:
             why = "could not be read"
         elif not low.endswith(".esp"):
             why = "master file"
-        elif low in ours or low in merges or low in NOT_A_MOD:
+        elif low in NOT_A_MOD:
             why = "made by mwdialog_check"
         elif master_of.get(low):
             why = f"{len(master_of[low])} plugin(s) list it as a master"
@@ -243,7 +247,7 @@ def recommend(order, data_dir, game_dir, plan_size=PLAN_SIZE, log=None):
     for i, g in enumerate(sorted(groups, key=lambda g: min(pos[n.lower()] for n in g["inputs"])), 1):
         inputs = sorted(g["inputs"], key=lambda n: pos[n.lower()])
         out.append({
-            "name": f"mwdialog_check Merge {i:02d} - {g['label']}.esp",
+            "name": OUR.merge_plan_name(i, g["label"]),
             "kind": g["kind"], "label": g["label"], "inputs": inputs, "replaces": inputs[-1],
             "size": sum(profs[n.lower()]["size"] for n in inputs),
             "new_game": any(fps[n.lower()]["interiors"] or fps[n.lower()]["exteriors"] for n in inputs),

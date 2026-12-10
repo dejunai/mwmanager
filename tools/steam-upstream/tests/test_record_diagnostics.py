@@ -8,7 +8,7 @@ from conftest import m, misc, plugin, rec, sub, z
 from mwdialog_pathgrid import pack_pgrd, parse_pgrd, repair_pathgrids
 
 
-def scan(tmp_path, *files):
+def scan(tmp_path, *files, dangling=False):
     report = m.Report()
     world = m.World(report)
     world.file_sizes = {}
@@ -17,7 +17,8 @@ def scan(tmp_path, *files):
         plugin(path, masters, records)
         world.load_plugin(path, name)
     world.check(None)
-    assert not report.fixes and not world.item_fixes
+    assert not report.fixes
+    assert all(fx.get("dangling") for fx in world.item_fixes) if dangling else not world.item_fixes
     return report.issues
 
 
@@ -96,13 +97,18 @@ def test_npc_checks_winning_typed_links_and_load_order(tmp_path):
                 + sub("ANAM", z("Removed faction")) + sub("NPCS", z("Missing spell")))
     final = [named("CLAS", "Late class"), named("FACT", "Removed faction", sub("DELE", bytes(4)))]
     issues = scan(tmp_path, ("Base.esm", defs + [stale_npc], []), ("NPCs.esp", [npc], []),
-                  ("Later.esp", final, []))
+                  ("Later.esp", final, []), dangling=True)
     links = [msg for _sev, p, label, _id, msg in issues if p == "NPCs.esp" and label == "NPC 'Example'"]
-    assert len(links) == 4
-    assert any("Late class" in msg and "loads too late" in msg and "Later.esp" in msg for msg in links)
-    assert any("Wrong race" in msg and "expected RACE" in msg for msg in links)
-    assert any("Removed faction" in msg and "deleted by 'Later.esp'" in msg for msg in links)
-    assert any("Missing spell" in msg and "no definition" in msg for msg in links)
+    assert len(links) == 1                 # what is there but loads too late
+    assert "Late class" in links[0] and "loads too late" in links[0] and "Later.esp" in links[0]
+    # What doesn't exist at all is the dangling-reference pass's (the Multipatch removes it, see test_dangling_refs)
+    gone = [(sev, msg) for sev, p, _label, _id, msg in issues if p == "NPCs.esp" and "doesn't exist" in msg]
+    assert len(gone) == 3
+    assert any(sev == "WARN" and "race 'Wrong race'" in msg and "is a MISC" in msg and "reported only" in msg
+               for sev, msg in gone)
+    assert any(sev == "ERROR" and "faction 'Removed faction'" in msg and "deleted by 'Later.esp'" in msg
+               for sev, msg in gone)
+    assert any(sev == "ERROR" and "spell 'Missing spell'" in msg for sev, msg in gone)
 
 
 def land(x, y, base, change_at=None):

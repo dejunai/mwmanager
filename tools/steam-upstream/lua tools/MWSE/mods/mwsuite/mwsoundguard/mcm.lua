@@ -1,7 +1,7 @@
 local this = {}
 
 function this.register(config, applySettings)
-    local template = mwse.mcm.createTemplate({ name = "mwsoundguard" })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Sound Guard" })
     template.onClose = function()
         mwse.saveConfig("mwsoundguard", config)
         if applySettings then applySettings() end

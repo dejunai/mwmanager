@@ -92,6 +92,8 @@ local elone = { id = "bk_a1_1_elone_to_Balmora", name = "Elone's Directions to B
 handlers.bookGetText({ book = elone })
 assert(#list == 3 and list[3].id == "bk_a1_1_elone_to_Balmora" and list[3].name == "Elone's Directions to Balmora",
     "a note is recorded when the scroll menu opens first")
+handlers.bookGetText({ book = { id = "note_other", name = "Other", type = 1, text = "Looked up by a mod." } })
+assert(#list == 3, "audit L6: another book's text asked for while the window stays open is not a read")
 handlers.uiActivatedMenuScroll({})
 assert(#list == 3, "the same note is not added twice")
 function tes3ui.findMenu() return nil end
@@ -224,6 +226,16 @@ addFails = true
 local kept = ref(owner)
 assert(interop.takeAsPaper(kept) == false and not kept.deleted and kept.itemData == "data" and #crimes == 2)
 addFails = false
+-- audit L5: a partial take leaves the books still in the world owned
+local owners = {}
+tes3.setOwner = function(o) owners[#owners + 1] = o end
+tes3.addItem = function(o) added[#added + 1] = o; o.itemData.requirement = nil; return 1 end
+sneaking, cfg.enabled = true, true
+local part = ref(owner)
+part.itemData = { requirement = 4 }
+assert(interop.takeAsPaper(part) == true and not part.deleted and part.stackSize == 1)
+assert(owners[1] and owners[1].reference == part and owners[1].owner == owner, "the rest stays owned")
+assert(owners[1].requiredRank == 4, "the world stack keeps the requirement read before the move")
 print("ok")
 """.replace("[[CORE]]", "[[" + CORE.as_posix() + "]]").replace("[[INTEROP]]", "[[" + INTEROP.as_posix() + "]]").replace("[[SUITE]]", "[[" + SUITE.as_posix() + "]]"))
 
@@ -323,7 +335,8 @@ local handlers, handlerList, textReads, quests, lastEvent = {}, {}, 0, {}, nil
 package.path = [[SUITE]] .. "/?.lua;" .. package.path
 event = {
     register = function(name, fn, opts)
-        local key = name .. (opts and opts.filter or "")
+        local f = opts and opts.filter
+        local key = name .. (type(f) == "table" and f.id or f or "")
         handlerList[key] = handlerList[key] or {}
         handlerList[key][#handlerList[key] + 1] = { fn = fn, priority = (opts and opts.priority) or 0 }
         table.sort(handlerList[key], function(a, b) return a.priority > b.priority end)
@@ -335,6 +348,11 @@ event = {
             end
             return result
         end
+    end,
+    unregister = function(name, fn, opts)
+        local f = opts and opts.filter
+        local list = handlerList[name .. (type(f) == "table" and f.id or f or "")] or {}
+        for i = #list, 1, -1 do if list[i].fn == fn then table.remove(list, i) end end
     end,
 }
 tes3 = {
@@ -361,6 +379,9 @@ local paper = require("plainpaper")
 event.register("bookGetText", function(e)
     quests[#quests + 1] = e.book and e.book.id
 end, { priority = 1000 })
+event.register("bookGetText", function(e)   -- a mod's handler for one note (Astral Pocket's Nelas note)
+    quests[#quests + 1] = "filtered:" .. e.book.id
+end, { filter = { id = "sc_scan" } })
 
 local function sheet(id, extra)
     local b = { objectType = tes3.objectType.book, type = tes3.bookType.scroll, id = id, name = id, text = "" }
@@ -376,7 +397,10 @@ local function arm(book, raw)
             if k == "text" then
                 textReads = textReads + 1
                 lastEvent = { book = t, loadOriginalText = function() return raw end }   -- the real event has no text
-                if handlers.bookGetText then handlers.bookGetText(lastEvent) end
+                -- MWSE runs handlers filtered on the book first, then unfiltered ones unless claimed
+                local own = handlers["bookGetText" .. t.id]
+                if own then own(lastEvent) end
+                if not lastEvent.claim and handlers.bookGetText then handlers.bookGetText(lastEvent) end
                 return lastEvent.text or raw
             end
         end,

@@ -138,10 +138,22 @@ def _upright(t):
     return n > 1e-9 and abs(nz) / n < STEEP
 
 
+_FACTS = {}                                     # id(triangles) -> (triangles, [(t, lowest z, highest z, upright)])
+
+
+def _facts(tris):
+    """Each triangle's height range and whether it is a wall: the same for every edge tested against it."""
+    got = _FACTS.get(id(tris))
+    if got is None or got[0] is not tris:
+        got = _FACTS[id(tris)] = (tris, [(t, min(v[2] for v in t), max(v[2] for v in t), _upright(t))
+                                         for t in tris])
+    return got[1]
+
+
 def _stands_on(tris, pt):
     """pt is on one of these floors (a dock, a deck, a road edge): the path walks on the thing, not into it."""
-    for t in tris:
-        if not _upright(t) and _inside(pt, t):
+    for t, _z1, _z2, upright in _facts(tris):
+        if not upright and _inside(pt, t):
             h = _height(t, pt[0], pt[1])
             if h is not None and abs(h - pt[2]) <= STEP:
                 return True
@@ -164,11 +176,10 @@ def blocks(built, p, q):
     lines = _lines(p, q)
     length = math.dist(p[:2], q[:2])
     samples = max(1, int(length // 16))
-    for t in tris:
-        tz1, tz2 = min(v[2] for v in t), max(v[2] for v in t)
+    for t, tz1, tz2, upright in _facts(tris):
         if tz2 <= lo or tz1 >= hi:
             continue
-        if _upright(t):
+        if upright:
             if any(_crosses(a, b, t) for a, b in lines):
                 return True
             continue
@@ -380,6 +391,7 @@ def repair_pathgrids(world, pathgrids, patched, tag_of, model_of, shapes, progre
     inputs are all unchanged is taken from it, the rest are worked out and added. The fourth thing given back
     is how many cells were taken from it."""
     records, fixed, left, reused = {}, [], [], 0
+    _FACTS.clear()
 
     @lru_cache(maxsize=128)
     def land_bytes(cell):

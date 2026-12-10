@@ -451,3 +451,15 @@ Behaviour changes:
 - The Play sort guard treats MWManager's ESM fixes as an early patch and checks the final generated patches
   separately. A plugin sorted between the early ESM fixes and Multipatch no longer triggers exit 6 for that position.
 - The upstream suite now includes mwmanagermenu. MWManager deploys one menu metadata file and keeps its bootstrap.
+
+## Conflict Tools sync to v0.99.1-beta, `a9c7f4f` (2026-12-08, Pacific)
+
+- Synced from the published release tag. The three later Lua changes and their tests and changelog entries are outside this pin.
+- MWManager registers its ESM fixes in the shared generated-plugin registry. Its pre-merge gate accepts errors with a specific pending repair, and the final gate requires zero errors.
+- Run upstream packaging tests in the Conflict Tools checkout, where `release.py` is present.
+
+## Conflict Tools sync to v0.99.3-beta, `4170b9e` (2026-12-09, Pacific)
+
+- Refreshed the shared Python files, snapshot tests, and Lua mirrors from the published tag.
+- MWManager Tidy extracts loose loading screens from mixed wrappers, keeps FOMOD declarations intact, and uses two-digit suffixes for splash name collisions.
+- MWManager's `--scriptfix-report` reads the selected game's saved order without switching profiles or writing to the game. It reports missing inputs using the upstream report writer and runs separately from write actions.

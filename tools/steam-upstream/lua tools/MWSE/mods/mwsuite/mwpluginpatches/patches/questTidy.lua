@@ -152,6 +152,8 @@ local function listed(el)
     end
 end
 
+local loggedPrune = false
+
 local function prune(menu)
     if not menu or not flag("questListHideEnabled") then return end
     if next(hiddenIds) == nil then return end
@@ -163,10 +165,21 @@ local function prune(menu)
     for i = 1, #kids do
         if listed(kids[i]) then doomed[#doomed + 1] = kids[i] end
     end
-    if #doomed == 0 then return end
-    for _, el in ipairs(doomed) do el:destroy() end
-    pane:updateLayout()
-    if scroll.widget then scroll.widget:contentsChanged() end
+    if #doomed > 0 then
+        for _, el in ipairs(doomed) do el:destroy() end
+        pane:updateLayout()
+        if scroll.widget then scroll.widget:contentsChanged() end
+        if not loggedPrune then
+            loggedPrune = true
+            logInfo("[mwpluginpatches] Quest tidy: %d quest(s) taken off the journal's quest list.", #doomed)
+        end
+    end
+end
+
+-- Smart Journal and Better Questlist rebuild or redo the quest list after the journal opens or a bookmark is
+-- clicked. A rebuild can reuse the rows and change only their contents.
+local function afterJournalUpdate(e)
+    prune(e.source)
 end
 
 local function afterListPicked(e)                -- Quests / Active / All bookmark clicked: the list is rebuilt
@@ -181,6 +194,7 @@ local BOOKMARKS = { "MenuJournal_button_bookmark_quests", "MenuJournal_button_bo
 local function onJournalOpened(e)
     local menu = e.element
     if e.newlyCreated then
+        if menu.registerAfter then menu:registerAfter("update", afterJournalUpdate) end
         for _, name in ipairs(BOOKMARKS) do
             local button = menu:findChild(tes3ui.registerID(name))
             if button then button:registerAfter("mouseClick", afterListPicked) end

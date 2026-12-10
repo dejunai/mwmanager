@@ -142,8 +142,12 @@ local function get(t, k)
 end
 
 local function call(obj, method)
-    if obj == nil or type(obj[method]) ~= "function" then return end
-    pcall(function() obj[method](obj) end)
+    if obj == nil then return end
+    -- the lookup is inside the pcall too: on a node of a cell that has unloaded it can raise
+    pcall(function()
+        local f = obj[method]
+        if type(f) == "function" then f(obj) end
+    end)
 end
 
 local function updateEffects(node)

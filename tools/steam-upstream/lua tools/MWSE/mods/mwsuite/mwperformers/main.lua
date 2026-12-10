@@ -37,6 +37,7 @@
     track a music mod starts at that moment. Combat music is left alone. No other mod's files are edited.
     By MW Conflict Tools Team.
 ]]
+local suiteScript = require("suitescript")
 
 local logInfo = require("suitelog").info
 
@@ -365,7 +366,7 @@ local quietBard                          -- safe handle, only while the dialogue
 local quietScript                        -- its script, while a scriptExecute filter skips it
 
 local function skipScriptFrame(ref)
-    local context = ref.context
+    local context = suiteScript.context(ref)
     if context and context.state ~= nil and context.positiononce ~= nil then context.state = 1 end
 end
 
@@ -702,7 +703,7 @@ end, { priority = 5000 })
 
 -- Mod Config menu ---------------------------------------------------------------------------------
 event.register(tes3.event.modConfigReady, function()
-    local template = mwse.mcm.createTemplate({ name = "One Band Per Inn" })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: One Band Per Inn" })
     template:saveOnClose(CONFIG_NAME, config)
     local page = template:createSideBarPage({
         label = "Settings",

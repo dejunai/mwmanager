@@ -12,13 +12,13 @@ local runner = require("mwconsole.user.runner")
 
 local user = {}
 
-user.OFF_MESSAGE = "User script commands are off. Turn them on in Mod Config > Console > Developer."
+user.OFF_MESSAGE = "User script commands are off. Turn them on in Mod Config > MW Suite: Console > Developer."
 user.WARNING = "Developer feature. User script commands run any Lua you write, with full access to the game and to "
     .. "files that MWSE can reach. A mistake can corrupt or break your saves, permanently change your character, or "
     .. "crash the game. Only run scripts you understand, and back up your saves first."
 user.CONSOLE_WARNING = {
     "mwconsole: user script commands are ON. They run any Lua you saved, with full access to the game.",
-    "Mistakes can break saves or crash the game; back up your saves. (Turn off in Mod Config > Console > Developer.)",
+    "Mistakes can break saves or crash the game; back up your saves. (Turn off in Mod Config > MW Suite: Console > Developer.)",
 }
 
 local loaded = {}           -- names registered from the store this session
@@ -214,7 +214,7 @@ local function clashCheck(p, name, override)
         local owner = registry.ownerOf(name) or "?"
         if override then
             if not config.userScripts.allowOverride then
-                p("overrides are off (Mod Config > Console > Developer)")
+                p("overrides are off (Mod Config > MW Suite: Console > Developer)")
                 return false
             end
             if owner == "user" then p(name .. " is already a user command") return false end

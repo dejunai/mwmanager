@@ -1,5 +1,5 @@
 --[[
-    Hangwatch settings for the shared "Guard & Hang Watch" MCM, which mwguard registers.
+    Hangwatch settings for the shared "MW Suite: Guard & Hang Watch" MCM, which mwguard registers.
     Hooks (config, applySettings, startMemCheck) are filled in by mwhangwatch.main when it loads.
 ]]
 local this = {}

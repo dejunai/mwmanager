@@ -290,3 +290,25 @@ def test_candidates_cover_same_named_files_renames_plugins_and_bug_reports(env):
             os.path.join("bugreports", "Signs.bugreport.txt"),
             os.path.join("Off", "converted", "Signs", "textures", "a.dds.repaired.sha256")}
     assert got == want
+
+
+def test_repair_records_in_off_are_put_back_but_not_counted_as_originals(env, capsys):
+    """An Off/.../x.repaired.sha256 the run rewrites is put back too, and reported on its own: the summary of
+    a 293-repair run said '495 original(s) put back' because each such record counted as an original."""
+    rec = env.root / "Off" / "converted" / "Signs" / "textures" / "sign.dds.repaired.sha256"
+    rec.parent.mkdir(parents=True)
+    rec.write_text("old hash\n")
+
+    def apply_folder(root, fixes, m, game_dir, plug, **kw):
+        rec.write_text("new hash\n")
+        return fake_apply_folder(root, fixes, m, game_dir, plug, **kw)
+
+    before = tree(env.root)
+    run_repairs(env, apply_folder)
+    capsys.readouterr()
+    assert vt.undo() == 0
+    assert tree(env.root) == before
+    out = " ".join(capsys.readouterr().out.split())            # the console wraps long lines
+    assert "this run's repair hashes taken out of 1 record(s) in Off (.repaired.sha256)." in out
+    restored = int(out.split("Asset repairs: ")[1].split(" original")[0])
+    assert restored == 3                         # sign.dds, ding.wav and Signs.esp: not the record

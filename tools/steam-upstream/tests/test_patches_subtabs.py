@@ -60,9 +60,16 @@ tes3 = {
 tes3ui = { registerID = function(s) return s end }
 mwse = {
     mcm = {
-        createTemplate = function()
+        createTemplate = function(name)
             local t = node()
-            t.createSideBarPage = function(_, data) return newPage(data) end
+            print("TEMPLATE|" .. name)
+            -- pages of any menu but the Patches one are keyed "<menu>/<page>", as labels repeat across menus
+            local prefix = name == "MW Suite: Plugin Patches" and "" or (name .. "/")
+            t.createSideBarPage = function(_, data)
+                local page = newPage({ label = prefix .. data.label })
+                page.label = data.label
+                return page
+            end
             return t
         end,
         createTableVariable = function(data) return data end,
@@ -135,6 +142,8 @@ for _, label in ipairs(order) do
             print("TAB|" .. label .. "|" .. b.text .. "|" .. table.concat(shown, " ; "))
         end
         for _, c in ipairs(page.cats) do assert(seen[c.label], "category under no tab: " .. c.label) end
+    elseif label:find("/", 1, true) then
+        print("CATS|" .. label .. "|" .. table.concat(visibleHeadings(page), " ; "))
     end
 end
 assert(#logs == 0, table.concat(logs, "\n"))
@@ -161,36 +170,45 @@ def parse(lines):
     return layout
 
 
-def test_every_patch_page_has_mod_tabs_with_general_first_and_the_rest_sorted():
+def test_every_patch_page_has_mod_tabs_sorted_and_no_general_tab():
     layout = parse(run_harness())
     assert set(layout) == {"Quests", "Startup", "Interface", "Gameplay", "Performance"}
     for page, tabs in layout.items():
         names = [name for name, _ in tabs]
-        if "General" in names:
-            assert names[0] == "General", page
-            names = names[1:]
+        assert "General" not in names, page
         assert names == sorted(names, key=lambda n: n.lower().removeprefix("the ")), page
         assert all(shown for _, shown in tabs), page
+
+
+def test_the_suites_own_fixes_are_in_the_suite_fixes_menu():
+    lines = run_harness()
+    assert [l for l in lines if l.startswith("TEMPLATE|")] == [
+        "TEMPLATE|MW Suite: Plugin Patches", "TEMPLATE|MW Suite: Suite Fixes"]
+    cats = {l.split("|")[1]: l.split("|")[2].split(" ; ") for l in lines if l.startswith("CATS|")}
+    assert cats["MW Suite: Suite Fixes/Gameplay"] == [
+        "Stuck Creatures: Out of the Ceiling", "Seated NPCs: Onto a Free Seat", "Scripted Items: Stack in Inventory",
+        "Potion Drinking Sound [Vanilla Drink]", "Empty Merchant Barter"]
+    assert cats["MW Suite: Suite Fixes/Quests"] == ["Quest Tidy (all quest plugins)"]
+    assert cats["MW Suite: Suite Fixes/Interface"] == ["Shrines: Cancel and Blessing Tooltips"]
 
 
 def test_each_category_sits_on_the_tab_of_the_mod_it_fixes():
     layout = parse(run_harness())
     flat = {page: {name: shown for name, shown in tabs} for page, tabs in layout.items()}
     quests = flat["Quests"]
-    assert [h.split(":")[0] for h in quests["Friends & Frens"]] == ["Friends & Frens"] * 3
-    assert quests["General"] == ["Quest Tidy (all quest plugins)"]
+    assert [h.split(":")[0] for h in quests["Friends & Frens"]] == ["Friends & Frens"] * 4
     assert len(quests["Quests for Clans and Vampire Legends"]) == 1
     interface = flat["Interface"]
     assert len(interface["UI Expansion"]) == 3
-    assert interface["General"] == ["Shrines: Cancel and Blessing Tooltips"]
+    assert len(interface["Companion Leveler"]) == 1
     gameplay = flat["Gameplay"]
-    assert set(gameplay["General"]) >= {"Stuck Creatures: Out of the Ceiling", "Empty Merchant Barter"}
+    assert len(gameplay["Robe-n-Hood"]) == 2 and len(gameplay["NPC Birthsigns"]) == 1
     assert len(gameplay["Immersive Travel"]) == 3
     assert len(gameplay["Graphic Herbalism"]) == 2
     assert "Fishing Rod" in " ".join(gameplay["Abot's Water Life"]) and len(gameplay["Abot's Water Life"]) == 1
     assert [h.split(" [")[0] for h in gameplay["More QuickLoot"]] == ["More QuickLoot: Empty Scripted Corpses"]
-    assert len(flat["Startup"]) == 5 and "General" not in flat["Startup"]
-    assert len(flat["Performance"]) == 4 and "General" not in flat["Performance"]
+    assert len(flat["Startup"]) == 5
+    assert len(flat["Performance"]) == 4
 
 
 def test_no_setting_was_added_or_removed_by_the_tabs():
@@ -205,5 +223,6 @@ def test_typo_fixes_has_its_own_page_after_quests_with_no_tab_row():
     lines = run_harness()
     order = [l for l in lines if l.startswith("ORDER|")][0].split("|")[1].split(",")
     assert order[order.index("Quests") + 1] == "Typos"
-    assert order == ["Patches", "Quests", "Typos", "Startup", "Interface", "Gameplay", "Performance"]
+    assert order == ["Patches", "Quests", "Typos", "Known Typos", "Startup", "Interface", "Gameplay", "Performance",
+                     "MW Suite: Suite Fixes/Gameplay", "MW Suite: Suite Fixes/Quests", "MW Suite: Suite Fixes/Interface"]
     assert "Typos" not in parse(lines)

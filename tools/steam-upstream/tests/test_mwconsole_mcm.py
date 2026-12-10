@@ -234,3 +234,28 @@ def test_the_toggle_keys_are_called_console_macros_not_quick_keys():
     assert 'createCategory("Console Macros")' in src and 'label = "Console Macros"' in src
     assert "Quick toggle keys" not in src
     assert 'variable = var(config.toggles, "on")' in src
+
+
+COMMAND_ROWS = r'''
+local registry = require("mwconsole.registry")
+registry.list = function()
+  return {
+    { name = "zeta", source = "Zeta Mod" },
+    { name = "Beta", source = "alpha mod", description = "does beta" },
+    { name = "alpha", source = "Zeta Mod", description = "does alpha" },
+    { name = "mine", source = "whatever", kind = "user" },
+    { name = "gamma", source = "alpha mod" },
+  }
+end
+local rows = mcm.commandRows()
+local out = {}
+for _, r in ipairs(rows) do out[#out + 1] = r.group .. "/" .. r.line end
+assert(table.concat(out, " ; ") ==
+  "alpha mod/Beta: does beta ; alpha mod/gamma ; Your scripts (user)/mine ; Zeta Mod/alpha: does alpha ; Zeta Mod/zeta",
+  table.concat(out, " ; "))
+'''
+
+
+def test_commands_page_rows_are_grouped_by_mod_then_by_command():
+    # the paged list starts a new header whenever the group changes, so one mod's rows must be next to each other
+    run_lua(COMMAND_ROWS)

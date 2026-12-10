@@ -231,6 +231,9 @@ def test_restore_unused_never_replaces_a_newer_file(df, tmp_path):
 
 
 def test_an_item_fix_backs_up_when_the_first_write_failed(df, monkeypatch):
+    # a Tamriel Data rename is edited in place (an item that exists nowhere is the Multipatch's, the mod unchanged)
+    lines = [f"tr_filler_{i}:T_Filler_{i}" for i in range(1200)] + ["gone_item:gold_001"]
+    (df.parent.parent / "Translation.txt").write_text("\n".join(lines) + "\n", encoding="cp1252")
     plugin(df / "Base.esm", [], [misc("gold_001")])
     npc = rec("NPC_", sub("NAME", z("guy")) + sub("NPCO", struct.pack("<i", 1) + b"gone_item".ljust(32, b"\0")))
     original = plugin(df / "Mod.esp", [("Base.esm", (df / "Base.esm").stat().st_size)], [npc, refs("gone_thing")])
@@ -244,7 +247,7 @@ def test_an_item_fix_backs_up_when_the_first_write_failed(df, monkeypatch):
     monkeypatch.setattr(m, "apply_plan", fails)
     monkeypatch.setattr(m.FixReview, "approve", lambda *_args: True)
     fix(df, ["Base.esm", "Mod.esp"])
-    assert (df / "Mod.esp").read_bytes() != original and kept(df.parent, original)
+    assert b"gone_item" not in (df / "Mod.esp").read_bytes() and kept(df.parent, original)
 
 
 def test_a_plan_is_not_applied_to_a_plugin_replaced_since_the_scan(df):

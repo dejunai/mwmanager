@@ -1,5 +1,5 @@
 --[[
-    mwconsole MCM ("Console (mwconsole)"). Buttons that open a window or act on the world follow the window
+    mwconsole MCM ("MW Suite: Console"). Buttons that open a window or act on the world follow the window
     rules: at the main menu they only say "Load a game first".
 ]]
 local config = require("mwconsole.config")
@@ -45,17 +45,25 @@ local function statusText()
     }, "\n")
 end
 
-local function commandList()
-    local lines = {}
+-- the Commands page's rows (suitelistpages): one per command, under the mod that adds it
+local function commandRows()
+    local rows = {}
     for _, e in ipairs(registry.list()) do
-        local tag = e.kind == "user" and " (user)" or (e.source ~= "mwconsole" and (" (" .. e.source .. ")") or "")
-        lines[#lines + 1] = string.format("%s%s: %s", e.name, tag, e.description or "")
+        local group = e.kind == "user" and "Your scripts (user)" or tostring(e.source or "mwconsole")
+        local desc = (e.description and e.description ~= "") and (": " .. e.description) or ""
+        rows[#rows + 1] = { group = group, line = tostring(e.name) .. desc, name = tostring(e.name) }
     end
-    return #lines > 0 and table.concat(lines, "\n") or "No commands yet (turn mwconsole on, then reopen this page)."
+    -- grouped by mod: the page starts a new header whenever the group changes, so rows of one mod must be together
+    table.sort(rows, function(a, b)
+        local ag, bg = a.group:lower(), b.group:lower()
+        if ag ~= bg then return ag < bg end
+        return a.name:lower() < b.name:lower()
+    end)
+    return rows
 end
 
 function mcm.build(main)
-    local template = mwse.mcm.createTemplate({ name = "Console (mwconsole)" })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Console" })
     template.onClose = function() config.save() end          -- not saveOnClose: config holds functions
     local apply = function() if main then main.apply() end end
 
@@ -312,8 +320,23 @@ function mcm.build(main)
             end)
         end })
 
-    local listPage = template:createPage({ label = "Commands" })
-    listPage:createInfo({ text = "", postCreate = function(self) self.elements.info.text = commandList() end })
+    local okList, listPages = pcall(require, "suitelistpages")
+    if okList then
+        listPages.createListPage(template, {
+            label = "Commands",
+            noun = "commands",
+            fresh = true,                -- other mods add commands while the game runs
+            read = function() return { rows = commandRows() } end,
+            stamp = function() return "live" end,
+            entries = function(data) return data.rows end,
+            summary = function(_, total, nMods)
+                return string.format("%d console command(s) from %d source(s), by the mod that adds them.", total, nMods)
+            end,
+            empty = "No commands yet (turn mwconsole on, then reopen this page).",
+        })
+    else
+        mwse.log("[mwconsole] the Commands page is unavailable: %s", tostring(listPages))
+    end
 
     -- Credits: the mods whose ideas mwconsole borrows (listed with their authors and pages)
     local CREDITS = {
@@ -346,7 +369,7 @@ end
 
 -- for tests and the MCM status line
 mcm.statusText = statusText
-mcm.commandList = commandList
+mcm.commandRows = commandRows
 mcm.console_ui = console_ui
 
 return mcm

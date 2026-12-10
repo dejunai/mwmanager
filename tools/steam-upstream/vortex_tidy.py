@@ -11,6 +11,13 @@ For each mod folder in Vortex's Morrowind staging folder (from Vortex's settings
     older layouts in it are migrated, below). An Off folder at the top of the staging folder is never touched.
   * Images at the root (.jpg, .png, .gif, .bmp, .webp) go to Screenshots\\, renamed "<mod name> - <file>";
     a mod's own Screenshots folder stays, and its pictures get the same prefix.
+  * Loading screens in an explicit loading-screen folder (Splash or Splashes, at the root or inside an archive
+    wrapper folder, up to two folders deep) are picked out before anything is filed as a screenshot or as extras:
+    each supported image (.tga .dds .bmp .png .jpg .jpeg) goes to Splash\\ with its path under that folder. An image
+    a FOMOD ModuleConfig.xml declares stays where it is. A name already taken in Splash\\ never loses its file: the
+    identical copy there is kept (the incoming one goes to Off\\<plugin>\\redundant splash sources\\), a different
+    custom screen gets a two-digit suffix (name_01.jpg). The asset check then makes each one a 24-bit TGA (see
+    mwdialog_assets.splash_tga), in the next plan. Real screenshots (images at the root, in Screenshots\\) stay as they are.
   * Documents at the root (readme.txt, changelog.md, manual.pdf...) go to Docs\\, renamed
     "<mod name> - <file name>", so they can't overwrite each other's readme.txt when deployed.
     Documents already in Docs\\ that don't say which mod they're from get the prefix too.
@@ -147,10 +154,13 @@ Copies of the plan as reviewed and as enacted go to <backups folder>\\tidy\\<run
     python vortex_tidy.py --apply              (do it)
     python vortex_tidy.py --undo               (put back everything the last --apply changed)
 """
+import filecmp
 import fnmatch
 import hashlib
+import xml.etree.ElementTree as ET
 import json
 import os
+from pathlib import Path
 import posixpath
 import re
 import shutil
@@ -184,6 +194,9 @@ SUPPORT_DIRS = {"mwse", "mge3", "shaders", "grass", "mcpatch"}
 OUR_DIRS = {"docs", "extras", "openmw", "off", "bugreports"}
 OPENMW_DIRS = {"scripts", "l10n", "playlists", "animations"}
 NORMAL_MAP = re.compile(r"_(n|nm|normal|nrm)$")
+SPLASH_DIRS = ("splash", "splashes")                                  # an explicit loading-screen folder
+SPLASH_EXT = (".tga", ".dds", ".bmp", ".png", ".jpg", ".jpeg")      # the same list as mwdialog_assets.SPLASH_IMAGE_EXTS
+SPLASH_MAX_DEPTH = 3                                                  # <wrapper>\[<wrapper>\]splash: folders below the mod
 
 
 def is_grass_plugin(path):
@@ -305,6 +318,74 @@ def _spelled(base, *names):
     for n in names:
         base = os.path.join(base, existing(base, n) if os.path.isdir(base) else n)
     return base
+
+
+def fomod_source_key(path):
+    return os.path.normpath(path).casefold()
+
+
+def fomod_uses(path, files, folders):
+    path = fomod_source_key(path)
+    return path in files or path in folders or (folders and any(str(p) in folders for p in Path(path).parents))
+
+
+def fomod_splash_sources(mod_dir):
+    """Installer files, folder sources and archive roots that must keep their relative layout."""
+    files, folders, keep = set(), set(), set()
+    relative = MP.relative_to(mod_dir)
+
+    def protect(path):
+        try:
+            entry = relative(path).split(os.sep)[0]
+        except ValueError:                           # source path on a different drive
+            return
+        if entry not in (".", ".."):
+            keep.add(fomod_source_key(os.path.join(mod_dir, entry)))
+
+    for base, dirs, _fns in os.walk(mod_dir):
+        depth = len(os.path.relpath(base, mod_dir).split(os.sep)) if base != mod_dir else 0
+        dirs[:] = [d for d in dirs if d.lower() != "off"] if depth < SPLASH_MAX_DEPTH else []
+        for d in dirs:
+            if d.lower() != "fomod":
+                continue
+            fdir = os.path.join(base, d)
+            for fn in os.listdir(fdir):
+                if fn.lower() != "moduleconfig.xml":
+                    continue
+                folders.add(fomod_source_key(fdir))
+                protect(fdir)
+                for node in ET.parse(os.path.join(fdir, fn)).iter():
+                    kind = node.tag.rsplit("}", 1)[-1].lower()
+                    attr = "path" if kind in ("image", "moduleimage") else "source"
+                    source = node.get(attr)
+                    if kind not in ("file", "folder", "image", "moduleimage") or source is None:
+                        continue
+                    path = os.path.normpath(os.path.join(base, source.replace("\\", os.sep).replace("/", os.sep)))
+                    (folders if kind == "folder" else files).add(fomod_source_key(path))
+                    protect(path)
+    return files, folders, keep
+
+
+def wrapped_splash_files(mod_dir, folder, declared=None):
+    """[(file, its path under the loading-screen folder)] for the loading screens in `folder` (a root entry of the
+    mod): every supported image under a folder named Splash or Splashes that is at most SPLASH_MAX_DEPTH folders below
+    the mod - the folder itself, or inside an archive wrapper - except FOMOD images and sources. Game, support and
+    our own folders, a FOMOD folder and Screenshots are not looked into (textures\\splash is a texture folder)."""
+    files, folders, _keep = fomod_splash_sources(mod_dir) if declared is None else declared
+
+    skip = (GAME_DIRS | SUPPORT_DIRS | OUR_DIRS | OPENMW_DIRS | {"fomod", "screenshots"}) - set(SPLASH_DIRS)
+    found = []
+    for base, dirs, _fns in os.walk(folder):
+        depth = len(os.path.relpath(base, mod_dir).split(os.sep))
+        if os.path.basename(base).lower() in SPLASH_DIRS:
+            for p in files_under(base):
+                if os.path.splitext(p)[1].lower() in SPLASH_EXT \
+                        and not fomod_uses(p, files, folders):
+                    found.append((p, os.path.relpath(p, base)))
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in sorted(dirs) if d.lower() not in skip] if depth < SPLASH_MAX_DEPTH else []
+    return found
 
 
 def free_path(path, taken):
@@ -514,10 +595,16 @@ def plan_mod(mod_dir):
     if "data files" in low or any(os.path.splitext(e)[1].lower() in GAME_ROOT_EXT for e in entries
                                   if os.path.isfile(os.path.join(mod_dir, e))):
         return "installs into the game folder (exe/dll/Data Files at its root)"
+    try:
+        fomod_sources = fomod_splash_sources(mod_dir)
+    except (OSError, ET.ParseError) as exc:
+        return f"FOMOD layout left alone: could not read ModuleConfig.xml ({exc})"
+    fomod_files, fomod_folders, fomod_entries = fomod_sources
+
     name = mod_name(os.path.basename(mod_dir))
     owner = OWNER[mod_dir] = OL.owner_name(mod_dir, fallback=name)      # <plugin> of Off\\<plugin>\\<reason>\\
     oms = openmw_only(mod_dir, entries)              # OpenMW-only (no MWSE Lua): omw2mwse converts it
-    if oms:
+    if oms and not fomod_entries:
         if CONVERTER["mode"] and CONVERTER["cmd"]:   # it lays the mod out itself, so nothing else moves now
             CONVERT[mod_dir] = oms
             return []
@@ -549,11 +636,48 @@ def plan_mod(mod_dir):
     moves, taken = [], set()
 
     def move(src, dst, why):
+        if fomod_uses(src, fomod_files, fomod_folders) or (
+                os.path.isdir(src) and fomod_source_key(src) in fomod_entries):
+            return
         dst = free_path(dst, taken)
         moves.append((src, dst, why))
 
     def named(fn):                                   # already says which mod it's from
         return has_prefix(fn) or fn.lower().startswith(name.lower())
+
+    splash_dir = os.path.join(mod_dir, existing(mod_dir, "Splash"))
+    splash_from = {}                                 # lowercased path in Splash\ -> the source a move of this plan puts there
+
+    def same_file(a, b):
+        try:
+            return os.path.getsize(a) == os.path.getsize(b) and filecmp.cmp(a, b, shallow=False)
+        except OSError:
+            return False
+
+    def move_splash(src, rel):
+        """A loading screen to Splash\\<rel>. The name is taken: an identical file there is kept and this copy goes to
+        Off (a retry reuses the target); a different one is a custom screen of its own and is never overwritten:
+        this one gets a two-digit suffix."""
+        base, ext = os.path.splitext(os.path.join(splash_dir, rel))
+        for n in range(100):
+            dst = base + ext if n == 0 else f"{base}_{n:02d}{ext}"
+            key = dst.lower()
+            if os.path.normcase(os.path.abspath(dst)) == os.path.normcase(os.path.abspath(src)):
+                return                                # already there
+            if key in splash_from or os.path.exists(dst):
+                if same_file(src, splash_from.get(key) or dst):
+                    off_dst = free_path(os.path.join(_spelled(off, owner, "redundant splash sources"), rel), taken)
+                    moves.append((src, off_dst, "loading screen already in Splash\\ (identical): kept there, "
+                                                "this copy -> Off\\<plugin>\\redundant splash sources\\"))
+                    return
+                continue
+            taken.add(key)
+            splash_from[key] = src
+            moves.append((src, dst, "loading screen -> Splash\\" if n == 0 else
+                          "loading screen -> Splash\\ (the name is taken by a different file: two-digit suffix)"))
+            return
+        moves.append((src, free_path(os.path.join(extras, "Splash", rel), taken),
+                      "loading screen (no free name in Splash\\) -> Extras"))
 
     def doc_dest(src, rel=None):
         fn = os.path.basename(src)
@@ -576,6 +700,8 @@ def plan_mod(mod_dir):
         src = os.path.join(mod_dir, e)
         el, ext = e.lower(), os.path.splitext(e)[1].lower()
         if os.path.isfile(src):
+            if fomod_source_key(src) in fomod_entries:
+                continue
             if el in VORTEX_FILES or ext in KEEP_FILE_EXT or (ext == ".toml" and el.endswith("-metadata.toml")) \
                     or el.endswith(".bugreport.txt"):          # our own bug reports stay at the root
                 continue
@@ -634,7 +760,19 @@ def plan_mod(mod_dir):
         if el in OPENMW_DIRS:
             move(src, os.path.join(openmw, e), "OpenMW-only folder")
             continue
-        inside = [p for p in files_under(src) if os.path.basename(p).lower() not in VORTEX_FILES]
+        if fomod_uses(src, fomod_files, fomod_folders):
+            continue
+        picked = wrapped_splash_files(mod_dir, src, fomod_sources)
+        for p, rel in picked:                       # before the screenshot / extras rules: it is game data
+            move_splash(p, rel)
+        if fomod_source_key(src) in fomod_entries:
+            continue                                # leave the installer and its remaining relative sources together
+        picked = {os.path.normcase(p) for p, _rel in picked}
+        inside = [p for p in files_under(src) if os.path.basename(p).lower() not in VORTEX_FILES
+                  and os.path.normcase(p) not in picked]
+        if picked and not inside:                   # nothing else in it: only the emptied folder is left
+            moves.append((src, None, "remove the emptied folder"))
+            continue
         named_for = el in plugins or el == name.lower() or el in DOC_DIR_NAMES
         all_docs = bool(inside) and all(is_doc(p) for p in inside)
         if named_for and any(is_doc(p) for p in inside) or all_docs:
@@ -2317,7 +2455,7 @@ def undo(force=False):
         for op in reversed(r["ops"]):
             if "omw_convert" in op and not undo_conversion(op, r["head"].get("staging"), cstate):
                 conv_failed.add(id(op))
-    restored, removed, afailed = _asset_undo(aplan, aops, force) if aops else (0, 0, [])
+    restored, removed, afailed, records = _asset_undo(aplan, aops, force) if aops else (0, 0, [], 0)
     keep_assets = bool(afailed)                       # every asset op stays for another try (putting back is idempotent)
     if not afailed:
         run_ids = []
@@ -2421,7 +2559,8 @@ def undo(force=False):
               f"{cstate['restored']} original(s) put back. Deploy in Vortex again.")
     if aops:
         print(f"Asset repairs: {restored} original(s) put back at their own path, {removed} file(s) the repairs made "
-              f"removed.")
+              f"removed" + (f"; this run's repair hashes taken out of {records} record(s) in Off (.repaired.sha256)."
+                            if records else "."))
     n_left = sum(len(r["ops"]) for r in out_runs)
     if n_left:
         print(f"{n_left} item(s) could not be put back (listed above); they stay in the journal "
@@ -2958,8 +3097,12 @@ def _put_back(path, bak, before, mtime_ns):
 def _asset_undo(plan, ops, force):
     """Put the asset originals back (after _asset_preflight): the files the run made go first, then each original
     goes back to its own path, then the folders the run made (if empty) and its short-path records. Returns
-    (originals put back, files removed, [paths that failed])."""
-    restored = removed = 0
+    (originals put back, files removed, [paths that failed], repair records): the repair records in Off
+    (.repaired.sha256, tidy dummies), which the run also changes, are counted on their own, not as originals."""
+    restored = removed = records = 0
+
+    def is_record(p):
+        return p.lower().endswith((".repaired.sha256", DUMMY_MARK))
     failed = []
     for e in plan.values():
         if not e["touched"] or e["orig"] is not None:
@@ -2972,7 +3115,10 @@ def _asset_undo(plan, ops, force):
             if e["state"] not in (cur, "?", None) and not force:
                 raise OSError("changed since the repairs made it")
             os.remove(_xp(p))
-            removed += 1
+            if is_record(p):
+                records += 1
+            else:
+                removed += 1
         except OSError as ex:
             print(f"  could not remove {p}: {ex}", file=sys.stderr)
             failed.append(p)
@@ -2985,7 +3131,10 @@ def _asset_undo(plan, ops, force):
             if _current(p) == before:
                 continue
             _put_back(p, bak, before, mt)
-            restored += 1
+            if is_record(p):
+                records += 1
+            else:
+                restored += 1
         except OSError as ex:
             print(f"  could not put back {p}: {ex}", file=sys.stderr)
             failed.append(p)
@@ -3012,7 +3161,7 @@ def _asset_undo(plan, ops, force):
         except Exception as ex:                       # the files are back; only the record is stale
             print(f"  (mwdialog_longpaths.json not updated: {ex}; mwdialog_check --longpaths-undo may list moves "
                   f"that are undone already)", file=sys.stderr)
-    return restored, removed, failed
+    return restored, removed, failed, records
 
 
 def _luafix():

@@ -14,8 +14,6 @@
     If TerminateProcess is turned off (skipDllTeardown) or fails, it falls back to ExitProcess(0), the old behaviour.
 ]]--
 
-local logInfo = require("suitelog").info
-
 local M = {}
 
 local ffi = require("ffi")
@@ -37,9 +35,10 @@ local function getConfig()
     return {}
 end
 
+-- the exit notice goes to MWSE.log (user, 2026-12-08), so the session's last line there says it ended cleanly
 local function log(config, fmt, ...)
     if config.logToMWSE ~= false then
-        logInfo(fmt, ...)
+        mwse.log(fmt, ...)
     end
 end
 

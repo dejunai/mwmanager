@@ -151,7 +151,10 @@ def test_auto_turns_off_and_undo_restores(tmp_path, capsys):
     assert "Small.esp" not in order(tmp_path)
     run(tmp_path, "--redundant-undo")
     assert order(tmp_path) == ["Morrowind.esm", "Small.esp", "Big.esp"]
-    assert not (tmp_path / m.REDUNDANT_RECORD).exists()
+    off, both = m.read_redundant(str(tmp_path))
+    assert off == {} and both == {frozenset(("small.esp", "big.esp"))}     # the undo is remembered as a keep
+    run(tmp_path, "--redundant-auto", "--no-interactive")
+    assert "Small.esp" in order(tmp_path)                    # not turned off again by itself
 
 
 def test_dry_run_turns_nothing_off(tmp_path):
@@ -248,7 +251,8 @@ def test_added_master_is_a_soft_dependency(tmp_path):
     names = ["Morrowind.esm", "Danae Vv.esp", "HulStop.esp"]
     assert find(df, names)["exact"] == []
     r = find(df, names, soft_masters={("hulstop.esp", "danae vv.esp")})
-    assert [e["plugin"] for e in r["exact"]] == ["danae vv.esp"]
+    assert r["exact"] == []                  # a pure ITM copy of Morrowind.esm: an ITM/clean matter, not a pair
+    assert [(e["plugin"], e["keep"]) for e in r["master_itm"]] == [("danae vv.esp", "morrowind.esm")]
     assert not m.added_master_in_use(os.path.join(df, "HulStop.esp"), "Danae Vv.esp")
 
 
@@ -263,9 +267,11 @@ def test_added_master_used_by_a_reference_stays_hard(tmp_path):
 def test_auto_turning_off_a_soft_master_takes_it_out_of_the_patch(tmp_path):
     import json
     df, paths = game(tmp_path, [BASE, ("Danae Vv.esp", [misc("a", 1)], MW, ""),
-                                ("HulStop.esp", [misc("hul", 1)], MW + [("Danae Vv.esp", 0)], "")])
+                                ("HulStop.esp", [misc("hul", 1), rec("CELL", sub("NAME", z("Hul Cell")) + sub("DATA", struct.pack("<Iii", 1, 0, 0)))],
+                                 MW + [("Danae Vv.esp", 0)], "")])
     (tmp_path / m.ADDED_MASTERS_RECORD).write_text(json.dumps({"HulStop.esp": {"Danae Vv.esp": "2026-11-07; why: content"}}))
     run(tmp_path, "--redundant-auto", "--no-interactive")
-    assert order(tmp_path) == ["Morrowind.esm", "HulStop.esp"]
-    assert m.read_header_masters(paths["hulstop.esp"]) == ["Morrowind.esm"]
-    assert m.read_added_masters(str(tmp_path)) == {}
+    # Danae Vv only repeats Morrowind.esm (ITM): reported as dirty data for --clean, never turned off as
+    # "redundant (keep Morrowind.esm)", so the soft master stays
+    assert order(tmp_path) == ["Morrowind.esm", "Danae Vv.esp", "HulStop.esp"]
+    assert m.read_header_masters(paths["hulstop.esp"]) == ["Morrowind.esm", "Danae Vv.esp"]

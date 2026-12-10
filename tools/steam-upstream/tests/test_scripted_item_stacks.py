@@ -15,7 +15,7 @@ package.loaded["suitelog"] = { info = function() end }
 package.loaded["mwpluginpatches.config"] = { enabled = true, scriptedItemStacksEnabled = true }
 removed, handlers, later = {}, {}, nil
 tes3 = { event = { loaded = "loaded", menuExit = "menuExit", activate = "activate" },
-  removeItemData = function(p) assert(p.force) table.insert(removed, p.itemData) end }
+  removeItemData = function(p) assert(p.force) table.insert(removed, p.itemData) return true end }
 tes3ui = { forcePlayerInventoryUpdate = function() end }
 timer = { delayOneFrame = function(f) later = f end }
 event = { register = function(n, f) handlers[n] = f end }
@@ -34,6 +34,12 @@ tes3.player = { object = { inventory = {
   { object = blade, variables = { worn } },
   { object = quest, variables = { qd } },
 } } }
+function tes3.player.object:hasItemEquipped(item, data)
+  for _, entry in pairs(self.equipment or {}) do
+    if entry.object == item and entry.itemData == data then return true end
+  end
+  return false
+end
 patch = assert(loadfile([[@@MOD@@/patches/scriptedItemStacks.lua]]))()
 assert(patch.init())
 """
@@ -67,5 +73,23 @@ local burned, fresh, temp = { timeLeft = 120, data = {} }, { timeLeft = 600, dat
 tes3.player.object.inventory = { { object = torch, variables = { burned, fresh } }, { object = vial, variables = { temp } } }
 handlers.loaded()
 assert(#removed == 1 and removed[1] == fresh, "only the full torch's empty data")
+print("ok")
+""")
+
+
+def test_the_item_data_of_a_worn_item_is_kept():
+    # removing it left the equipment slot pointing at freed data: the game crashed when the item was unequipped
+    run(r"""
+local same = { __eq = function(a,b) return a.native == b.native end }
+e1.native = 42
+setmetatable(e1, same)
+local equipmentData = setmetatable({native=42}, same)
+assert(e1 == equipmentData and not rawequal(e1, equipmentData))
+tes3.player.object.equipment = { { object = vial, itemData = equipmentData } }
+handlers.loaded()
+assert(#removed == 1 and removed[1] == e2, "the worn vial keeps its data")
+tes3.removeItemData = function() return false end
+tes3ui.forcePlayerInventoryUpdate = function() error("refresh after rejected removal") end
+assert(patch.scan() == 0, "failed removals do not count")
 print("ok")
 """)

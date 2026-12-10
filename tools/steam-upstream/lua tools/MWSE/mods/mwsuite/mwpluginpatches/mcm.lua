@@ -1,8 +1,12 @@
 local config = require("mwpluginpatches.config")
 local potionDrinkSound = require("mwpluginpatches.patches.potionDrinkSound")
 
-local template = mwse.mcm.createTemplate("Plugin Compatibility Patches")
+local template = mwse.mcm.createTemplate("MW Suite: Plugin Patches")
 template.onClose = function() config.save() end   -- not saveOnClose: config holds functions
+
+-- The suite's own fixes, not tied to another mod, get their own menu; their settings stay in this config.
+local fixes = mwse.mcm.createTemplate("MW Suite: Suite Fixes")
+fixes.onClose = function() config.save() end
 
 local page = template:createSideBarPage({
     label = "Patches",
@@ -10,7 +14,8 @@ local page = template:createSideBarPage({
 
 page:createOnOffButton({
     label = "Enabled",
-    description = "Master switch for patches on all tabs. Off: no patch is applied. Restart the game after changing this or turning any patch on or off.",
+    description = "Master switch for the patches on all pages of this menu and for the fixes in MW Suite: Suite Fixes. "
+        .. "Off: no patch and no fix is applied. Restart the game after changing this or turning any patch on or off.",
     variable = mwse.mcm.createTableVariable({ id = "enabled", table = config }),
 })
 
@@ -21,30 +26,46 @@ end
 page.sidebar:createInfo({
     label = "Before changing patches",
     text = "Each patch works with the mod named in its heading. On the Quests, Startup, Interface, Gameplay and "
-        .. "Performance pages, the tabs along the top pick the mod; General holds patches that are not tied to one mod. "
-        .. "The Typos page has the typo switch and lists every known typo fix, by mod.\n\n"
+        .. "Performance pages, the tabs along the top pick the mod. Fixes that are not tied to one mod are in "
+        .. "MW Suite: Suite Fixes. The Typos page has the typo switch; Known Typos lists every known typo fix, by mod.\n\n"
         .. "- Detected: the target mod was found.\n"
         .. "- Not detected: the target mod is missing or inactive.\n"
         .. "- Restart Morrowind after changing patch settings.",
 })
+
+-- New Patches: a new patch starts here, on the first page, until it is tested in game; then it moves to its page
+local newPatches = page:createCategory("New Patches")
 
 local function patchPage(label, description)
     return template:createSideBarPage({ label = label, description = description })
 end
 
 local quests = patchPage("Quests", "Dialogue, quest timing and starting equipment changes. Restart after changing settings.")
-local typos = patchPage("Typos", "Corrects misspelled dialogue and journal lines as the game shows them. The list "
-    .. "under the switch shows every known fix by mod, 100 to a page. Restart after changing settings.")
+local typos = patchPage("Typos", "Corrects misspelled dialogue and journal lines as the game shows them. Every "
+    .. "known fix is listed on the Known Typos page. Restart after changing settings.")
+local knownTypos = patchPage("Known Typos", "Every known typo fix, by mod, 100 to a page.")
 local setups = patchPage("Startup", "Automatic answers and startup message fixes. Restart after changing settings.")
 local interface = patchPage("Interface", "Changes to topics, indicators, menus and console output. Restart after changing settings.")
 local behavior = patchPage("Gameplay", "Harvesting, combat, followers and interactions. Restart after changing settings.")
 local performance = patchPage("Performance", "Reduces repeated work from other mods. Restart after changing settings.")
 
+local fixGameplay = fixes:createSideBarPage({ label = "Gameplay",
+    description = "The suite's own gameplay fixes, for any load order. Restart after changing settings." })
+fixGameplay:createOnOffButton({
+    label = "Enabled",
+    description = "The same master switch as on the Patches page of MW Suite: Plugin Patches. Off: no patch and no "
+        .. "fix in either menu is applied. Restart the game after changing this.",
+    variable = mwse.mcm.createTableVariable({ id = "enabled", table = config }),
+})
+local fixQuests = fixes:createSideBarPage({ label = "Quests",
+    description = "The suite's own quest fixes, for any quest plugin. Restart after changing settings." })
+local fixInterface = fixes:createSideBarPage({ label = "Interface",
+    description = "The suite's own menu fixes. Restart after changing settings." })
+
 -- SUB TABS
 -- Each patch page shows a row of tabs, one per mod its patches fix, so a patch is found under the mod it belongs to.
--- "General" comes first and holds patches that serve no single mod. Only what is shown changes: every category keeps
--- its own settings, and a mod that is not installed keeps its tab, just as its patches were always listed.
-local GENERAL_TAB = "General"
+-- Only what is shown changes: every category keeps its own settings, and a mod that is not installed keeps its tab,
+-- just as its patches were always listed.
 local TAB_ROW_CHARACTERS = 40           -- tabs share a row until their names add up to this many characters
 local tabbedPages = {}                  -- page -> { order = { tab names }, groups = { tab name -> categories } }
 local pickedTab = {}                    -- page label -> the tab shown last, kept until the game closes
@@ -75,10 +96,7 @@ local function showSubTabs(page)
 
     local names = {}
     for _, name in ipairs(info.order) do names[#names + 1] = name end
-    table.sort(names, function(a, b)
-        if a == GENERAL_TAB or b == GENERAL_TAB then return a == GENERAL_TAB and b ~= GENERAL_TAB end
-        return tabSortKey(a) < tabSortKey(b)
-    end)
+    table.sort(names, function(a, b) return tabSortKey(a) < tabSortKey(b) end)
 
     local function setShown(tab, shown)
         for _, category in ipairs(info.groups[tab]) do
@@ -208,6 +226,19 @@ fnfCliffCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "jiubCliffRacersEnabled", table = config }),
 })
 
+local fnfJournalCategory = subTab(quests, "Friends & Frens", string.format("Friends & Frens: Jiub's Journal Entry%s",
+    getStatusText(config.isFriendsAndFrensActive())))
+
+fnfJournalCategory:createYesNoButton({
+    label = string.format("Friends & Frens: Jiub's journal entry says he joined%s",
+        getStatusText(config.isFriendsAndFrensActive())),
+    description = "Jiub's quest stays at its first entry (\"I was told Jiub was looking for me in Seyda Neen...\") "
+        .. "until the cliff racer hunt is done. Once he has joined you, the journal shows that he travels with "
+        .. "you and hates cliff racers instead. The quest stage is not changed; the text is swapped as the journal "
+        .. "is drawn, like a typo fix. Friends & Frens' files are not edited. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "jiubJoinedJournalEnabled", table = config }),
+})
+
 -- SECTION 2: THE LOST HEIR
 local lostHeirCategory = subTab(quests, "The Lost Heir", string.format("The Lost Heir: Delayer%s", getStatusText(config.isLostHeirActive())))
 
@@ -248,7 +279,7 @@ diseasesRestoredCategory:createOnOffButton({
 })
 
 -- Stuck creatures: out of the ceiling
-local stuckCreatureCategory = subTab(behavior, "General", "Stuck Creatures: Out of the Ceiling")
+local stuckCreatureCategory = fixGameplay:createCategory("Stuck Creatures: Out of the Ceiling")
 
 stuckCreatureCategory:createYesNoButton({
     label = "Stuck creatures: out of the ceiling",
@@ -363,7 +394,7 @@ mcaSittersCategory:createYesNoButton({
 })
 
 -- Seated NPCs: onto a free seat
-local posedSittersCategory = subTab(behavior, "General", "Seated NPCs: Onto a Free Seat")
+local posedSittersCategory = fixGameplay:createCategory("Seated NPCs: Onto a Free Seat")
 posedSittersCategory:createOnOffButton({
     label = "Move seated NPCs off thin air",
     description = "An NPC with its own animation (Animated Morrowind's hand-placed sitters, for example) whose pose "
@@ -405,7 +436,7 @@ mabrCategory:createYesNoButton({
 })
 
 -- SECTION 11: QUEST TIDY
-local questTidyCategory = subTab(quests, "General", "Quest Tidy (all quest plugins)")
+local questTidyCategory = fixQuests:createCategory("Quest Tidy (all quest plugins)")
 
 questTidyCategory:createYesNoButton({
     label = "Hide Finished Quests' Topics",
@@ -427,7 +458,7 @@ questTidyCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "questListHideEnabled", table = config }),
 })
 
--- TYPOS: its own page (the setting is unchanged); the known fixes are listed under it
+-- TYPOS: its own page (the setting is unchanged); the known fixes are listed on the next page
 local typoCategory = typos:createCategory("Typo Fixes (all plugins)")
 
 typoCategory:createYesNoButton({
@@ -440,7 +471,7 @@ typoCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "textFixesEnabled", table = config }),
 })
 
--- The list under the switch: every fix in typos.txt and the user's file, grouped by plugin then topic, 100 to a
+-- The Known Typos page: every fix in typos.txt and the user's file, grouped by plugin then topic, 100 to a
 -- page. Nothing is read until the page is opened (suitelistpages), and the parse is kept until a file changes.
 local function typoModule()
     local ok, mod = pcall(require, "mwpluginpatches.patches.textFixes")
@@ -459,8 +490,8 @@ end
 local okTypoList, typoListPages = pcall(require, "suitelistpages")
 if okTypoList then
     local okAdd, errAdd = pcall(typoListPages.createListPage, template, {
-        page = typos,
-        label = "Typos",
+        page = knownTypos,
+        label = "Known Typos",
         noun = "typo fixes",
         note = "Known typo fixes, by mod: the suite's typos.txt and your own mwpluginpatches_typos.txt.",
         read = function()
@@ -517,18 +548,6 @@ shipyardsDoorCategory:createOnOffButton({
         .. "is gone (journal 90), so the door leads into the real tomb again. No mod's files are edited. "
         .. "Restart after changing this setting.",
     variable = mwse.mcm.createTableVariable({ id = "shipyardsTombDoorEnabled", table = config }),
-})
-
-local commandHandOffCategory = subTab(quests, "Command Spells", "Command Spells: Quest Hand-Off")
-commandHandOffCategory:createOnOffButton({
-    label = "Keep a commanded actor a script took over where it is",
-    description = "When Command Humanoid or Command Creature ends, the game sends the actor back to where the "
-        .. "command found it. A quest that commands someone and then gives them to a script (Shipyards of "
-        .. "Vvardenfell's Scroll of Lost Souls: Lalaine is left with her kidnapper in a tomb) then loses them: she "
-        .. "turned up back home. With this on, an actor whose AI a script changed while commanded stays where it "
-        .. "stood, doing what the script told it. A command no script touched ends as usual. "
-        .. "Restart after changing this setting.",
-    variable = mwse.mcm.createTableVariable({ id = "commandHandOffEnabled", table = config }),
 })
 
 -- SECTION 12: TRAINER LOG
@@ -752,6 +771,39 @@ rnhCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "robenHoodHelmetsEnabled", table = config }),
 })
 
+local rnhCompanionsCategory = subTab(behavior, "Robe-n-Hood", "Robe-n-Hood: Companions Left Alone")
+
+rnhCompanionsCategory:createYesNoButton({
+    label = "Robe-n-Hood: leaves companions alone",
+    description = "Robe-n-Hood puts hoods and weather hats on NPCs and deletes a helmet it takes for one of its own. "
+        .. "It means to spare followers but misses one that isn't following right then, so a hood you gave a "
+        .. "companion disappeared. With this on, Robe-n-Hood skips every NPC whose 'companion' is 1; everyone else "
+        .. "is handled as before. Its files are not edited. Does nothing without Robe-n-Hood. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "robenHoodCompanionsEnabled", table = config }),
+})
+
+local npcBirthsignsCategory = subTab(behavior, "NPC Birthsigns", string.format("NPC Birthsigns: Script Instance Guard%s",
+    getStatusText(config.isNpcBirthsignsInstalled())))
+
+npcBirthsignsCategory:createYesNoButton({
+    label = string.format("NPC Birthsigns: no crash on an NPC whose script isn't attached%s",
+        getStatusText(config.isNpcBirthsignsInstalled())),
+    description = "NPC Birthsigns reads the 'companion' variable of an NPC you activate. When that NPC's script "
+        .. "has no instance yet (a clone another mod is still setting up, or stale data in a save), the game "
+        .. "crashes. With this on, NPC Birthsigns skips that one activation; every other activation runs as "
+        .. "before. Its files are not edited. Off unless NPC Birthsigns is installed. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "npcBirthsignsContextGuardEnabled", table = config }),
+})
+
+newPatches:createYesNoButton({
+    label = "Item transfers: guard general unequip listeners",
+    description = "Taking an item a companion or other actor is wearing (UI Expansion's take, More QuickLoot) "
+        .. "unequips it first, and the unequip event can carry item data that has already been moved. A mod that "
+        .. "reads it can crash the game. This guard clears item data for later general listeners during a "
+        .. "wrapped transfer. Item-filtered listeners run earlier. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "transferUnequipGuardEnabled", table = config }),
+})
+
 local hiddenRobeArmorCategory = subTab(behavior, "Hidden Robe Armor", "Hidden Robe Armor: All Pauldron Parts")
 hiddenRobeArmorCategory:createOnOffButton({
     label = "Hide every part of a pauldron or bracer under a robe",
@@ -764,7 +816,7 @@ hiddenRobeArmorCategory:createOnOffButton({
     variable = mwse.mcm.createTableVariable({ id = "hiddenRobeArmorPartsEnabled", table = config }),
 })
 
-local scriptedItemStacksCategory = subTab(behavior, "General", "Scripted Items: Stack in Inventory")
+local scriptedItemStacksCategory = fixGameplay:createCategory("Scripted Items: Stack in Inventory")
 scriptedItemStacksCategory:createOnOffButton({
     label = "Stack carried items whose script keeps nothing",
     description = "An item with a script carries its own data, and items with data never stack (Bitter and "
@@ -790,7 +842,7 @@ itBubbleCategory:createYesNoButton({
 
 -- Potion drinking sound: gulp samples, or the game's Drink sound
 local potionDrinkStatus = potionDrinkSound.hasGulpSamples() and " [Gulp samples detected]" or " [Vanilla Drink]"
-local potionDrinkCategory = subTab(behavior, "General", "Potion Drinking Sound" .. potionDrinkStatus)
+local potionDrinkCategory = fixGameplay:createCategory("Potion Drinking Sound" .. potionDrinkStatus)
 
 potionDrinkCategory:createYesNoButton({
     label = "Play a Gulp When Drinking a Potion",
@@ -807,7 +859,7 @@ potionDrinkCategory:createYesNoButton({
 })
 
 -- Hide Barter when the speaker has no gold and nothing to sell
-local emptyBarterCategory = subTab(behavior, "General", "Empty Merchant Barter")
+local emptyBarterCategory = fixGameplay:createCategory("Empty Merchant Barter")
 
 emptyBarterCategory:createYesNoButton({
     label = "Hide Barter When the Merchant Has Nothing to Trade",
@@ -1092,6 +1144,20 @@ kegDripCategory:createSlider({
     variable = mwse.mcm.createTableVariable({ id = "kegDripIntervalSeconds", table = config }),
 })
 
+local companionLevelerCategory = subTab(interface, "Companion Leveler", string.format("Companion Leveler: Innate Abilities%s",
+    getStatusText(config.isCompanionLevelerInstalled())))
+
+companionLevelerCategory:createYesNoButton({
+    label = string.format("Companion Leveler: show innate abilities and powers%s",
+        getStatusText(config.isCompanionLevelerInstalled())),
+    description = "Companion Leveler's Ability List shows only the class abilities it teaches, so a companion "
+        .. "whose own record already carries powers and abilities shows none there. With this on, the list also "
+        .. "shows the companion's own abilities and powers under an \"Innate\" heading, for every companion. "
+        .. "They are listed only: they can't be forgotten from that menu. Companion Leveler's files are not "
+        .. "edited. Off unless Companion Leveler is installed. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "companionLevelerInnateEnabled", table = config }),
+})
+
 local essentialCategory = subTab(interface, "Essential Indicators", string.format("Essential Indicators: Prophecy Warning%s",
     getStatusText(config.isEssentialIndicatorsInstalled())))
 
@@ -1295,7 +1361,7 @@ keepThisCategory:createYesNoButton({
 })
 
 -- Shrines: cancel and blessing tooltips
-local shrineMenusCategory = subTab(interface, "General", "Shrines: Cancel and Blessing Tooltips")
+local shrineMenusCategory = fixInterface:createCategory("Shrines: Cancel and Blessing Tooltips")
 shrineMenusCategory:createOnOffButton({
     label = "Cancel and tooltips on every shrine's blessing box",
     description = "Any shrine's \"What blessing do you ask for?\" box (shrines added by mods too) gets a Cancel "
@@ -1377,3 +1443,4 @@ template:createExclusionsPage({
 })
 
 template:register()
+fixes:register()

@@ -18,14 +18,17 @@ def inventory(item):
 
 def test_fix_applies_without_asking_and_keeps_only_an_old_keep_answer(df, monkeypatch, capsys):
     """No prompts (user, 2026-12-03): each change is applied with one line saying what and why. A change answered
-    "keep" in an earlier version is still left alone; --discard-fix-answers forgets those."""
+    "keep" in an earlier version is still left alone; --discard-fix-answers forgets those. An inventory item that
+    exists nowhere is the Multipatch's to remove (2026-12-07): listed, not asked, and the mod is not changed."""
     monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked a question"))
     p = df / "Mod.esp"
     original = plugin(p, [], [inventory("missing_item")])
     answers = df.parent / m.FIX_ANSWERS_FILE
     fix(df, [p.name], "--only", p.name)
-    assert b"missing_item" not in p.read_bytes() and not answers.exists()
-    assert "Fix - Mod.esp" in capsys.readouterr().out
+    assert p.read_bytes() == original and not answers.exists()
+    out = capsys.readouterr().out
+    assert "References to records that don't exist: the Multipatch removes them" in out
+    assert "inventory item 'missing_item' doesn't exist" in out and "by hand" not in out
 
     review = m.FixReview(m.argparse.Namespace(data_dir=str(df), dry_run=False))
     issue, action = "NPC_ owner: inventory names missing_item", "drop it"
@@ -37,7 +40,7 @@ def test_fix_applies_without_asking_and_keeps_only_an_old_keep_answer(df, monkey
     assert "answered keep before" in capsys.readouterr().out
     assert m.main([str(df), "--no-vortex", "--discard-fix-answers"]) == 0
     assert not answers.exists()
-    assert p.read_bytes() != original
+    assert p.read_bytes() == original
 
 
 @pytest.mark.parametrize("mode", ["--fix", "--full"])
@@ -66,7 +69,8 @@ def test_dry_run_does_not_prompt_or_change_any_files(df, tmp_path, monkeypatch, 
                  "--csv", str(df.parent / "report.csv")])
     assert rc in (0, 1)
     assert snapshot() == before
-    assert "Fix - Mod.esp" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "inventory item 'missing_item' doesn't exist" in out and "Left for you to fix by hand" not in out
 
 
 def test_result_script_scans_commands_and_preserves_quoted_semicolons():
@@ -131,8 +135,12 @@ def test_full_applies_a_content_fix_without_asking(df, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("asked a question"))
     assert m.main([str(df), "--full", "--yes", "--no-vortex", "--no-sounds", "--no-doubled",
                    "--no-redundant", "--no-mlox-rules", "--no-content-order"]) == 0
-    assert b"missing_item" not in p.read_bytes()
-    assert capsys.readouterr().out.count("Fix - Mod.esp") == 1           # said once across both passes
+    assert b"missing_item" in p.read_bytes()                            # the mod is not changed
+    mp = [b for _o, t, _f, b in m.iter_records(m.read_plugin_bytes(str(df / m.MULTI_PATCH_NAME))) if t == "NPC_"]
+    assert len(mp) == 1 and b"missing_item" not in mp[0]                # the Multipatch's override drops it
+    out = capsys.readouterr().out
+    assert "by the Multipatch, later in this run" in out and "run --multipatch" not in out
+    assert "1 dangling reference(s) fixed (removed or redirected) in 1 record(s); 0 report-only" in out
 
 
 def test_master_dialogue_fix_goes_through_the_patch_without_asking(df, monkeypatch, capsys):

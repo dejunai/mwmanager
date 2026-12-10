@@ -18,7 +18,7 @@ from mwdialog_backup import (  # noqa: E402
 from mwdialog_tes3 import (  # noqa: E402
     MW_ERRORS, safe_write_bytes)
 import mwdialog_paths as MP  # noqa: E402
-from mwdialog_patchfile import PATCH_NAME as ESM_FIXES_PATCH  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
 print = MT.printer()  # noqa: A001
 
 
@@ -90,6 +90,11 @@ def read_load_order(args):
     names = ini_game_files(ini)
     if getattr(args, "dry_run", False):              # a dry run changes nothing: Morrowind.ini's list, not saved
         return names
+    if names and load_order_file_exists(args):       # there but empty or unreadable, and its backup too
+        print(f"REFUSED: {LOAD_ORDER_FILE} is there but lists no plugins, and its backup has none either (damaged?). "
+              f"It is not rebuilt from Morrowind.ini, which can be stale or cut off. Put a good copy back, or delete "
+              f"{LOAD_ORDER_FILE} and its backup to start again from Morrowind.ini.", file=sys.stderr)
+        raise SystemExit(2)
     write_load_order(game_dir, names, "made from Morrowind.ini")
     print(f"Created {LOAD_ORDER_FILE} from Morrowind.ini's [Game Files] ({len(names)} plugins). From now on this "
           f"file is the load order; Morrowind.ini only gets it when --play starts the game.", file=sys.stderr)
@@ -486,7 +491,7 @@ def interleaved_in_patches(data_dir, order, changed, ours):
     after the masters, before the first .esp), so the patch block starts at the first of the others (Multipatch and
     the patches that load with it). No such patch in the load order: nothing to be mixed into, []."""
     pos = {n.lower(): i for i, n in enumerate(order)}
-    mine = [(i, n) for i, n in enumerate(order) if n.lower() in ours and n.lower() != ESM_FIXES_PATCH.lower()]
+    mine = [(i, n) for i, n in enumerate(order) if n.lower() in ours and n.lower() not in OUR.EARLY_LOWER]
     if not mine:
         return []
     first_i, first_name = mine[0]

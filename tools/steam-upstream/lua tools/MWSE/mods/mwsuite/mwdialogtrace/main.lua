@@ -629,7 +629,7 @@ local function saveConfig()
 end
 
 local function onModConfigReady()
-    local template = mwse.mcm.createTemplate({ name = "mwdialogtrace", config = config })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Dialogue Trace", config = config })
     template.onClose = function() saveConfig() end
     local page = template:createSideBarPage({
         label = "Settings",

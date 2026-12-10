@@ -148,7 +148,7 @@ tes3ui = { getPalette = function(p) return p end }
 assert(loadfile("MAIN"))()
 local readsAtLoad = reads
 handlers.modConfigReady()
-assert(registered == "mwscriptfix", tostring(registered))
+assert(registered == "MW Suite: Script Fix", tostring(registered))
 assert(reads == readsAtLoad, "building the menu does not read the file")
 local p
 for _, q in ipairs(pages) do if q.label == "Conditionals" then p = q end end
@@ -351,7 +351,7 @@ def test_page_is_registered_with_suitelistpages():
     assert 'pcall(require, "suitelistpages")' in src
     assert 'configName = "mwconditionals_data"' in src
     assert 'label = "Conditionals"' in src
-    assert 'name = "mwscriptfix"' in src
+    assert 'name = "MW Suite: Script Fix"' in src
     assert src.index("createListPage") < src.rindex("template:register()")
     assert "entries = collectConditionalEntries" in src
     assert 'add("Reported", data.reported)' in src

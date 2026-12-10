@@ -3,11 +3,12 @@
 and when nobody can answer it says why and what it did."""
 import builtins
 import io
+import struct
 import sys
 
 import pytest
 
-from conftest import fold, m, misc
+from conftest import fold, m, misc, rec, sub, z
 from test_redundant import game, order, run, write, BASE, MW
 from test_full_redundant import full_args, steps, SPEC, staged  # noqa: F401  (fixture)
 
@@ -64,13 +65,14 @@ def test_no_interactive_says_so(tmp_path, capsys, monkeypatch):
     assert "Not asking: --no-interactive was given. Reporting only" in capsys.readouterr().out
 
 
-def test_medium_confidence_groups_are_asked_too(tmp_path, monkeypatch):
-    """Spread.esp's records are copies spread over two plugins (medium): never auto, but asked."""
+def test_spread_copies_are_covered_high_confidence_and_auto(tmp_path, monkeypatch):
+    """Spread.esp's records are copies spread over two plugins ("covered"): high confidence, so --redundant-auto
+    turns it off without asking (it used to be a medium-confidence question)."""
     game(tmp_path, [BASE, ("Spread.esp", [misc("a", 7), misc("b", 8)], MW, ""),
                     ("One.esp", [misc("a", 7), misc("x", 1)], MW, ""), ("Two.esp", [misc("b", 8), misc("y", 1)], MW, "")])
-    asked = console(monkeypatch, ["o"])
+    asked = console(monkeypatch, [])
     run(tmp_path, "--redundant-auto")
-    assert len(asked) == 1 and "[medium] Spread.esp" in asked[0]
+    assert asked == []
     assert "Spread.esp" not in order(tmp_path)
 
 
@@ -85,11 +87,31 @@ def test_answered_pairs_are_skipped_with_a_note(tmp_path, monkeypatch, capsys):
     assert asked == [] and "Already answered, not asked again (keep both" in fold(out) and "Big.esp + Small.esp" in fold(out)
 
 
+def cell_of(name, refs):
+    """A cell placing `refs`: a plugin with one does something nothing else must use (never an unused-records orphan)."""
+    body = sub("NAME", z(name)) + sub("DATA", struct.pack("<Iii", 1, 0, 0))
+    for n, r in enumerate(refs, 1):
+        body += sub("FRMR", struct.pack("<I", n)) + sub("NAME", z(r)) + sub("DATA", b"\0" * 24)
+    return rec("CELL", body)
+
+
 def test_q_stops_asking(tmp_path, monkeypatch):
-    game(tmp_path, [BASE, ("Itm1.esp", [misc("a", 1)], MW, ""), ("Itm2.esp", [misc("b", 1)], MW, "")])
+    # Mod.esp places its own objects in a cell of its own, so it isn't a plugin that adds only unused records
+    game(tmp_path, [BASE, ("Mod.esp", [misc("x", 5), misc("y", 5), cell_of("Mod Cell", ["x", "y"])], MW, ""),
+                    ("Itm1.esp", [misc("a", 1), misc("x", 5)], MW, ""), ("Itm2.esp", [misc("b", 1), misc("y", 5)], MW, "")])
     asked = console(monkeypatch, ["q"])
     run(tmp_path, "--redundant")
-    assert len(asked) == 1 and order(tmp_path) == ["Morrowind.esm", "Itm1.esp", "Itm2.esp"]
+    assert len(asked) == 1 and order(tmp_path) == ["Morrowind.esm", "Mod.esp", "Itm1.esp", "Itm2.esp"]
+
+
+def test_master_itm_plugins_are_not_asked(tmp_path, monkeypatch, capsys):
+    # Itm1/Itm2 only repeat Morrowind.esm: reported as ITM (a --clean matter), not asked as a pair with the master
+    game(tmp_path, [BASE, ("Itm1.esp", [misc("a", 1)], MW, ""), ("Itm2.esp", [misc("b", 1)], MW, "")])
+    asked = console(monkeypatch, [])
+    run(tmp_path, "--redundant")
+    out = fold(capsys.readouterr().out)
+    assert asked == [] and order(tmp_path) == ["Morrowind.esm", "Itm1.esp", "Itm2.esp"]
+    assert "identical to Morrowind.esm (ITM); left on" in out and "keep Morrowind.esm" not in out
 
 
 def test_end_of_input_is_no_answer(monkeypatch):

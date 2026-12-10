@@ -134,6 +134,8 @@ for _, n in ipairs({ "MenuJournal_button_bookmark_quests", "MenuJournal_button_b
   buttons[n] = b
 end
 local menu = {}
+local menuUpdate
+function menu:registerAfter(ev, fn) if ev == "update" then menuUpdate = fn end end
 function menu:findChild(id)
   if id == "MenuJournal_topicscroll" then return scroll end
   return buttons[id]
@@ -188,6 +190,17 @@ check(pane.layouts > 0 and changed > 0, "the list is laid out again")
 lists_now()
 open(false)
 check(texts() == "0001 > Two|0002 > Other|Late", "off again when the journal opens")
+-- another journal mod rebuilds the list after ours ran: the next journal update takes it off again
+check(menuUpdate, "the journal's update is hooked")
+lists_now()
+menuUpdate({ source = menu })
+check(texts() == "0001 > Two|0002 > Other|Late", "off again after a rebuild " .. texts())
+pane.children[2].text = "Note to X: X's Story"
+menuUpdate({ source = menu })
+check(texts() == "0001 > Two|Late", "same-size rebuild of a later row is detected " .. texts())
+local layouts = pane.layouts
+menuUpdate({ source = menu })
+check(pane.layouts == layouts, "an unchanged list is left alone")
 
 -- a reload and a cell change keep it, even when the reference is gone (deleted)
 fire("loaded")

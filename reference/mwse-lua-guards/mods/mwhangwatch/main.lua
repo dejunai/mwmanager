@@ -34,7 +34,7 @@
                    Off until it is turned on in the Mod Config menu; once on,
                    it works even with the rest of the watch turned off.
 
-    Settings:      Mod Config menu -> Guard & Hang Watch (shared with mwguard):
+    Settings:      Mod Config menu -> "MW Suite: Guard & Hang Watch" (shared with mwguard):
                    turn the whole watch on or off, turn audio watching on or
                    off, set how many sound lines are written per second, and
                    turn the memory warning on or off and set its level.
@@ -913,7 +913,7 @@ startMemCheck()
 event.register(tes3.event.loaded, startMemCheck)
 
 
--- Settings for the shared "Guard & Hang Watch" MCM (registered by mwguard).
+-- Settings for the shared "MW Suite: Guard & Hang Watch" MCM (registered by mwguard).
 local hooks = include("mwhangwatch.mcm")
 if hooks then
     hooks.config = config

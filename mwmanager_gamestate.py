@@ -44,6 +44,20 @@ def _move(source: Path, target: Path) -> None:
     shutil.move(str(source), str(target))
 
 
+def _owner(manager_dir: Path) -> str | None:
+    try:
+        return json.loads((manager_dir / OWNER).read_text(encoding="utf-8")).get("game_dir")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def read_only_state_dir(manager_dir, game_dir) -> Path:
+    """Find a game's saved state without changing the active profile."""
+    root = Path(manager_dir)
+    owner = _owner(root)
+    return root / STATES / _folder(game_dir) if owner and _key(owner) != _key(game_dir) else root
+
+
 def use_game(manager_dir, game_dir) -> str | None:
     """Make the decisions in `manager_dir` the ones for `game_dir`. Returns a line saying what moved, or None."""
     manager_dir = Path(manager_dir)
@@ -51,10 +65,7 @@ def use_game(manager_dir, game_dir) -> str | None:
     if not (Path(game_dir) / "Morrowind.exe").is_file() or _key(game_dir).startswith(temp + os.sep):
         return None              # not an install (a test's or a scratch folder): leaves every game's state alone
     owner_path = manager_dir / OWNER
-    try:
-        owner = json.loads(owner_path.read_text(encoding="utf-8")).get("game_dir")
-    except (OSError, ValueError, AttributeError):
-        owner = None
+    owner = _owner(manager_dir)
     if owner and _key(owner) == _key(game_dir):
         return None
     message = None

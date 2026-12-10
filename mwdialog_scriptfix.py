@@ -37,14 +37,15 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_paths as MP  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
 from mwdialog_tes3 import (  # noqa: E402
     cstr, dec, enc, first_sub, iter_records, iter_subs, pack_sub, read_header_masters, read_plugin_bytes,
     write_plugin_bytes)
 
-SCRIPTFIX_NAME = "mwdialog_check - MWScriptFix.esp"
+SCRIPTFIX_NAME = OUR.SCRIPTFIX_NAME
 DATA_JSON = "mwscriptfix_data.json"                  # Data Files\MWSE\config\, read by mwsuite.mwscriptfix
 REPORT_FILE = "mwdialog_scriptfix_report.txt"
-OLD_NAME, OLD_DATA = "mwdialog_check - MWSoundFix.esp", "mwsoundfix_data.json"   # before the rename
+OLD_NAME, OLD_DATA = OUR.OLD_SCRIPTFIX_NAME, "mwsoundfix_data.json"   # before the rename
 EPOCH = "MWSF_Epoch"
 MIN_ONESHOT = 0.10                                  # seconds: the shortest replay interval written
 PLAYS = ("playloopsound3dvp", "playloopsound3d", "playsound3dvp", "playsound3d", "playsoundvp", "playsound")
@@ -440,7 +441,7 @@ def script_owners(plugins):
     another one, where an implicit target is not its own object."""
     script_of, started = {}, set()
     for name, path in plugins:
-        if name.lower() in (SCRIPTFIX_NAME.lower(), OLD_NAME.lower()):
+        if OUR.is_patch_name(name):          # our own patches (this one among them) are never input
             continue
         for _off, tag, flags, body in iter_records(read_plugin_bytes(path)):
             if tag in ("SCPT", "INFO"):
@@ -559,7 +560,7 @@ def winning_scripts(plugins):
     """{script id lower: (plugin name, raw record, source text)} of the scripts that win, our patch left out."""
     out = {}
     for name, path in plugins:
-        if name.lower() in (SCRIPTFIX_NAME.lower(), OLD_NAME.lower()):
+        if OUR.is_patch_name(name):          # our own patches (this one among them) are never input
             continue
         for _off, tag, flags, body in iter_records(read_plugin_bytes(path)):
             if tag != "SCPT":
@@ -742,7 +743,7 @@ def conditional_counts(conditionals):
     return len(fixed), len(reported), len(left)
 
 
-def write_report(game_dir, patched, skipped, mode, dry_run, conditionals=None):
+def write_report(game_dir, patched, skipped, mode, dry_run, conditionals=None, inputs=()):
     """The text report: rewritten scripts, scripts left as they are and (conditionals: build's Conditionals data)
     the elseif cases, the report-only ones included. A dry run (--scriptfix-report) writes it to the cache, never
     the game folder."""
@@ -754,6 +755,8 @@ def write_report(game_dir, patched, skipped, mode, dry_run, conditionals=None):
              "(still guarded by mwsoundguard).",
              f"; conditionals: {nf} fixed, {nr} reported (elseif after endif: report-only), {nl} left as they are.",
              "", "REWRITTEN"]
+    if inputs:
+        lines[1:1] = ["; " + entry for entry in inputs]
     for sid, info in sorted(patched.items(), key=lambda kv: (kv[1]["owner"].lower(), kv[0])):
         what = "; ".join(f"{g['kind']} {', '.join(g['sounds'])}" + (f" on {g['ref']}" if g["ref"] else "")
                          for g in info["groups"])
@@ -774,6 +777,7 @@ def write_report(game_dir, patched, skipped, mode, dry_run, conditionals=None):
             for e in entries:
                 where = ("line " if len(e["lines"]) == 1 else "lines ") + ", ".join(str(n) for n in e["lines"])
                 lines.append(f"  {e['plugin']}\t{e['script']}\t{where}: {e['why']}")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return path
@@ -802,7 +806,8 @@ def _load_order_with(args, add):
     cur = read_load_order(args) or []
     rest = [n for n in cur if n.lower() not in (SCRIPTFIX_NAME.lower(), OLD_NAME.lower())]
     if add:
-        at = next((i for i, n in enumerate(rest) if n.lower() == "mwdialog_check multipatch.esp"), len(rest))
+        after = {x.lower() for x in OUR.tail_after(SCRIPTFIX_NAME)}        # the patches that load after this one
+        at = next((i for i, n in enumerate(rest) if n.lower() in after), len(rest))
         new = rest[:at] + [SCRIPTFIX_NAME] + rest[at:]
     else:
         new = rest
@@ -813,20 +818,30 @@ def _load_order_with(args, add):
     return False
 
 
-def run_scriptfix(args, plugins, bsas, standalone=True):
+def run_scriptfix(args, plugins, bsas, standalone=True, input_issues=()):
     """--scriptfix (and the --fix step). Returns an exit code: 0 done, 1 nothing to do / skipped, 2 failed."""
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     print("\n" + "=" * 70 + "\nSCRIPT FIXES (--scriptfix)\n" + "=" * 70)
-    if args.dry_run:
+    report_only = getattr(args, "scriptfix_report", False)
+    if args.dry_run and not report_only:
         print("  Dry run: recompilation, report, and patch deferred.")
         return 0
+    mode = getattr(args, "scriptfix_loop_mode", None) or "flag"
+    inputs = []
+    if report_only:
+        inputs = [f"{len(plugins)} plugin(s) scanned."] + list(input_issues)
+        if not plugins:
+            print("  No plugins could be scanned.", file=sys.stderr)
+            print(f"  Full report: {write_report(game_dir, {}, {}, mode, True, inputs=inputs)}")
+            return 2
+        if input_issues:
+            inputs.insert(0, "Incomplete input. Review the diagnostics before relying on this report.")
     exe = MP.find_mwrecompile(game_dir, getattr(args, "mwrecompile", None))
     if not exe:
         print("  MWRecompile.exe not found (tools\\MWRecompile\\, --mwrecompile, or MWRECOMPILE): skipped.")
         return 2 if standalone else 1
-    mode = getattr(args, "scriptfix_loop_mode", None) or "flag"
-    dry = bool(args.dry_run or getattr(args, "scriptfix_report", False))
+    dry = bool(report_only)
     sf_t0 = time.time()
     try:
         conditionals = []
@@ -834,13 +849,14 @@ def run_scriptfix(args, plugins, bsas, standalone=True):
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as e:
         print(f"  NOT built: {e}")
         return 2
-    report = write_report(game_dir, patched, skipped, mode, dry, conditionals)
+    report = write_report(game_dir, patched, skipped, mode, dry, conditionals, inputs=inputs)
     nf, nr, nl = conditional_counts(conditionals)
     print(f"  {len(patched)} script(s) rewritten, {len(skipped)} left as they are; conditionals: {nf} fixed, "
           f"{nr} reported, {nl} left (report: {os.path.basename(report)})")
     if dry:
         print("  Dry run: nothing installed.")
         print(f"[{int(time.time() - sf_t0)}s] Script-fix patch: report only")
+        print(f"  Full report: {report}")
         return 0
     path = os.path.join(data_dir, SCRIPTFIX_NAME)
     data_path = os.path.join(data_dir, "MWSE", "config", DATA_JSON)

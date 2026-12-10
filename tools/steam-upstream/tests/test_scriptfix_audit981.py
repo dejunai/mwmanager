@@ -2,14 +2,15 @@
 chain still open is labeled unclosed, a report-only run shows the conditionals, and a scan that finds nothing
 still writes mwconditionals_data.json (zero counts)."""
 import json
+import os
 import subprocess
 import types
 
 import pytest
 
 import mwdialog_scriptfix as SF  # noqa: E402
-from conftest import plugin, rec, sub, z  # noqa: F401
-from test_scriptfix_build import EXE, scpt, soun
+from conftest import m, plugin, rec, sub, z  # noqa: F401
+from test_scriptfix_build import DANGLE, EXE, scpt, soun
 
 # a sound guard (the sound rule gives up on it: "'elseif' without 'if'" inside the while) and an elseif that opens
 # a conditional in the while body (elseif_open rewrites it)
@@ -92,7 +93,7 @@ def test_a_report_only_run_lists_and_counts_the_conditionals(tmp_path, monkeypat
     monkeypatch.setattr(SF, "build", fake_build)
     args = types.SimpleNamespace(data_dir=str(data), ini=None, dry_run=False, scriptfix_report=True,
                                  scriptfix_loop_mode="flag", mwrecompile=None)
-    assert SF.run_scriptfix(args, [], []) == 0
+    assert SF.run_scriptfix(args, [("Demo.esp", "unused")], []) == 0
     out = capsys.readouterr().out
     assert "0 script(s) rewritten, 0 left as they are; conditionals: 1 fixed, 1 reported, 0 left" in out
     report = (tmp_path / SF.REPORT_FILE).read_text(encoding="utf-8")
@@ -100,6 +101,78 @@ def test_a_report_only_run_lists_and_counts_the_conditionals(tmp_path, monkeypat
     assert "CONDITIONALS REPORTED (report-only, never rewritten)\n  a.esp\tDangleScript\tlines 6, 9: " in report
     assert "CONDITIONALS FIXED\n  a.esp\tOpenScript\tline 3: " in report
     assert not (data / "MWSE" / "config" / SF.CONDITIONALS_DATA).exists()    # report-only: nothing in the game
+
+
+
+@pytest.mark.parametrize("order_problem", ["split", "cutoff"])
+@pytest.mark.parametrize("flags", [["--scriptfix-report"], ["--soundfix-report", "--dry-run"]])
+def test_report_preserves_the_load_order(tmp_path, monkeypatch, capsys, order_problem, flags):
+    import mwdialog_loadorder as LO
+
+    game = tmp_path / "Game"
+    data = game / "Data Files"
+    data.mkdir(parents=True)
+    for i, name in enumerate(("A.esp", "B.esp", "C.esp")):
+        path = data / name
+        plugin(path, [], [scpt("DangleScript", DANGLE)] if i == 0 else [])
+        stamp = 1_600_000_000 + i * 100
+        os.utime(path, (stamp, stamp))
+    ini = game / "Morrowind.ini"
+    (game / "Morrowind.exe").touch()
+    cache = tmp_path / "cache"
+    monkeypatch.setenv(SF.MP.CACHE_DIR_ENV, str(cache))
+    monkeypatch.setattr(SF.MP, "find_mwrecompile", lambda *a: "MWRecompile.exe")
+    order = game / m.LOAD_ORDER_FILE
+    if order_problem == "split":
+        ini.write_text("[Game Files]\nGameFile0=A.esp\nGameFile1=B.esp\nGameFile2=C.esp\n")
+        order.write_text("A.esp\nB.esp\nC.esp\n")
+        (game / m.RULES_FILE).write_text("[Exact]\nA.esp\nC.esp\n")
+        assert m.split_exact_groups(types.SimpleNamespace(data_dir=str(data), ini=str(ini), plugins=None,
+                                                          openmw_cfg=None))
+    else:
+        ini.write_text("[Game Files]\nGameFile0=A.esp\nGameFile1=B.esp\nGameFile2=C.es\n")
+        monkeypatch.setattr(LO, "INI_SECTION_LIMIT", 100)
+        assert m.truncated_game_files(types.SimpleNamespace(data_dir=str(data), ini=str(ini)))[:2] == (
+            "C.es", "C.esp")
+
+    def snapshot():
+        return {p.relative_to(game): (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in game.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    assert m.main([str(data), "--ini", str(ini), "--no-vortex", "--no-archive-lookup", *flags]) == 0
+    assert snapshot() == before
+    report, = cache.rglob(SF.REPORT_FILE)
+    assert "DangleScript" in report.read_text(encoding="utf-8")
+    output = capsys.readouterr()
+    assert "Full report:" in output.out
+    assert ("plugin list is cut off" in output.err) == (order_problem == "cutoff")
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_scriptfix_report_marks_missing_plugins(tmp_path, monkeypatch, capsys, present):
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    names = ["Missing.esp"]
+    if present:
+        plugin(data / "Found.esp", [], [])
+        names.append("Found.esp")
+    monkeypatch.setattr(SF.MP, "find_mwrecompile", lambda *a: "unused.exe")
+    assert m.main([str(data), "--scriptfix-report", "--plugins", *names]) == (0 if present else 2)
+    report = (tmp_path / SF.REPORT_FILE).read_text(encoding="utf-8")
+    assert "Missing.esp" in report
+    assert f"{int(present)} plugin(s) scanned" in report
+    assert "Missing.esp" in capsys.readouterr().err
+
+
+def test_scriptfix_report_refuses_a_write_action(tmp_path, capsys):
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    with pytest.raises(SystemExit) as caught:
+        m.main([str(data), "--scriptfix-report", "--full"])
+    assert caught.value.code == 2
+    assert "run separately: --full" in capsys.readouterr().err
+    assert not (tmp_path / SF.REPORT_FILE).exists()
 
 
 def test_an_empty_scan_writes_zero_counts_instead_of_deleting(tmp_path):

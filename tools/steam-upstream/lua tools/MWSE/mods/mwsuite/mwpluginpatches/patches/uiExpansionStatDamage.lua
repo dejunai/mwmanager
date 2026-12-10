@@ -9,8 +9,10 @@ any difference between the stat and its base that the listed spells don't accoun
 local this = {}
 
 local LAST = -1000                              -- the element's help: after UI Expansion's handler (priority 0)
-local NEGATIVE = tes3ui.getPalette and tes3ui.getPalette("negative_color")
-local POSITIVE = tes3ui.getPalette and tes3ui.getPalette("positive_color")
+-- negative_color and positive_color read flat grey (0.5) in game though Morrowind.ini sets them (traced
+-- 2026-12-08); health_color and header_color load, with the same defaults (200,60,30 and 223,201,159)
+local function negative() return tes3ui.getPalette("health_color") end
+local function positive() return tes3ui.getPalette("header_color") end
 
 local SKILL_ROWS = { MenuStat_misc_layout = true, MenuStat_minor_layout = true, MenuStat_major_layout = true }
 local ATTRIBUTES = { "agility", "endurance", "intellegence", "luck", "personality", "speed", "strength", "willpower" }
@@ -48,7 +50,7 @@ function this.addDamage(tooltip, stat)
     row.borderTop = 4
     row:createLabel({ text = missing < 0 and "Damaged" or "Other" })
     local amount = row:createLabel({ text = string.format("%+d", missing) })
-    amount.color = missing < 0 and NEGATIVE or POSITIVE
+    amount.color = missing < 0 and negative() or positive()
     amount.borderLeft = 2
     amount.absolutePosAlignX = 1.0
     block.visible = true

@@ -18,6 +18,7 @@ pytestmark = pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not a
 SCRIPT = r"""
 local handlers, stopped, speaker = {}, 0, nil
 local function flt(opts) return opts and opts.filter end
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = {
   register = function(name, fn, opts)
     handlers[name] = handlers[name] or {}; table.insert(handlers[name], { fn = fn, filter = flt(opts) })
@@ -130,6 +131,7 @@ def test_bards_hold_their_lute_and_are_quiet_in_dialogue(enabled):
 CELL_SCRIPT = r"""
 local handlers, filtered = {}, {}
 local function key(opts) return opts and opts.filter end
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = {
   register = function(name, fn, opts)
     if key(opts) then
@@ -252,6 +254,7 @@ ANIM_SCRIPT = r"""
 -- an event system with priorities, as MWSE has: higher first, then the order registered
 local handlers = {}
 local seq = 0
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = {
   register = function(name, fn, opts)
     seq = seq + 1
@@ -561,6 +564,7 @@ print("ok")
 
 KNOWN_SCRIPT = r"""
 local handlers, logged, lines = {}, {}, {}
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = { register = function(name, fn) handlers[name] = handlers[name] or {}; table.insert(handlers[name], fn) end,
           unregister = function() end, isRegistered = function() return false end }
 local function fire(name, e) for _, fn in ipairs(handlers[name] or {}) do fn(e or {}) end end
@@ -610,6 +614,7 @@ def test_a_listed_performer_who_is_not_there_is_logged_once():
 
 BOB_MUSIC_SCRIPT = r"""
 local handlers, timers, streamed = {}, {}, {}
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = {
   register = function(name, fn, opts)
     handlers[name] = handlers[name] or {}; table.insert(handlers[name], { fn = fn, priority = opts and opts.priority or 0 })

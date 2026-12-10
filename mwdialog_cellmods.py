@@ -14,6 +14,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_text as MT  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
 from mwdialog_tes3 import (  # noqa: E402
     FormatError, ITEM_TAGS, cstr, first_sub, iter_records, read_plugin_bytes)
 from mwdialog_records import height_at, land_heights  # noqa: E402
@@ -122,7 +123,7 @@ def _still_like(sid, seen, standing, x, y, z, model_of, tol):
 
 
 def float_items(ref_hist, land_v, deps, tag_of, tol=FLOAT_TOLERANCE, ours=frozenset(), esm_only=frozenset(),
-                model_of=None):
+                model_of=None, item_tags=FLOAT_ITEM_TAGS):
     """What write_float_data lists: cell key ("name" / "#x,y") -> {(id, x, y, z): (plugin, why)} for loose items
     whose final version sits on something changed by a plugin the item's plugin doesn't know about: a static,
     container or activator within reach below it moved, rescaled or deleted, or, outside, the land under it
@@ -138,7 +139,9 @@ def float_items(ref_hist, land_v, deps, tag_of, tol=FLOAT_TOLERANCE, ours=frozen
     put it, and a support (or the land) counts as gone from under it only when it moved differently from the item
     itself - an item a patch carried along with its support, or one on land raised or lowered with it, still rests.
     A deleted support doesn't count while an equal one (the same object or model, scale and height: the copy a
-    doubled-object deletion keeps) is still under the item. model_of: object id -> model, for that."""
+    doubled-object deletion keeps) is still under the item. model_of: object id -> model, for that.
+    item_tags: the record types judged (default the loose items); a static judged as an item is still a support for
+    the others, never for itself."""
     model_of = model_of or {}
     lands = {g: sorted(v, key=lambda t: t[0]) for g, v in land_v.items() if len(v) > 1}
     heights = {}
@@ -155,10 +158,10 @@ def float_items(ref_hist, land_v, deps, tag_of, tol=FLOAT_TOLERANCE, ours=frozen
             vs.sort(key=lambda t: t[0])
             oid = next((v[2] for v in vs if v[2]), "")
             tag = tag_of.get(oid.lower())
-            if tag in FLOAT_ITEM_TAGS:
+            if tag in item_tags:
                 if not vs[-1][5] and vs[-1][3]:
                     items.append((oid, vs[-1], vs))
-            elif tag in FLOAT_SUPPORT_TAGS:
+            if tag in FLOAT_SUPPORT_TAGS:
                 fin = vs[-1]
                 if not fin[5] and fin[3]:          # what stands there in the end, for _still_like
                     standing[(int(fin[3][0] // FLOAT_REACH), int(fin[3][1] // FLOAT_REACH))].append((oid, fin))
@@ -177,7 +180,7 @@ def float_items(ref_hist, land_v, deps, tag_of, tol=FLOAT_TOLERANCE, ours=frozen
             why, looked = None, set()
             gx, gy = int(ax // FLOAT_REACH), int(ay // FLOAT_REACH)
             for sid, vs in (s for dx in (-2, -1, 0, 1, 2) for dy in (-2, -1, 0, 1, 2) for s in grid.get((gx + dx, gy + dy), ())):
-                if id(vs) in looked:
+                if id(vs) in looked or vs is ivs:
                     continue
                 looked.add(id(vs))
                 seen = next((v for v in reversed(vs) if v[1] in known), None)
@@ -218,7 +221,7 @@ def float_items(ref_hist, land_v, deps, tag_of, tol=FLOAT_TOLERANCE, ours=frozen
     return found
 
 # the patch whose contents the MWSE side hashes too: the last word on what is where (mwdialog_state.CELL_WINNER_PATCH)
-HASHED_SOURCES = frozenset({"mwdialog_check cell fixes.esp"})
+HASHED_SOURCES = frozenset({OUR.CELL_WINNER_PATCH.lower()})
 
 
 def fnv1a_file(path):

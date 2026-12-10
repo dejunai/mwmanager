@@ -94,7 +94,7 @@ from mwdialog_tes3 import (  # noqa: E402,F401
     atomic_open, ACTOR_TAGS, ASSET_SUBS, cell_key, COMPARE_OPS, CONDITION_TYPES, cstr, dec, DIAL_TYPES, digest, enc,
     first_sub, forget_cached, FormatError, has_sub, ID_TAGS, ITEM_TAGS, iter_records, iter_subs, JOURNAL, MW_ERRORS,
     pack_str, pack_sub, plugin_masters, _READ_CACHE, read_header_masters, read_plugin_bytes, record_id, REF_TAGS,
-    safe_write_bytes, set_hedr_count, set_link, SUBTYPE_AT, validate_plugin_bytes, write_plugin_bytes
+    safe_write_bytes, set_hedr_count, set_link, SUBTYPE_AT, validate_plugin_bytes, write_plugin_bytes, BUILTIN_IDS
 )
 from mwdialog_bsa import bsa_file_names, bsa_index, _BSA_MEMO  # noqa: E402,F401
 from mwdialog_media import (  # noqa: E402,F401
@@ -114,7 +114,8 @@ from mwdialog_loadorder import (  # noqa: E402,F401
 from mwdialog_records import (  # noqa: E402,F401
     block_digest, block_key, clean_cell, defined_names, extract_record, height_at, index_masters, land_heights,
     merge_fields, merge_levlist, parse_levlist, plugin_references, record_refs, remap_frmr, rewrite_cell_refs,
-    split_cell, unresolved_refs, late_scales, misplaced_duplicates, drop_cell_refs, deleted_refs_cell
+    split_cell, unresolved_refs, late_scales, misplaced_duplicates, drop_cell_refs, deleted_refs_cell,
+    CELL_REF_FIELDS, DANGLING_FIELDS, DANGLING_TAGS, dangling_values
 )
 from mwdialog_state import (  # noqa: E402,F401
     add_conflict_blacklist, add_incompatible_loser, ADDED_MASTERS_RECORD, CELL_WINNER_PATCH, CELL_WINNERS_FILE,
@@ -145,10 +146,11 @@ from mwdialog_masters import (  # noqa: E402,F401
 )
 from mwdialog_patchfile import (  # noqa: E402,F401
     apply_item_fixes, fix_item_body, next_free_date, PATCH_NAME, patch_supports, PLACEHOLDER_CELL, placeholder_cell,
-    read_td_renames, renamed_copy,
+    read_td_renames, renamed_copy, dangling_summary, dangling_summary_line,
     placeholder_record, write_patch)
 from mwdialog_redundant import (  # noqa: E402,F401
-    describe_overlap, describe_plugin, disable_dependents, find_redundant, lua_named_plugins, lua_required_plugins,
+    _id_text, _type_text, describe_overlap, describe_plugin, disable_dependents, find_redundant, is_master_file,
+    lua_mentions, lua_named_plugins, lua_required_plugins, orphan_hint, ORPHAN_PARTNER,
     object_use, OUR_PATCHES, PERFORMER_PATCH, PLACE_PATCH_NAME, plugin_profile, plugin_summary, read_checked_masters,
     relied_on, relied_on_text
 )
@@ -168,6 +170,8 @@ import mwdialog_crosscell as XC  # noqa: E402
 import mwdialog_voicecarry as VC  # noqa: E402
 import mwdialog_seams as SEAMS  # noqa: E402
 import mwdialog_sortcheck as SORTCHECK  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
+import mwdialog_fullreport as FULLREPORT  # noqa: E402
 from mwdialog_anthology_override import (  # noqa: E402
     absolute_script_positions, find_moves, incompatible_land_plugins)
 from mwdialog_pathgrid import (PATHGRID_CACHE_FILE, PATHGRID_FIXES_FILE, load_pathgrid_cache,  # noqa: E402
@@ -442,15 +446,10 @@ SEVERITIES = ["ERROR", "WARN", "INFO"]
 SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
 
 
-_OURS_LOWER = None
-
-
 def is_our_patch(name):
-    """One of the plugins these tools generate (any case: Windows file names aren't case-sensitive)."""
-    global _OURS_LOWER
-    if _OURS_LOWER is None:
-        _OURS_LOWER = frozenset(x.lower() for x in OUR_PATCHES)
-    return (name or "").lower() in _OURS_LOWER
+    """One of the patches these tools generate and rebuild (mwdialog_ourplugins.PATCH_PLUGINS; any case: Windows file
+    names aren't case-sensitive). The merge outputs (the AutoMerge) are not patches: OUR.is_generated_name has them."""
+    return OUR.is_patch_name(name)
 
 
 # --------------------------------------------------------------------------
@@ -584,10 +583,16 @@ class World:
         self.obj_refs = defaultdict(list)  # object id lower -> [(plugin, tag, id, refs or None if deleted)]
         self.obj_events = {}               # object id lower -> [(load index, plugin, tag, deleted?)]
         self.item_fixes = []               # dangling SCRI/ENAM/NPCO in the winning record (see _check_item_refs)
+        self.dangling_win = {}             # (type, id lower) -> (plugin, id, [(subrecord, id)]) or None (deleted)
+        self.ref_last = {}                 # (owning plugin lower, ref number) -> its last version, None if deleted
+        self.dangling_cells = []           # placed references the Multipatch fixes (see _check_dangling_refs)
+        self.dangling_report = 0           # references to records that don't exist, only reported
         self.file_sha = {}                 # plugin lower -> content id of the bytes scanned (or written since)
         self._td_renames = None            # Tamriel Data's Translation.txt: {old id: new id}
         self._script_targets = None        # ids some script or dialogue result acts on ("X->")
         self.ref_dropped = set()           # (plugin, cell offset, FRMR) of edits _check_refs removes
+        self.ref_outcomes = {}             # issue label -> how a stale master reference was judged (--full's report)
+        self.declined_fixes = []           # (plugin, what, description, issue label) the master guard held back
         self.cell_regions = {}             # exterior cell key -> [(plugin, region or None)] in load order
         self.cell_name_hist = {}           # cell key -> [(plugin, name)] in load order
         self.cell_final = {}               # cell key -> the name it ends up with
@@ -729,6 +734,8 @@ class World:
         if nm is None:
             return
         rid = cstr(nm).lower()
+        if tag in DANGLING_TAGS:
+            self.dangling_win[(tag, rid)] = None if deleted else (name, cstr(nm), dangling_values(tag, body))
         if tag == "NPC_":
             if deleted:
                 self.npc_links.pop(rid, None)
@@ -763,7 +770,12 @@ class World:
         self.obj_events.setdefault(rid, []).append((len(self.loaded), name, tag, deleted))
         if deleted:
             self.ids[tag].discard(rid)
-            self.all_ids.pop(rid, None)
+            # the id may still be a live record of another type (a deleted STAT, a MISC key of the same id)
+            other = next((t for t, live in self.ids.items() if rid in live), None)
+            if other:
+                self.all_ids[rid] = other
+            else:
+                self.all_ids.pop(rid, None)
             if tag in ACTOR_TAGS:
                 self.actor_script.pop(rid, None)
             elif tag == "SCPT":
@@ -871,6 +883,8 @@ class World:
             k = v >> 24
             o = obj.lower()
             ref = (name.lower() if k == 0 else (masters[k - 1].lower() if k <= len(masters) else None), v & 0xFFFFFF)
+            if ref[0] is not None:            # the last version of each reference (for _check_dangling_refs)
+                self.ref_last[ref] = None if (deleted or cell_deleted) else (name, off, key, label, v, obj, fields)
             if ref[0] is not None:            # the last plugin to place, edit or delete a reference decides
                 if not deleted and not cell_deleted and dest and teleport:
                     previous = self.teleport_doors.get(ref)
@@ -1371,19 +1385,19 @@ class World:
                 continue
             rename = {g: n for g in gone if (n := self.td_rename(g))}
             gone -= set(rename)
-            msgs = []
-            if rename:
-                msgs.append((f"{tag} '{oid}' lists {len(rename)} object(s) under names Tamriel Data has renamed: "
-                             f"{', '.join(sorted(rename)[:4])}" + (" ..." if len(rename) > 4 else ""),
-                             "use their current names"))
-            if gone:
-                msgs.append((f"{tag} '{oid}' lists {len(gone)} object(s) that exist nowhere: "
-                             f"{', '.join(sorted(gone)[:4])}" + (" ..." if len(gone) > 4 else ""),
-                             "drop those entries from the list"))
-            for msg, _action in msgs:
-                self.r.add("ERROR", plugin, "", oid, msg, related_plugins=self._bug_sources(*gone, *rename))
-            self.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": {}, "npco": set(),
-                                    "lev_drop": gone, "rename": rename, "msgs": msgs})
+            if rename:                               # Tamriel Data renames: edited in place, as before
+                msg = (f"{tag} '{oid}' lists {len(rename)} object(s) under names Tamriel Data has renamed: "
+                       f"{', '.join(sorted(rename)[:4])}" + (" ..." if len(rename) > 4 else ""))
+                self.r.add("ERROR", plugin, "", oid, msg, related_plugins=self._bug_sources(*rename))
+                self.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": {}, "npco": set(),
+                                        "rename": rename, "msgs": [(msg, "use their current names")]})
+            if gone:                                 # removals: the Multipatch, the mod is not changed
+                msg = (f"{tag} '{oid}' lists {len(gone)} object(s) that exist nowhere: "
+                       f"{', '.join(sorted(gone)[:4])}" + (" ..." if len(gone) > 4 else ""))
+                self.r.add("ERROR", plugin, "", oid, msg, related_plugins=self._bug_sources(*gone))
+                self.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": {}, "npco": set(),
+                                        "lev_drop": gone, "msgs": [(msg, "drop those entries from the list")],
+                                        "dangling": True})
 
     def _mesh_owner(self, model):
         """The mod or BSA that actually ships this .nif, not the plugin that owns the record."""
@@ -1956,21 +1970,23 @@ class World:
         targets = {"ENAM": ("ENCH", "enchantment"), "SCRI": ("SCPT", "script")}
         for rid, defs in self.obj_refs.items():
             plugin, tag, oid, refs = defs[-1]
-            if refs is None or rid not in self.all_ids:
+            if refs is None or rid not in self.all_ids or is_our_patch(plugin):
                 continue
-            setf, drop, msgs, related = {}, [], [], {}
+            setf, drop, msgs, related, was = {}, [], [], {}, {}
+            detail = {}                              # message -> how it was judged (--full's report)
+            rset, rmsgs = {}, []                     # Tamriel Data renames: edited in place, as before
             for field, (ttag, what) in targets.items():
                 val = refs.get(field)
-                if not val or val.lower() in self.ids[ttag]:
+                if not val or val.lower() in self.ids[ttag] or val.lower() in BUILTIN_IDS:
                     continue
                 msg = f"{tag} '{oid}': {what} '{val}' doesn't exist"
                 related[msg] = self._bug_sources(val)
                 renamed = self.td_rename(val, ttag)
                 if renamed:
-                    setf[field] = renamed
-                    msgs.append((f"{tag} '{oid}': {what} '{val}' doesn't exist",
-                                 f"use '{renamed}', its current name (Tamriel Data renamed it)"))
+                    rset[field] = renamed
+                    rmsgs.append((msg, f"use '{renamed}', its current name (Tamriel Data renamed it)"))
                     continue
+                was[field] = val.lower()             # the Multipatch changes it only while it still says this
                 fixed, src = None, None
                 for p2, _t2, _o2, refs2 in reversed(defs[:-1]):
                     if refs2 is None:
@@ -1981,6 +1997,9 @@ class World:
                         break
                 setf[field] = fixed
                 others = [d[0] for d in defs[:-1] if d[3] is not None]
+                detail[msg] = {"kind": "inherit" if src and fixed else "no-field" if src else "none-working" if others
+                               else "orphan", "field": field, "value": val, "id": oid, "tag": tag, "rid": rid,
+                               "source": src, "use": fixed}
                 if src and fixed:
                     action = f"use '{fixed}', the {what} {src} gives it"
                 elif src:
@@ -1992,28 +2011,107 @@ class World:
                 msgs.append((f"{tag} '{oid}': {what} '{val}' doesn't exist", action))
             rename = {}
             for item in refs.get("NPCO", ()):
-                if item.lower() not in self.all_ids and item.lower() not in drop and item.lower() not in rename:
+                if item.lower() not in self.all_ids and item.lower() not in drop and item.lower() not in rename \
+                        and item.lower() not in BUILTIN_IDS:
                     related[f"{tag} '{oid}': inventory item '{item}' doesn't exist"] = self._bug_sources(item)
                     renamed = self.td_rename(item)
                     if renamed:
                         rename[item.lower()] = renamed
-                        msgs.append((f"{tag} '{oid}': inventory item '{item}' doesn't exist",
-                                     f"use '{renamed}', its current name (Tamriel Data renamed it)"))
+                        rmsgs.append((f"{tag} '{oid}': inventory item '{item}' doesn't exist",
+                                      f"use '{renamed}', its current name (Tamriel Data renamed it)"))
                         continue
                     drop.append(item.lower())
                     msgs.append((f"{tag} '{oid}': inventory item '{item}' doesn't exist", "remove it from the inventory"))
-            if not msgs:
-                continue
-            for msg, action in msgs:
+                    detail[msgs[-1][0]] = {"kind": "drop-item", "value": item, "id": oid, "tag": tag}
+            for msg, action in rmsgs + msgs:
                 r.add("ERROR", plugin, "", "", msg, related_plugins=related.get(msg, ()))
-            self.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": setf,
-                                    "npco": set(drop), "rename": rename, "msgs": msgs})
+            if rmsgs:
+                self.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": rset,
+                                        "npco": set(), "rename": rename, "msgs": rmsgs})
+            if msgs:                                 # removals: the Multipatch, the mod is not changed
+                self.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": setf, "was": was,
+                                        "npco": set(drop), "msgs": msgs, "dangling": True, "detail": detail})
+
+    def _check_dangling_refs(self):
+        """Every other field that names a record (DANGLING_FIELDS: spells, faction, head and hair, sounds, AI
+        targets; CELL_REF_FIELDS on placed references), checked against what the whole load order defines: ids
+        compared lowercase with trailing spaces kept (the engine keeps them), BUILTIN_IDS and our own patches left
+        out. A field that points at nothing is an ERROR the Multipatch removes with an override record (the mod
+        itself is not changed): item_fixes marked "dangling", dangling_cells for placed references. The
+        "report" fields (an NPC's class and race, a body part's race, sound generators) are WARNs, not fixed."""
+        r = self.r
+
+        def known(tags, low):
+            return low in self.all_ids if tags is None else any(low in self.ids[t] for t in tags)
+
+        def other_type(low):
+            gone = self.deleted_by_obj.get(low)
+            if gone:
+                return f" (deleted by '{gone}')"
+            t = self.all_ids.get(low)
+            return f" (the same id is a {t})" if t else ""
+        for (tag, rid), win in self.dangling_win.items():
+            if win is None or rid not in self.all_ids or is_our_patch(win[0]):
+                continue
+            plugin, oid, values = win
+            setf, was, drops, msgs = {}, {}, {}, []
+            for sub, val in values:
+                label, tags, action = DANGLING_FIELDS[(tag, sub)]
+                low = val.lower()
+                if not val or low in BUILTIN_IDS or known(tags, low):
+                    continue
+                msg = f"{tag} '{oid}': {label} '{val}' doesn't exist" + other_type(low)
+                related = self._bug_sources(val)
+                if action == "report":
+                    self.dangling_report += 1
+                    r.add("WARN", plugin, "", "", msg + " (reported only: the record can't do without it)",
+                          related_plugins=related)
+                    continue
+                renamed = self.td_rename(val, tags[0]) if action == "clear" and tags and len(tags) == 1 else None
+                if renamed:
+                    setf[sub], was[sub] = renamed, low
+                    act = f"use '{renamed}', its current name (Tamriel Data renamed it)"
+                elif action == "clear":
+                    setf[sub], was[sub] = None, low
+                    act = f"remove the {label}"
+                else:
+                    if low in drops.setdefault(sub, set()):
+                        continue
+                    drops[sub].add(low)
+                    act = "remove that AI package" if sub.startswith("AI_") else f"remove that {label}"
+                r.add("ERROR", plugin, "", "", msg, related_plugins=related)
+                msgs.append((msg, act))
+            if msgs:
+                self.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": setf, "was": was,
+                                        "npco": set(), "drop_subs": {s: v for s, v in drops.items() if v},
+                                        "msgs": msgs, "dangling": True})
+        for (owner, num), last in self.ref_last.items():
+            if last is None:
+                continue
+            plugin, off, key, label, frmr, obj, fields = last
+            if is_our_patch(plugin) or self.cell_records.get(key, (None, False))[1]:
+                continue
+            drop, msgs = set(), []
+            for sub, val in fields:
+                spec = CELL_REF_FIELDS.get(sub)
+                low = val.lower()
+                if spec is None or not val or low in BUILTIN_IDS or known(spec[1], low):
+                    continue
+                if plugin.lower().endswith(FIXABLE_EXT) and self.td_rename(val):
+                    continue                       # _check_reference_id_fields renames it in place
+                msg = f"reference #{frmr:#x} ('{obj}'): {spec[0]} '{val}' doesn't exist" + other_type(low)
+                r.add("ERROR", plugin, f"cell {label}", "", msg, related_plugins=self._bug_sources(val))
+                drop.add(sub)
+                msgs.append((msg, f"remove the {spec[0]}"))
+            if drop:
+                self.dangling_cells.append({"plugin": plugin, "off": off, "key": key, "label": label, "frmr": frmr,
+                                            "owner": owner, "num": num, "obj": obj, "drop": drop, "msgs": msgs})
 
     def _check_scripts(self):
         """Object IDs a script names that don't exist once everything is loaded (the game logs
         'Unable to find referenced object' for these). Reported, not fixed: scripts are compiled."""
         r = self.r
-        known = set(self.all_ids) | {"player", "playersavegame"}
+        known = set(self.all_ids) | BUILTIN_IDS
         keywords = {"to", "if", "elseif", "else", "endif", "set", "and", "or", "not", "return",
                     "begin", "end", "while", "endwhile", "short", "long", "float"}
         for sid, (plugin, sname, text) in self.script_src.items():
@@ -2038,13 +2136,13 @@ class World:
                     if obj.lower() in self.missing_objects and arrow:
                         self.missing_objects[obj.lower()]["arrow"] = True
                     if arrow and obj.lower() not in locals_ and obj.lower() not in keywords \
-                            and obj.lower() not in ("player", "playersavegame"):
+                            and obj.lower() not in BUILTIN_IDS:
                         t = self.arrow_targets.setdefault(obj.lower(), {"id": obj, "used_by": []})
                         if (plugin, sname) not in t["used_by"]:
                             t["used_by"].append((plugin, sname))
                     o = obj.lower()
                     if o in known and o not in locals_ and o not in keywords \
-                            and o not in ("player", "playersavegame") and (o, arrow) not in timed:
+                            and o not in BUILTIN_IDS and (o, arrow) not in timed:
                         timed.add((o, arrow))
                         self._script_timing(plugin, sname, sid, obj, arrow)
                     if not o or o in known or o in seen or o.replace(".", "").isdigit() \
@@ -2248,7 +2346,18 @@ class World:
                 op = ("drop_ref", v, "restore-master") if v >> 24 else ("drop_ref", v)
                 r.add("ERROR", plugin, f"cell {label}", obj, msg, fix=(off, op, desc))
             else:
-                r.add("ERROR", plugin, f"cell {label}", obj, msg + " (in a master; not changed)")
+                k = v >> 24
+                masters = self.masters.get(plugin.lower(), [])
+                owner = plugin.lower() if k == 0 else (masters[k - 1].lower() if k <= len(masters) else None)
+                last = self.ref_last.get((owner, v & 0xFFFFFF)) if owner else None
+                if last is None or last[0] != plugin:      # gone already, or a later plugin's version decides
+                    r.add("ERROR", plugin, f"cell {label}", obj, msg + " (in a master; not changed)")
+                    continue
+                r.add("ERROR", plugin, f"cell {label}", obj,
+                      msg + " (in a master: the Multipatch deletes the reference, the master is not changed)")
+                self.dangling_cells.append({"plugin": plugin, "off": off, "key": last[2], "label": label,
+                                            "frmr": v, "owner": owner, "num": v & 0xFFFFFF, "obj": obj,
+                                            "drop": None, "msgs": [(msg, "deleted the reference")]})
         for (d_by, d_tag, o), (obj, placers) in self.undelete.items():
             dmsg = (f"{d_tag} '{obj}': this plugin deletes the record, but {', '.join(sorted(placers))} "
                     f"(loading later) still place{'s' if len(placers) == 1 else ''} it")
@@ -2295,7 +2404,16 @@ class World:
             return
         self.mismatched_plugins = bad
         if bad:
-            self.item_fixes = [f for f in self.item_fixes if str(f.get("plugin", "")).lower() not in bad]
+            for f in self.item_fixes:                  # held back: --full's report names them and why
+                if not f.get("dangling") and str(f.get("plugin", "")).lower() in bad:
+                    self.declined_fixes += [(f["plugin"], "item", action, msg) for msg, action in f.get("msgs") or ()]
+            self.declined_fixes += [(f[0], f[2][0], f[3], f[4] if len(f) > 4 else "") for f in self.r.fixes
+                                    if str(f[0]).lower() in bad and f[2][0] in (
+                                        "move_ref", "sync_master", "remap_ref", "rename_cell", "rename_ref_field")]
+            # dangling fixes are only Multipatch override records (the mod is not changed): keep them, so a
+            # plugin made for a different master still gets its references to records that don't exist removed
+            self.item_fixes = [f for f in self.item_fixes if f.get("dangling")
+                               or str(f.get("plugin", "")).lower() not in bad]
             self.r.fixes = [f for f in self.r.fixes if not (str(f[0]).lower() in bad
                                                              and f[2][0] in ("move_ref", "sync_master",
                                                                              "remap_ref", "rename_cell",
@@ -2534,6 +2652,7 @@ class World:
                 # alone within REMAP_RADIUS of where the edit puts it, not edited by anything else - the edit is
                 # pointed there; else it is removed
                 new = None
+                near = []
                 if not deleted and pos is not None:
                     pos = struct.unpack_from("<3f", pos)
                     near = [i for i, (o, _t, p) in present.get((m, key), {}).items()
@@ -2543,6 +2662,9 @@ class World:
                     new = near[0] if len(near) == 1 else None
                 if new is not None:
                     claimed[(m, key)].add(new)
+                    self.ref_outcomes[issue_label(f"cell {label}", obj, f"changes reference #{v & 0xFFFFFF} in master '{master_name}', "
+                                                  f"which no longer exists in that cell; the same object is there now as #{new}")] = {
+                        "kind": "remap", "object": obj, "ref": v & 0xFFFFFF, "new": new, "master": master_name, "cell": label}
                     r.add("ERROR", plugin, f"cell {label}", obj,
                           f"changes reference #{v & 0xFFFFFF} in master '{master_name}', which no longer exists in that "
                           f"cell; the same object is there now as #{new}",
@@ -2551,6 +2673,12 @@ class World:
                           master=master_name)
                 else:
                     self.ref_dropped.add((plugin, off, v))
+                    self.ref_outcomes[issue_label(f"cell {label}", obj, f"changes reference #{v & 0xFFFFFF} in master '{master_name}', "
+                                                  f"which no longer exists in that cell")] = {
+                        "kind": "drop", "object": obj, "ref": v & 0xFFFFFF, "master": master_name, "cell": label,
+                        "deleted": bool(deleted), "no_position": pos is None, "near": len(near),
+                        "same_in_cell": sum(1 for i, (o, _t, _p) in present.get((m, key), {}).items()
+                                              if i not in claimed[(m, key)] and self.same_object(o, obj))}
                     r.add("ERROR", plugin, f"cell {label}", obj,
                           f"changes reference #{v & 0xFFFFFF} in master '{master_name}', which no longer exists in that "
                           f"cell", fix=(off, ("drop_ref", v), "removed the edit to a reference the master no longer "
@@ -2753,21 +2881,13 @@ class World:
                 tag, label = self.NPC_LINKS[sub]
                 events = self.obj_events.get(target.lower(), ())
                 typed = [(i, source, deleted) for i, source, kind, deleted in events if kind == tag]
-                related = ()
-                if not typed:
-                    wrong = sorted({kind for _i, _p, kind, _d in events if target.lower() in self.ids[kind]})
-                    reason = "has no definition in the loaded plugins"
-                    if wrong:
-                        reason += f" (same ID exists as {', '.join(wrong)}, expected {tag})"
-                elif typed[-1][2]:
-                    related = (typed[-1][1],)
-                    reason = f"was deleted by '{related[0]}'"
-                else:
-                    before = next((row for row in reversed(typed) if row[0] <= at), None)
-                    if before is not None and not before[2]:
-                        continue
-                    related = (next(source for i, source, deleted in typed if i > at and not deleted),)
-                    reason = f"loads too late (first available after '{plugin}' in '{related[0]}')"
+                if not typed or typed[-1][2]:
+                    continue                       # it doesn't exist (or is deleted): _check_dangling_refs has it
+                before = next((row for row in reversed(typed) if row[0] <= at), None)
+                if before is not None and not before[2]:
+                    continue
+                related = (next(source for i, source, deleted in typed if i > at and not deleted),)
+                reason = f"loads too late (first available after '{plugin}' in '{related[0]}')"
                 self.r.add("WARN", plugin, f"NPC '{npc}'", "", f"{label} '{target}' {reason}",
                            related_plugins=related)
 
@@ -2793,6 +2913,7 @@ class World:
     def check(self, sound_files):
         r = self.r
         self._check_item_refs()
+        self._check_dangling_refs()
         self._check_npc_links()
         self._check_door_destinations()
         self._check_land_seams()
@@ -2943,10 +3064,10 @@ class World:
         if info.cls and not self._exists({"CLAS"}, info.cls):
             add("ERROR", f"class filter '{info.cls}' does not exist", DELETE, never,
                 related_plugins=self._bug_sources(info.cls))
-        if info.faction and info.faction.upper() != "FFFF" and not self._exists({"FACT"}, info.faction):
+        if info.faction and info.faction.lower() not in BUILTIN_IDS and not self._exists({"FACT"}, info.faction):
             add("ERROR", f"faction filter '{info.faction}' does not exist", DELETE, never,
                 related_plugins=self._bug_sources(info.faction))
-        if info.pcfaction and info.pcfaction.upper() != "FFFF" and not self._exists({"FACT"}, info.pcfaction):
+        if info.pcfaction and info.pcfaction.lower() not in BUILTIN_IDS and not self._exists({"FACT"}, info.pcfaction):
             add("ERROR", f"PC faction filter '{info.pcfaction}' does not exist", DELETE, never,
                 related_plugins=self._bug_sources(info.pcfaction))
         if info.cell and info.cell.lower() not in self.cell_names:
@@ -2954,6 +3075,7 @@ class World:
                 add("INFO", f"cell filter '{info.cell}' is a region name, not a cell; "
                             f"the game may warn 'Cell not found' at load")
             else:
+                self.dangling_report += 1          # reported only (see _check_dangling_refs)
                 add("WARN", f"cell filter '{info.cell}' does not name an existing cell; "
                             f"the game warns 'Cell not found' at load")
         if info.rank != -1 and not info.faction:
@@ -4282,7 +4404,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                                           "place an early persistent copy in the hidden cell",
                                           carried=("early-placed", o) in prior_early)}
     # scripts / enchantments / inventory items that point at nothing (stale overrides)
-    item_esp, item_esm = {}, {}
+    item_esp, item_esm, dangling = {}, {}, {}
     for fx in world.item_fixes:
         pl = fx["plugin"]
         if only is not None and pl.lower() not in only:
@@ -4292,6 +4414,11 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                 print(f"  SKIP {pl}: {world.unfixable[pl.lower()]}")
                 skipped[pl] = world.unfixable[pl.lower()]
             continue
+        if fx.get("dangling"):
+            # a reference to a record that doesn't exist: the Multipatch removes it with an override record, so
+            # the mod is not changed and nothing is asked (like the leveled lists the Multipatch merges)
+            dangling.setdefault(pl, []).append(fx)
+            continue
         in_place = pl.lower().endswith(FIXABLE_EXT)
         if (in_place or not defer_patches) and (fx.get("review") or fx.get("drop_record")
                                                 or fx.get("lev_drop") or fx.get("npco")):
@@ -4300,6 +4427,24 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
             if not review.approve(pl, (fx["tag"], fx["id"].lower()), issue, action):
                 continue
         (item_esp if in_place else item_esm).setdefault(pl, []).append(fx)
+    mp_pending = not (getattr(args, "multipatch", False) and not defer_patches and not args.dry_run)
+    if mp_pending and defer_generated_fixes(args) and not args.dry_run:
+        mp_pending = "later"                     # --full builds the Multipatch in its last pass
+    cells_dangling = {}
+    for c in getattr(world, "dangling_cells", []):
+        if (only is None or c["plugin"].lower() in only) and not is_our_patch(c["plugin"]):
+            cells_dangling.setdefault(c["plugin"], []).append(c)
+    if dangling or cells_dangling:
+        print("\n  References to records that don't exist: the Multipatch removes them with override records (the "
+              "mods are not changed)" + (" - run --multipatch to build it:" if mp_pending is True else ":"))
+        for plugin in dict.fromkeys(list(dangling) + list(cells_dangling)):
+            print(f"\n  {plugin}")
+            for fx in dangling.get(plugin, []):
+                for msg, action in fx["msgs"]:
+                    print(f"    - {msg}\n        -> {action}")
+            for c in cells_dangling.get(plugin, []):
+                for msg, action in c["msgs"]:
+                    print(f"    - cell {c['label']}: {msg}\n        -> {action}")
     generated = list({g[0].lower(): g for g in world.generated}.values()) if (only is None) else []
     shrink = list(getattr(world, "texture_reductions", [])) if only is None else []
     keyfix = list(getattr(world, "text_key_fixes", [])) if only is None else []
@@ -4309,6 +4454,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
             and not (only is None and getattr(world, "longpath_plan", None)) \
             and not getattr(args, "_cell_deletes", None) and not refresh_patches:
         print("  Nothing approved to repair.")
+        print("  " + dangling_summary_line(world, pending=mp_pending))
         return True
     if refresh_patches:
         print("  Existing generated repair patches will be reconciled with the current plan.")
@@ -4378,8 +4524,15 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
                 users = ", ".join(sorted({pl for pl, _s in v["used_by"]}))
                 print(f"    - {v['id']}  ({v['why']}; used by {users})")
         total += len(placements)
+    # what the item fixes and the Multipatch take care of is not left for you to fix by hand
+    handled = {}
+    for fx in world.item_fixes:
+        handled.setdefault(fx["plugin"], set()).update(msg for msg, _a in fx["msgs"])
+    for c in getattr(world, "dangling_cells", []):
+        handled.setdefault(c["plugin"], set()).update(msg for msg, _a in c["msgs"])
     manual = {p: [x for x in m if (p, x) not in hidden
-                  and not ("isn't defined yet" in x and any(f"'{o}'" in x.lower() for o in early))]
+                  and not ("isn't defined yet" in x and any(f"'{o}'" in x.lower() for o in early))
+                  and not any(msg in x for msg in handled.get(p, ()))]
               for p, m in manual.items()}
     manual = {p: m for p, m in manual.items() if m}
     if manual:
@@ -4771,6 +4924,7 @@ def run_fix(args, plugins, bsas, data_dirs, report, world, only, hidden=frozense
         print(f"\n{more} more fix(es) became possible because of these changes "
               f"(e.g. links to responses that were just deleted). Run --fix again to apply them.")
     activate_generated_patches(args, plugins, patch_path, place_built, game_dir)
+    print("  " + dangling_summary_line(world, pending=mp_pending))
     return True
 
 
@@ -5214,7 +5368,7 @@ def run_merge(args, plugins, bsas, data_dirs):
 # --auto-merge: fold cell-free plugins (scripts allowed) into one
 # --------------------------------------------------------------------------
 
-AUTO_MERGE_NAME = "mwdialog_check AutoMerge.esp"
+AUTO_MERGE_NAME = OUR.AUTO_MERGE_NAME
 AUTO_MERGE_BLACKLIST = "mwdialog_auto-merge.blacklist.txt"   # user-edited: one plugin per line, never auto-merged
 AUTO_MERGE_BLACKLIST_DEFAULT = ("XE Sky Variations.esp",)     # written when the file is missing
 
@@ -5326,9 +5480,15 @@ def run_auto_merge(args, plugins, bsas, data_dirs):
 
     order = [(n, p) for n, p in plugins if n.lower() != out_name.lower()]
     pos = {n.lower(): i for i, (n, _p) in enumerate(order)}
-    print(f"Reading {len(order)} plugins...", file=sys.stderr)
+    # Plugins these tools generated in an earlier run (the patches, every recorded merge, a stale AutoMerge) are not
+    # input: not read, not counted, never offered (mwdialog_ourplugins).
+    gen = OUR.generated_lower(rec, extra=[out_name], names=[n for n, _p in order])
+    n_gen = sum(1 for n, _p in order if n.lower() in gen)
+    print(f"Reading {len(order) - n_gen} plugins...", file=sys.stderr)
     profs = {}
     for i, (n, p) in enumerate(order, 1):
+        if n.lower() in gen:
+            continue
         try:
             profs[n.lower()] = plugin_profile(p)
         except (OSError, FormatError) as e:
@@ -5338,19 +5498,20 @@ def run_auto_merge(args, plugins, bsas, data_dirs):
     ours = {x.lower() for x in OUR_PATCHES}
     is_master_of_other = {m.lower() for k, pr in profs.items() if k not in ours for m in pr["masters"]}
     lua_names = lua_named_plugins(data_dir)
-    other_merges = {o.lower() for o in rec}
     blacklist = read_auto_merge_blacklist(game_dir, dry_run=bool(getattr(args, "dry_run", False)))
     reasons = {}
     cands = []
     for n, _p in order:
         low = n.lower()
+        if low in gen:
+            continue
         pr = profs.get(low)
         why = None
         if pr is None:
             why = "could not be read"
         elif not low.endswith(".esp"):
             why = "master file"
-        elif is_our_patch(n) or low in other_merges or low in NOT_A_MOD:
+        elif low in NOT_A_MOD:
             why = "made by mwdialog_check"
         elif low in blacklist:
             why = f"listed in {os.path.basename(AUTO_MERGE_BLACKLIST)}"
@@ -5437,10 +5598,9 @@ def run_auto_merge(args, plugins, bsas, data_dirs):
             if k[0] in ("LEVI", "LEVC"):
                 lev_owner[k] = c
     cset = {c.lower() for c in cands}
-    end_patches = {PLACE_PATCH_NAME.lower(), MULTI_PATCH_NAME.lower()}
-    # The merge always loads last (only the Multipatch and the placeholder patch come after it), so
-    # every plugin after an input must leave it alone.
-    P_end = max((i for i, (n, _p) in enumerate(order) if n.lower() not in end_patches | ours),
+    # The merge loads after every mod and before the tail patches (mwdialog_ourplugins.TAIL_ORDER), so every plugin
+    # after an input must leave it alone. A generated plugin is never one of them.
+    P_end = max((i for i, (n, _p) in enumerate(order) if n.lower() not in gen),
                 default=len(order) - 1)
     changed = True
     while changed and cands:
@@ -5502,7 +5662,7 @@ def run_auto_merge(args, plugins, bsas, data_dirs):
     for c in cands:
         print(f"    + {c}")
     shown = Counter(reasons.values())
-    print(f"\n  {len(order) - len(cands)} plugin(s) left as they are:")
+    print(f"\n  {len(order) - n_gen - len(cands)} plugin(s) left as they are:")
     for why, cnt in sorted(shown.items(), key=lambda kv: -kv[1]):
         if why in ("master file",):
             continue
@@ -5941,7 +6101,8 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
     min_new = getattr(args, "conflict_min", 5)
     skip = {x.lower() for x in OUR_PATCHES} | {CELL_WINNER_PATCH.lower()}
     if not incompatible_only and not getattr(args, "only_incompatible", False):
-        skip.add(AUTO_MERGE_NAME.lower())
+        # the AutoMerge and every other recorded merge are generated too: only the plugins they were built from count
+        skip |= OUR.generated_lower(read_merge_record(os.path.dirname(os.path.abspath(args.data_dir))))
     black = read_conflict_blacklist(os.path.dirname(os.path.abspath(args.data_dir)))
     left_out = [n for n, _p in plugins if conflict_blacklisted(n, black)]
     # still read: they load in game, so what they move or delete counts for mwfloatfix and mwcollide
@@ -8214,6 +8375,37 @@ def fix_cell_winners(args, plugins, report=None):
                 print(f"      {line}")
             if len(float_left) > 10:
                 print(f"      ... and {len(float_left) - 10} more")
+        # small statics too (an oar on a dock a later mod rebuilt lower): only ones that rested on something where
+        # their author put them, and only a short way down (find_float_drops' fixtures)
+        fixed, fixture_left = find_float_drops(world, float_grids, out, tag_of, model_of, shapes,
+                                               CELL_WINNER_PATCH.lower(),
+                                               esm_only={n.lower() for n, _p in order if n.lower().endswith(".esm")},
+                                               fixtures=True)
+        for bk, ck, grp, blk, _line in fixed:
+            put(ck, grp, bk, blk)
+            out_heads.setdefault(ck, heads.get(ck))
+        if fixed:
+            print(f"  Floating fixtures: {len(fixed)} small static(s) put down on what is under them now:")
+            for *_x, line in fixed[:20]:
+                print(f"      {line}")
+            if len(fixed) > 20:
+                print(f"      ... and {len(fixed) - 20} more"
+                      + ("" if args.dry_run else f" (all listed in {CELL_FIXES_REPORT})"))
+            if not args.dry_run:
+                try:                # after the moved pieces, which (re)write the file when there are any
+                    with open(cell_fixes_report_path(game_dir), "a" if followed else "w", encoding="utf-8") as lf:
+                        lf.write("; small statics the Cell Fixes patch puts down on what is under them now, after a "
+                                 "mod lowered what they rested on (rewritten by each --fix)\n")
+                        for *_x, line in fixed:
+                            lf.write(f"floating fixture\t{line}\n")
+                except OSError as e:
+                    print(f"  (could not write {CELL_FIXES_REPORT}: {e})", file=sys.stderr)
+        if fixture_left:
+            print(f"  Floating fixtures: {len(fixture_left)} left as they are:")
+            for line in fixture_left[:10]:
+                print(f"      {line}")
+            if len(fixture_left) > 10:
+                print(f"      ... and {len(fixture_left) - 10} more")
 
     # objects a mod left hanging in the sky (a tree at 19000 over the sea), in every outdoor cell: nothing under
     # them for ADRIFT_GAP, nothing scripted or named by a script, not a stash. Deleted here, listed. Before the
@@ -8608,7 +8800,7 @@ def fix_cell_winners(args, plugins, report=None):
     os.utime(out_path, (when, when))
     cur = read_load_order(args) or []
     if CELL_WINNER_PATCH.lower() not in {n.lower() for n in cur}:
-        tail = {PLACE_PATCH_NAME.lower(), MULTI_PATCH_NAME.lower()}
+        tail = {x.lower() for x in OUR.tail_after(CELL_WINNER_PATCH)}      # the patches that load after it
         at = next((i for i, n in enumerate(cur) if n.lower() in tail), len(cur))
         set_game_files(args.ini or os.path.join(game_dir, "Morrowind.ini"), cur[:at] + [CELL_WINNER_PATCH] + cur[at:],
                        "--fix (cell winners)")
@@ -9556,6 +9748,119 @@ def run_reenable(args):
 # --------------------------------------------------------------------------
 
 
+def redundant_exact_lines(e, res, vroot, paths):
+    """The explanation of one exact (doing-nothing) redundant plugin: header, 'why:' and the comparison of the
+    two plugins (load-order position, records, shared/identical/different, only-in)."""
+    N = res["names"]
+    l, k = e["plugin"], e["keep"]
+    nonitm = e["records"] - e["itm"]
+    out = [f"\n  [{e['confidence']}] {N[l]}  ->  turn off, keep {N[k]}"]
+    others = ""
+    if not nonitm:
+        what = f"all {e['records']} of its records are identical to the version loading before them (ITM)"
+    elif not e["itm"]:
+        what = f"all {e['records']} of its records are identical copies of {N[k]}'s{others}"
+    else:
+        what = (f"{e['itm']} of its {e['records']} records are identical to the version loading before them "
+                f"(ITM); the other {nonitm} are identical copies of {N[k]}'s{others}")
+    out.append(f"    why: {what}. Taking it out changes no record's winner and loses no record.")
+    for line in describe_plugin(res, l, vroot, paths) + describe_plugin(res, k, vroot, paths):
+        out.append("  " + line)
+    for line in describe_overlap(res, l, k):
+        out.append("  " + line)
+    return out
+
+
+COVERED_BY = "covered by "      # the start of the record's reason for a covered plugin; the covering plugins follow, " | "-separated
+
+
+def covering_names(k, why):
+    """The plugins whose copies made a plugin redundant: the kept one, or all of a "covered by A | B" reason."""
+    if k and why.startswith(COVERED_BY):
+        return [x for x in why[len(COVERED_BY):].split(" | ") if x] or [k]
+    return [k] if k else []
+
+
+def redundant_off_label(k, why):
+    """How a turned-off plugin's record reads in a sentence: kept X / covered by X and Y / ITM / unused."""
+    if not k:
+        return "its records were unused"
+    if why.startswith(COVERED_BY):
+        names = covering_names(k, why)
+        return COVERED_BY + (", ".join(names[:-1]) + " and " if len(names) > 1 else "") + names[-1]
+    return f"identical to {k}, ITM" if is_master_file(k) else f"kept {k}"
+
+
+def redundant_covered_lines(e, res, vroot, paths):
+    """The explanation of one plugin whose records are copies spread over several others: header naming them,
+    'why:' with the counts per covering plugin, and what the plugin is."""
+    N = res["names"]
+    l = e["plugin"]
+    cover = sorted(e["copies"], key=lambda x: (-e["copies"][x], res["pos"][x]))
+    nonitm = e["records"] - e["itm"]
+    out = [f"\n  [{e['confidence']}] {N[l]}  ->  turn off, covered by " + ", ".join(N[x] for x in cover[:-1])
+           + f" and {N[cover[-1]]}"]
+    counts = ", ".join(f"{N[x]}: {e['copies'][x]}" for x in cover)
+    part = f"identical to the same records in other plugins ({counts})"
+    if not nonitm:
+        what = f"all {e['records']} of its records are identical to the version loading before them (ITM), in {counts}"
+    elif e["itm"]:
+        what = (f"{e['itm']} of its {e['records']} records are identical to the version loading before them "
+                f"(ITM); the other {nonitm} are {part}")
+    else:
+        what = f"all {e['records']} of its records are {part}"
+    out.append(f"    why: {what}. Taking it out changes no record's winner and loses no record.")
+    for line in describe_plugin(res, l, vroot, paths) + describe_plugin(res, cover[0], vroot, paths):
+        out.append("  " + line)
+    return out
+
+
+def redundant_orphan_lines(e, res, vroot, paths):
+    """The explanation of one plugin that adds only records nothing else uses (usually a patch for a mod that
+    isn't installed): header, 'why:' naming some of the unused records, the name hint, and what the plugin is."""
+    N = res["names"]
+    l, lonely = e["plugin"], e["orphans"]
+    out = [f"\n  [{e['confidence']}] {N[l]}  ->  turn off (it adds only records nothing else uses)"]
+    out.append("    why: " + orphan_why(e))
+    hint = orphan_hint(res, l)
+    if hint:
+        out.append(f"    {hint}")
+    for line in describe_plugin(res, l, vroot, paths):
+        out.append("  " + line)
+    return out
+
+
+def redundant_variant_lines(v, res, vroot, paths):
+    """The comparison of two versions of one mod."""
+    N = res["names"]
+    a, b = v["a"], v["b"]
+    out = [f"\n  [choice] {N[a]}  vs  {N[b]}"]
+    for line in describe_plugin(res, a, vroot, paths) + describe_plugin(res, b, vroot, paths) \
+            + describe_overlap(res, a, b):
+        out.append("  " + line)
+    for x, why in v["blocked"].items():
+        out.append(f"    {N[x]} can't be turned off: {why}")
+    return out
+
+
+def redundant_master_itm_lines(e, res, vroot, paths):
+    """A plugin whose records are only identical to a master's (ITM): reported as dirty data for --clean, never
+    as a pair with the master."""
+    N = res["names"]
+    l, k = e["plugin"], e["keep"]
+    masters = [N[x] for x in [k] + [x for x in e["copies"] if x != k] if is_master_file(x)]
+    n = e["records"]
+    out = [f"\n  {N[l]}  ->  identical to {' / '.join(masters)} (ITM); left on"]
+    out.append(f"    why: " + (f"all {n} of its records are" if e["itm"] == n else f"{e['itm']} of its {n} records are")
+               + f" identical to the version in {' / '.join(masters)} (ITM)"
+               + ("" if e["itm"] == n else "; the rest are identical copies of that master's records in other plugins")
+               + ". That is dirty data (identical-to-master records), a matter for --clean, not a conflict between "
+               "two plugins. Nothing is turned off.")
+    for line in describe_plugin(res, l, vroot, paths):
+        out.append("  " + line)
+    return out
+
+
 def run_redundant(args):
     if preserve_saves(args) == "strict" and not args.dry_run:
         print("\n--redundant: reported only (--preserve-saves=strict keeps the active plugins)")
@@ -9565,9 +9870,103 @@ def run_redundant(args):
     return _run_redundant(args)
 
 
+UNNEEDED_REPORT = "mwdialog_unneeded.txt"     # the report of the plugins disabled as unneeded (orphans), each run
+UNNEEDED_RUN = None                          # None: the orphan check hasn't run in this process; else how many
+                                             # plugins it disabled as unneeded (for --full's summary)
+
+
+def unneeded_line(n):
+    """The one summary line: "0 mods disabled as unneeded", "1 mod disabled as unneeded", "3 mods ..."."""
+    return f"{n} mod{'' if n == 1 else 's'} disabled as unneeded"
+
+
+def orphan_why(e):
+    """Why a plugin adds only records nothing else uses, in one sentence."""
+    lonely = e["orphans"]
+    what = (f"{len(lonely)} of its {e['records']} records are new and nothing in the active plugins uses them "
+            f"({_type_text(Counter(k[0] for k in lonely))}; e.g. " + ", ".join(_id_text(k) for k in lonely[:4]) + ")")
+    if e["itm"]:
+        what += f"; the other {e['itm']} are identical to versions that load before them or to copies in other plugins"
+    return (what + ". Nothing places them in a cell, lists them in a container or leveled list, names them in a "
+            "script or dialogue result, or speaks them. Taking it out changes no record's winner and loses nothing "
+            "that is used.")
+
+
+def write_unneeded_report(game_dir, res, disabled, kept, dry_run=False):
+    """The report of the orphan check, next to the other files --redundant keeps (the tools' generated folder):
+    for each plugin disabled as unneeded, or that would be, its name, why, its records by type and the name hint;
+    then the orphans that were kept and why. Returns the path."""
+    path = MP.state_path(game_dir, UNNEEDED_REPORT)
+    N = res["names"]
+
+    def entry(e, status):
+        lines = [f"  {N[e['plugin']]}  ({status})", "    why: " + orphan_why(e)]
+        counts = res["info"][e["plugin"]].get("counts")
+        if counts:
+            lines.append(f"    records: {sum(counts.values())} ({_type_text(counts, 12)})")
+        hint = orphan_hint(res, e["plugin"])
+        if hint:
+            lines.append(f"    name hint: {hint}")
+        return lines
+
+    out = [f"; {UNNEEDED_REPORT}: plugins that add only records nothing else uses (usually a patch for a mod that "
+           "isn't installed),",
+           "; from the last --redundant run (--full runs it too). Plugins disabled as unneeded can be turned back on",
+           f"; with --redundant-undo NAME. A plugin you chose to keep stays on: it is listed under kept.", ""]
+    word = "Would be disabled (dry run)" if dry_run else "Disabled as unneeded"
+    out.append(f"{word} ({len(disabled)}):")
+    for e in disabled:
+        out += entry(e, "would be disabled: dry run" if dry_run else "disabled")
+    if not disabled:
+        out.append("  none")
+    out += ["", f"Kept ({len(kept)}):"]
+    for e, why in kept:
+        out += entry(e, "kept")
+        out.append(f"    kept because: {why}")
+    if not kept:
+        out.append("  none")
+    out += ["", unneeded_line(0 if dry_run else len(disabled))]
+    with atomic_open(path, encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+    return path
+
+
+def finish_unneeded(args, game_dir, res, disabled, kept, vroot, paths, dry_run=False):
+    """End of the orphan check: list the orphans that were kept on screen, write the report file and remember how
+    many were disabled as unneeded (the wrapper prints the one summary line)."""
+    global UNNEEDED_RUN
+    N = res["names"]
+    kept_rows = [(e, e["kept"]) for e in kept]
+    if kept_rows:
+        print(f"\n  Orphans kept ({len(kept_rows)}): they add only records nothing else uses, but stay on:")
+        for e, why in kept_rows:
+            print(f"    {N[e['plugin']]}: {why}")
+    if dry_run or args.dry_run:                         # a dry run writes nothing, not even the report
+        print(f"\n  Dry run: the report of the plugins disabled as unneeded ({UNNEEDED_REPORT}) was not written.")
+        UNNEEDED_RUN = 0
+        return
+    try:
+        path = write_unneeded_report(game_dir, res, disabled, kept_rows)
+        print(f"\n  Report of the plugins disabled as unneeded: {path}")
+    except OSError as e:
+        print(f"\n  Could not write the report of the plugins disabled as unneeded ({e}).")
+    UNNEEDED_RUN = len(disabled)
+
+
 def _run_redundant(args):
     """--redundant / --redundant-auto: find plugins doing the same job as another, describe each and how they
-    overlap, and (asking, or with --redundant-auto for the sure ones) turn the redundant one off."""
+    overlap, and (asking, or with --redundant-auto for the sure ones) turn the redundant one off. Plugins that
+    add only records nothing else uses are disabled in every mode, without asking."""
+    global UNNEEDED_RUN
+    UNNEEDED_RUN = None
+    try:
+        return _run_redundant_steps(args)
+    finally:
+        if UNNEEDED_RUN is not None:
+            print("\n" + unneeded_line(UNNEEDED_RUN))
+
+
+def _run_redundant_steps(args):
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     print("\n" + "=" * 70 + "\nREDUNDANT PLUGINS (two plugins doing the same job)\n" + "=" * 70)
@@ -9580,7 +9979,7 @@ def _run_redundant(args):
     paths = {n.lower(): p for n, p in plugins}
     off_rec, both = read_redundant(game_dir)
     print(f"  Comparing the records of {len(plugins)} active plugins...", file=sys.stderr)
-    ours = {n.lower() for n, _p in plugins if is_our_patch(n) or not multipatch_source(n)}
+    ours = {n.lower() for n, _p in plugins if OUR.is_generated_name(n) or not multipatch_source(n)}
     ours |= {k.lower() for k in read_merge_record(game_dir)}
     soft = set()
     for dep, mods in read_added_masters(game_dir).items():
@@ -9591,8 +9990,12 @@ def _run_redundant(args):
                     soft.add((dep.lower(), mod.lower()))
             except (OSError, FormatError, IndexError):
                 pass
-    res = find_redundant(plugins, lua=lua_required_plugins(data_dir), keep_both=both, no_candidates=ours,
-                         soft_masters=soft)
+    lua_plugins, lua_ids = lua_mentions(data_dir)
+    res = find_redundant(plugins, lua=lua_plugins, keep_both=both, no_candidates=ours,
+                         soft_masters=soft, lua_ids=lua_ids)
+    if res.get("unreadable"):
+        print("No plugins will be turned off: could not read the master lists of "
+              + ", ".join(res["unreadable"]) + ".")
     vroot = None
     if not getattr(args, "no_vortex", False):
         try:
@@ -9601,54 +10004,81 @@ def _run_redundant(args):
             vroot = None
     N = res["names"]
     exact, variant = res["exact"], res["variant"]
+    covered = res.get("covered", [])
+    orphan = res.get("orphan", [])
+    master_itm = res.get("master_itm", [])
     if off_rec:
         print(f"  Turned off earlier (in {REDUNDANT_RECORD}; --redundant-undo puts them back): "
-              + ", ".join(f"{n} (kept {k})" for n, (k, _w) in off_rec.items()))
+              + ", ".join(f"{n} ({redundant_off_label(k, w)})" for n, (k, w) in off_rec.items()))
     if both:
         print(f"  Already answered, not asked again (keep both, in {REDUNDANT_RECORD}; --redundant-undo forgets): "
               + "; ".join(" + ".join(N.get(x, x) for x in sorted(pair)) for pair in sorted(both, key=sorted)))
-    if not exact and not variant:
-        print("  None found.")
+    if master_itm:
+        print(f"\n  Only identical to a master (.esm) ({len(master_itm)}): identical-to-master records (ITM), dirty "
+              f"data that --clean removes. Not a conflict between two plugins; nothing is turned off and nothing "
+              f"is asked.")
+        for e in master_itm:
+            for line in redundant_master_itm_lines(e, res, vroot, paths):
+                print(line)
+    if not exact and not covered and not variant and not orphan:
+        if not master_itm:
+            print("  None found.")
+        finish_unneeded(args, game_dir, res, [], res.get("orphan_kept", []), vroot, paths)
         return 0
+    console, why_not_console = console_interactive()
+    interactive = console and not getattr(args, "no_interactive", False)
+    auto = getattr(args, "redundant_auto", False)
+
+    def asked(kind, g):
+        """Will this group be asked about (so its explanation belongs right before its prompt)?"""
+        if not interactive:
+            return False
+        if kind in ("exact", "covered"):
+            return not (auto and g["confidence"] == "high" and g["plugin"].endswith(".esp"))
+        if kind == "orphan":
+            return False                               # never asked: disabled, or kept, in every mode
+        return any(x not in g["blocked"] for x in (g["a"], g["b"]))
+
     groups = []
     if exact:
         print(f"\n  Doing nothing another plugin doesn't already do ({len(exact)}): taking one out changes no "
               f"record in the game.")
     for e in exact:
-        l, k = e["plugin"], e["keep"]
-        nonitm = e["records"] - e["itm"]
-        print(f"\n  [{e['confidence']}] {N[l]}  ->  turn off, keep {N[k]}")
-        others = "" if e["confidence"] == "high" else \
-            f" ({e['copies'][k]} of them) and of " + ", ".join(N[x] for x in e["copies"] if x != k)
-        if not nonitm:
-            what = f"all {e['records']} of its records are identical to the version loading before them (ITM)"
-        elif not e["itm"]:
-            what = f"all {e['records']} of its records are identical copies of {N[k]}'s{others}"
-        else:
-            what = (f"{e['itm']} of its {e['records']} records are identical to the version loading before them "
-                    f"(ITM); the other {nonitm} are identical copies of {N[k]}'s{others}")
-        print(f"    why: {what}. Taking it out changes no record's winner and loses no record.")
-        for line in describe_plugin(res, l, vroot, paths) + describe_plugin(res, k, vroot, paths):
-            print("  " + line)
-        for line in describe_overlap(res, l, k):
-            print("  " + line)
         groups.append(("exact", e))
+        if asked("exact", e):
+            continue                                   # explained right before its question
+        for line in redundant_exact_lines(e, res, vroot, paths):
+            print(line)
+    if covered:
+        print(f"\n  Covered by several other plugins ({len(covered)}): every record is a byte-identical copy of the "
+              f"same record in other active plugins (a modular piece of a combined plugin). Taking one out changes "
+              f"no record in the game and loses nothing; the plugins covering it stay.")
+    for e in covered:
+        groups.append(("covered", e))
+        if asked("covered", e):
+            continue                                   # explained right before its question
+        for line in redundant_covered_lines(e, res, vroot, paths):
+            print(line)
+    if orphan:
+        print(f"\n  Adding only records nothing else uses ({len(orphan)}): usually a patch for a mod that isn't "
+              f"installed. Taking one out changes no record in the game and loses nothing that is used.")
+    for e in orphan:
+        groups.append(("orphan", e))
+        if asked("orphan", e):
+            continue                                   # explained right before its question
+        for line in redundant_orphan_lines(e, res, vroot, paths):
+            print(line)
     if variant:
         print(f"\n  Two versions of one mod, both active ({len(variant)}): most records shared and identical. "
               f"Their differences are real conflicts, so nothing here is turned off unless you choose to.")
     for v in variant:
-        a, b = v["a"], v["b"]
-        print(f"\n  [choice] {N[a]}  vs  {N[b]}")
-        for line in describe_plugin(res, a, vroot, paths) + describe_plugin(res, b, vroot, paths) \
-                + describe_overlap(res, a, b):
-            print("  " + line)
-        for x, why in v["blocked"].items():
-            print(f"    {N[x]} can't be turned off: {why}")
         groups.append(("variant", v))
-    console, why_not_console = console_interactive()
-    interactive = console and not getattr(args, "no_interactive", False)
-    auto = getattr(args, "redundant_auto", False)
-    sure = [g for kind, g in groups if kind == "exact" and g["confidence"] == "high" and g["plugin"].endswith(".esp")]
+        if asked("variant", v):
+            continue                                   # explained right before its question
+        for line in redundant_variant_lines(v, res, vroot, paths):
+            print(line)
+    sure = [g for kind, g in groups if kind in ("exact", "covered") and g["confidence"] == "high"
+            and g["plugin"].endswith(".esp")]
     if not interactive:
         why = "--no-interactive was given" if console else why_not_console
         print(f"\n  Not asking: {why}. " + (f"Turning off the {len(sure)} high-confidence duplicate(s) (--redundant-auto); "
@@ -9657,34 +10087,58 @@ def _run_redundant(args):
     elif auto and sure:
         print(f"\n  --redundant-auto: the {len(sure)} high-confidence duplicate(s) are turned off without asking; "
               f"asking about the other {len(groups) - len(sure)}.")
-    turn_off, new_both = [], set()
+    # orphans are disabled in every mode, before any question (a "q" to stop asking doesn't stop it)
+    turn_off = [(g["plugin"], "", "adds only records nothing else uses") for kind, g in groups
+                if kind == "orphan" and not is_master_file(g["plugin"])]
+    new_both = set()
     quit_asking = False
     for kind, g in groups:
         if quit_asking:
             break
-        if kind == "exact":
+        if kind == "orphan":
+            continue                                   # already in turn_off
+        if kind in ("exact", "covered"):
             l, k = g["plugin"], g["keep"]
+            if is_master_file(l):                      # never: find_redundant doesn't offer a master
+                print(f"  Not turned off (a master .esm is never turned off): {N[l]}")
+                continue
+            if kind == "covered":                      # the reason lists every covering plugin, for --redundant-undo
+                cover = sorted(g["copies"], key=lambda x: (-g["copies"][x], res["pos"][x]))
+                why_off = COVERED_BY + " | ".join(N[x] for x in cover)
+                keep_text = "covered by " + ", ".join(N[x] for x in cover[:-1]) + " and " + N[cover[-1]]
+            else:
+                why_off = "doubles " + N[k] + (" (all ITM)" if g["itm"] == g["records"] else "")
+                keep_text = "keep " + N[k]
             if auto and g["confidence"] == "high" and l.endswith(".esp"):
-                turn_off.append((l, k, "doubles " + N[k] + (" (all ITM)" if g["itm"] == g["records"] else "")))
+                turn_off.append((l, k, why_off))
                 continue
             if not interactive:
                 continue
-            ans = ask(f"\n  [{g['confidence']}] {N[l]}: [o] turn it off (keep {N[k]})  [k] keep both  "
+            for line in (redundant_covered_lines if kind == "covered" else redundant_exact_lines)(g, res, vroot, paths):
+                print(line)
+            ans = ask(f"\n  [{g['confidence']}] {N[l]}: [o] turn it off ({keep_text})  [k] keep both  "
                       f"[s] skip (ask again next time)  [q] stop asking > ")
             if ans is None or ans.startswith("q"):
                 quit_asking = True
                 continue
             if ans.startswith("o"):
-                turn_off.append((l, k, "doubles " + N[k]))
+                turn_off.append((l, k, why_off if kind == "covered" else "doubles " + N[k]))
             elif ans.startswith("k"):
                 new_both.add(frozenset((l, k)))
         else:
             a, b = g["a"], g["b"]
             if not interactive:
                 continue
-            opts = [x for x in (a, b) if x not in g["blocked"]]
+            # not the plugin another one was turned off for: its records would then be in no active plugin
+            kept_for = {k for _l, k, _w in turn_off if k} | {
+                keeper.lower() for removed, (keeper, _why) in off_rec.items()
+                if keeper and removed.lower() not in paths
+            }
+            opts = [x for x in (a, b) if x not in g["blocked"] and x not in kept_for]
             if not opts:
                 continue
+            for line in redundant_variant_lines(g, res, vroot, paths):
+                print(line)
             prompt = "\n  " + "  ".join(f"[{c}] keep {N[keep]}, turn off {N[x]}" for c, keep, x in
                                         (("a", a, b), ("b", b, a)) if x in opts) + "  [k] keep both  [s] skip > "
             ans = ask(prompt.replace(" > ", "  [q] stop asking > "))
@@ -9701,10 +10155,14 @@ def _run_redundant(args):
         if not interactive and not auto:
             print("\n  Report only (nothing changed). --redundant in a console asks about each; --redundant-auto "
                   "turns off the high-confidence ones by itself.")
+        finish_unneeded(args, game_dir, res, [], res.get("orphan_kept", []), vroot, paths)
         return 1
     if args.dry_run:
         print("\n  Dry run: would turn off " + (", ".join(N[l] for l, _k, _w in turn_off) or "nothing") + ".")
+        finish_unneeded(args, game_dir, res, [g for kind, g in groups if kind == "orphan"],
+                        res.get("orphan_kept", []), vroot, paths, dry_run=True)
         return 1
+    turn_off = [(l, k, w) for l, k, w in turn_off if not is_master_file(l)]
     if turn_off:
         gone = {l for l, _k, _w in turn_off}
         ini = args.ini or os.path.join(game_dir, "Morrowind.ini")
@@ -9713,16 +10171,16 @@ def _run_redundant(args):
             backup = set_game_files(ini, [n for n in cur if n.lower() not in gone], "--redundant")
         rebuild = OrderedDict()
         for l, k, w in turn_off:
-            off_rec[N[l]] = (N[k], w)
+            off_rec[N[l]] = (N[k] if k else "", w)
             owner = merge_owner.get(l)
             if owner:
                 merged = next((m for m in read_merge_record(game_dir) if m.lower() == owner), owner)
                 rebuild.setdefault(merged, []).append(N[l])
-                print(f"  turned off {N[l]} (kept {N[k]}): it is merged into {merged}, which must be rebuilt "
-                      f"without it")
+                print(f"  turned off {N[l]} ({redundant_off_label(N[k], w) if k else 'its records are unused'}): it is merged into "
+                      f"{merged}, which must be rebuilt without it")
             else:
-                print(f"  turned off {N[l]} (kept {N[k]})")
-            fix_log_line(args, game_dir, f"--redundant: turned off {N[l]} (kept {N[k]}; {w})"
+                print(f"  turned off {N[l]} ({redundant_off_label(N[k], w) if k else 'its records are unused'})")
+            fix_log_line(args, game_dir, f"--redundant: turned off {N[l]} ({redundant_off_label(N[k], w) if k else 'no record used'}; {w})"
                          + (f"; merged into {owner}: marked for rebuild" if owner else ""))
         if rebuild:
             mark_merge_rebuild(game_dir, rebuild)
@@ -9734,7 +10192,10 @@ def _run_redundant(args):
             drop_vanished_added_masters(args)          # now, so no plugin is left listing a master that's off
     write_redundant(game_dir, off_rec, both | new_both, names=N)
     for pair in new_both:
-        print("  keeping both: " + " + ".join(N[x] for x in sorted(pair)) + " (not asked again)")
+        print("  keeping both: " + " + ".join(N.get(x, x) for x in sorted(pair)) + " (not asked again)")
+    done_orphans = {l for l, k, _w in turn_off if not k}
+    finish_unneeded(args, game_dir, res, [e for e in orphan if e["plugin"] in done_orphans],
+                    res.get("orphan_kept", []), vroot, paths)
     return 1
 
 
@@ -9813,6 +10274,7 @@ def run_redundant_undo(args):
         print("--redundant-undo would turn back on: " + (", ".join(todo) or "nothing")
               + ("" if args.redundant_undo else f"; and forget {len(both)} keep-both choice(s)"))
         return 0
+    new_keep = set()
     if todo:
         lookup = index_dir(data_dir)
         cur = read_load_order(args) or []
@@ -9829,11 +10291,28 @@ def run_redundant_undo(args):
                         and os.path.getmtime(cp) > mt:
                     at = i
                     break
+            # never in the tail (XE Sky Variations, our merges, our final patches): they load after every mod
+            at = min(at, OUR.tail_start(order, list(ORDER_TAIL_EXTRA) + [AUTO_MERGE_NAME]
+                                        + list(read_merge_record(game_dir))))
             order.insert(at, name)
-        backup = set_game_files(args.ini or os.path.join(game_dir, "Morrowind.ini"), order, "--redundant-undo")
-        print(f"  Turned back on: {', '.join(todo)} (old list saved as {backup}). --sort puts them in their place.")
+        back_low = {os.path.basename(p).lower() for p in back}
+        missing = [n for n in todo if n.lower() not in lookup]
+        on_already = [n for n in todo if n.lower() in lookup and n.lower() not in back_low]
+        if back:
+            backup = set_game_files(args.ini or os.path.join(game_dir, "Morrowind.ini"), order, "--redundant-undo")
+            print(f"  Turned back on: {', '.join(os.path.basename(p) for p in back)} (old list saved as {backup}). "
+                  f"--sort puts them in their place.")
+        if on_already:
+            print(f"  Already in the load order (or inside a merge): {', '.join(on_already)}")
+        if missing:
+            print(f"  Not found in Data Files, so not turned back on (still listed in {REDUNDANT_RECORD}): "
+                  + ", ".join(missing))
+        todo = [n for n in todo if n not in missing]
     for n in todo:
-        del off_rec[n]
+        keep = off_rec.pop(n)[0]
+        # your undo is a choice to keep it: --redundant doesn't turn it off again by itself (an orphan, or a
+        # --redundant-auto duplicate of the plugin it was turned off for)
+        new_keep.add(frozenset((n.lower(), keep.lower() if keep else ORPHAN_PARTNER)))
         fix_log_line(args, game_dir, f"--redundant-undo: turned {n} back on")
     pending = read_merge_rebuild(game_dir)
     if pending and todo:                     # a merge waiting to drop it no longer needs to
@@ -9843,7 +10322,10 @@ def run_redundant_undo(args):
     if not args.redundant_undo and both:
         print(f"  Forgot {len(both)} keep-both choice(s).")
         both = set()
-    write_redundant(game_dir, off_rec, both)
+    if new_keep:
+        print(f"  Remembered as kept ({REDUNDANT_RECORD}): --redundant won't turn "
+              f"{'it' if len(new_keep) == 1 else 'them'} off again by itself.")
+    write_redundant(game_dir, off_rec, both | new_keep)
     return 0
 
 
@@ -9879,8 +10361,8 @@ def unfinished_writes(data_dir):
 
 
 def release_redundant(args):
-    """A plugin --redundant turned off comes back on when the plugin kept in its place is gone (not in Data
-    Files, or no longer active)."""
+    """A plugin --redundant turned off comes back on when the plugin kept in its place (for a covered one, any of
+    the plugins covering it) is gone (not in Data Files, or no longer active)."""
     if getattr(args, "plugins", None) or getattr(args, "openmw_cfg", None) or args.dry_run:
         return 0
     data_dir = os.path.abspath(args.data_dir)
@@ -9890,8 +10372,17 @@ def release_redundant(args):
         return 0
     lookup = index_dir(data_dir)
     active = {n.lower() for n in (read_load_order(args) or [])} | merged_away(game_dir, data_dir)
-    lost = [(n, k) for n, (k, _w) in off_rec.items() if n.lower() in lookup
-            and (k.lower() not in lookup or k.lower() not in active)]
+    off_low = {n.lower() for n in off_rec}
+
+    def gone(c):
+        # a kept plugin that --redundant itself turned off (it was a version of another one, say) is not gone: it is
+        # still in Data Files, and what it stands in for is still there; it only comes back when its own reason lapses
+        low = c.lower()
+        return low not in lookup or (low not in active and low not in off_low)
+    # (no kept plugin: an orphan; a covered plugin comes back when any one of its covering plugins is gone)
+    lost = [(n, next(c for c in covering_names(k, w) if gone(c)))
+            for n, (k, w) in off_rec.items() if k and n.lower() in lookup
+            and any(gone(c) for c in covering_names(k, w))]
     if not lost:
         return 0
     print("\nPlugins --redundant turned off whose kept plugin is gone:")
@@ -10267,8 +10758,7 @@ def compute_order(plugins, rule_sets, current_order):
         merges = []
     if AUTO_MERGE_NAME not in merges:
         merges.insert(0, AUTO_MERGE_NAME)
-    for want in list(ORDER_TAIL_EXTRA) + merges + [
-            PERFORMER_PATCH, CELL_WINNER_PATCH, PLACE_PATCH_NAME, "mwdialog_check - MWScriptFix.esp", MULTI_PATCH_NAME]:
+    for want in list(ORDER_TAIL_EXTRA) + merges + list(OUR.TAIL_ORDER):
         n = low.get(want.lower())
         if n not in order or n in tail:
             continue
@@ -10378,9 +10868,8 @@ def content_rules(plugins):
                 if target:
                     used[n].add((NPC_LINK_SUBS[sub], target))
     counts = []
-    ours = {x.lower() for x in OUR_PATCHES} | {AUTO_MERGE_NAME.lower()} | {
-        k.lower() for k in read_merge_record(os.path.dirname(os.path.dirname(os.path.abspath(plugins[0][1]))))
-    } if plugins else set()
+    ours = OUR.generated_lower(
+        read_merge_record(os.path.dirname(os.path.dirname(os.path.abspath(plugins[0][1]))))) if plugins else set()
     esps = [(n, p) for n, p in plugins if n.lower().endswith(".esp") and n.lower() not in ours]
     # Records a master (.esm) defines are overridden by many unrelated mods (two NPC replacers both
     # change vanilla NPCs); only records an .esp itself adds say "this one patches that one".
@@ -10725,8 +11214,7 @@ def run_sort(args, plugins):
     if not args.no_content_order:
         print("  Reading plugins to find patches that must follow the mods they change...", file=sys.stderr)
         crules = content_rules(plugins)
-        ours = {x.lower() for x in OUR_PATCHES} | {AUTO_MERGE_NAME.lower()} | {
-            k.lower() for k in read_merge_record(os.path.dirname(os.path.abspath(args.data_dir)))}
+        ours = OUR.generated_lower(read_merge_record(os.path.dirname(os.path.abspath(args.data_dir))))
         frules = cell_filter_rules(plugins, ours)
         crules += frules
         rule_sets.insert(1, crules)            # after your rules file, before mlox's
@@ -10859,19 +11347,28 @@ def run_sort(args, plugins):
     # only a different order calls for --fix and --multipatch again; new dates on the same order don't, nor does an
     # order that only swaps plugins with nothing (or only identical copies) in common: the same versions win
     args.sort_changed = bool(moved)
+    # the follow-up (--fix --multipatch) runs only for a standalone --sort: --full's sorts and --auto-merge's
+    # internal sort carry --no-follow-up. Say "--fix and --multipatch run" only when it will.
+    follow_up = not getattr(args, "no_follow_fix", False)
+    if follow_up:
+        runs = ", so --fix and --multipatch run"
+    elif IN_FULL:
+        runs = "; --fix and the Multipatch run once, at the end of --full"
+    else:
+        runs = ""
     if not moved:
-        print("  The order itself is the same (only dates changed), so --fix and --multipatch aren't needed.")
+        print("  The order itself is the same (only dates changed)"
+              + (", so --fix and --multipatch aren't needed." if follow_up else "."))
     else:
         found = SORTCHECK.clashes(current, order, paths)
         if found is None:
-            print("  A plugin that moved couldn't be read, so --fix and --multipatch run to be safe.")
+            print("  A plugin that moved couldn't be read" + (runs + " to be safe." if follow_up else runs + "."))
         elif not found:
             args.sort_changed = False
-            print("  No two plugins that change the same thing swapped places: the same versions win, so --fix and "
-                  "--multipatch aren't needed.")
+            print("  No two plugins that change the same thing swapped places: the same versions win"
+                  + (", so --fix and --multipatch aren't needed." if follow_up else "."))
         else:
-            print(f"  {len(found)} pair(s) of plugins that change the same thing swapped places, so --fix and "
-                  f"--multipatch run:")
+            print(f"  {len(found)} pair(s) of plugins that change the same thing swapped places" + runs + ":")
             for a, b, keys in found[:10]:
                 print(f"    {b} now before {a}: {SORTCHECK.describe(keys)}")
             if len(found) > 10:
@@ -10938,8 +11435,7 @@ def full_missing_masters(args, game_dir):
         names += inputs
     # this tool's own patches are rebuilt by --full against what's there now: their masters don't count here
     # (--sort and --play still check them)
-    ours = {x.lower() for x in OUR_PATCHES} | {CELL_WINNER_PATCH.lower(), PERFORMER_PATCH.lower(),
-                                                AUTO_MERGE_NAME.lower()} | {k.lower() for k in read_merge_record(game_dir)}
+    ours = OUR.generated_lower(read_merge_record(game_dir))
     missing, seen = [], set(ours)
     for n in names:
         if n.lower() in seen:
@@ -10984,9 +11480,9 @@ def sync_master_sizes_now(args, plugins, world=None):
     only = {n.lower() for n in (getattr(args, "only", None) or ())}
     for name, path in plugins:
         low = name.lower()
-        if not (low.endswith(FIXABLE_EXT) or is_our_patch(name) or low == AUTO_MERGE_NAME.lower()):
+        if not (low.endswith(FIXABLE_EXT) or OUR.is_generated_name(name)):
             continue
-        owned = is_our_patch(name) or low == AUTO_MERGE_NAME.lower()
+        owned = OUR.is_generated_name(name)
         if only and (owned or low not in only):
             continue
         if not owned and not getattr(args, "sync_master_sizes", True):
@@ -11050,37 +11546,98 @@ def _sync_one_plugin_master_sizes(path, plugin, sizes, verdicts, ref_err, backup
     return True
 
 
-def _unfixable_errors(args, scanned=None):
-    """[(plugin, topic, message)]: ERROR findings a later --fix would not auto-repair (used by --full's mid-check
-    when patches are deferred). `scanned` is (report, world, plugins) from the check that just ran; without it
-    the load order is scanned here."""
+def _classify_errors(args, scanned=None):
+    """(report, world, plugins, rows): every ERROR finding with how a later --fix deals with it. A row is
+    (issue, route) where issue is the report's (severity, plugin, topic, info, message) and route is None when
+    --fix would not repair it, else (kind, detail): "plan" (an in-place or ESM-patch edit; detail (op, text)),
+    "item" (a pointer the Multipatch or --fix changes; detail (action, how it was judged)), "plugin" (some other
+    item fix of that plugin), "covered" (an existing generated patch has it), "early" (an object a patch
+    defines or places early). `scanned` is (report, world, plugins) from the check that just ran; without it
+    the load order is scanned here. mwdialog_fullreport groups the rows."""
     if scanned:
         report, world, plugins = scanned
     else:
         report = Report()
         plugins, bsas, data_dirs = resolve(args, report)
         if not plugins:
-            return [(p, t, msg) for sev, p, t, _i, msg in report.issues if sev == "ERROR"]
+            return report, None, plugins, [(i, None) for i in report.issues if i[0] == "ERROR"]
         world = scan(args, plugins, bsas, data_dirs, report)
     esp_plans, esm_plans, _skipped, _manual = plan_fixes(report, world, plugins, None, True)
-    planned = {(p.lower(), x[2]) for plans in (esp_plans, esm_plans)
+    planned = {(p.lower(), x[2]): (x[0][0], x[1]) for plans in (esp_plans, esm_plans)
                for p, pp in plans.items() for items in pp.values() for x in items}
     item_plugins = {fx["plugin"].lower() for fx in getattr(world, "item_fixes", [])
                     if fx["plugin"].lower() not in world.unfixable}
+    item_plugins |= {c["plugin"].lower() for c in getattr(world, "dangling_cells", [])}    # the Multipatch fixes these
     covered = set()
     for pn in (PATCH_NAME, PLACE_PATCH_NAME):
         covered |= patch_contents(os.path.join(args.data_dir, pn))
-    out = []
-    for sev, plugin, topic, info, msg in report.issues:
+    # Objects a generated patch defines or places early (the ESM / placeholder patch), whether or not that patch
+    # exists yet: an .esp that places one before it is defined is fixed by the last --fix, so not unfixable. A
+    # master that does the same is not: a patch loads too late for it.
+    early = set()
+    for attr in ("early_needed", "early_placed", "unplaced", "missing_objects"):
+        early |= {o.lower() for o in (getattr(world, attr, None) or {})}
+    # References to records that don't exist, which the Multipatch removes with override records (item_fixes marked
+    # "dangling"): matched per message, so another error in the same plugin is still judged on its own. Report-only
+    # fields are WARNs and never get here.
+    pointer_msgs = {}                    # (plugin lower, message) -> (action, how it was judged)
+    for fx in getattr(world, "item_fixes", []) or []:
+        if fx["plugin"].lower() in world.unfixable or is_our_patch(fx["plugin"]):
+            continue
+        for msg, action in fx.get("msgs") or ():
+            pointer_msgs[(fx["plugin"].lower(), msg)] = (action, (fx.get("detail") or {}).get(msg),
+                                                         bool(fx.get("dangling")))
+    for c in getattr(world, "dangling_cells", []) or []:
+        if c["plugin"].lower() in world.unfixable or is_our_patch(c["plugin"]):
+            continue
+        for msg, action in c.get("msgs") or ():
+            pointer_msgs[(c["plugin"].lower(), msg)] = (action, None, True)
+    rows = []
+    for issue in report.issues:
+        sev, plugin, topic, info, msg = issue
         if sev != "ERROR" or is_our_patch(plugin):
             continue
         label = issue_label(topic, info, msg)
-        if (plugin.lower(), label) in planned or plugin.lower() in item_plugins:
-            continue
-        if covered_by_patches((sev, plugin, topic, info, msg), covered):
-            continue
-        out.append((plugin, topic, msg))
-    return out
+        pl = plugin.lower()
+        route = None
+        if (pl, label) in planned:
+            route = ("plan", planned[(pl, label)])
+        elif (pl, msg) in pointer_msgs:
+            route = ("item", pointer_msgs[(pl, msg)][:2])
+        elif pl in item_plugins:
+            route = ("plugin", None)
+        elif covered_by_patches(issue, covered):
+            route = ("covered", None)
+        elif (pl.endswith(FIXABLE_EXT) and info and info.lower() in early
+                and (topic.startswith("cell ") or topic.startswith("script "))):
+            route = ("early", None)
+        rows.append((issue, route))
+    return report, world, plugins, rows
+
+
+def _unfixable_errors(args, scanned=None):
+    """[(plugin, topic, message)]: ERROR findings a later --fix would not auto-repair (used by --full's mid-check
+    when patches are deferred). `scanned` is (report, world, plugins) from the check that just ran; without it
+    the load order is scanned here."""
+    return _unfixable_rows(_classify_errors(args, scanned)[3])
+
+
+def _unfixable_rows(rows):
+    """[(plugin, topic, message)] of the classified rows --fix would not repair."""
+    return [(i[1], i[2], i[4]) for i, route in rows if route is None]
+
+
+def _stop_report_lines(args, scanned, classified=None):
+    """The lines that explain --full's stop (mwdialog_fullreport): automerge is still pending, and the errors grouped
+    by plugin, installed master version and repair action. `classified` is _classify_errors' answer when the gate
+    already has it; else the check's own scan (`scanned`) is classified here. Never stops the stop itself."""
+    try:
+        if classified is None and scanned:
+            classified = _classify_errors(args, scanned)
+        return FULLREPORT.stop_report(sys.modules[__name__], classified)
+    except Exception as e:                     # the explanation is a courtesy: the gate and its list stay
+        return ["Automerge has NOT run: it is still pending, and this stop skipped it. Nothing was merged.",
+                f"(the grouped error report failed: {e})"]
 
 
 def full_check(args, game_dir, stage, allow_fixable=False):
@@ -11102,9 +11659,12 @@ def full_check(args, game_dir, stage, allow_fixable=False):
         for line in f:
             if line.lstrip().startswith("ERROR"):
                 errors += 1
+    scanned = scans[0] if len(scans) == 1 else None
+    classified = None
     if errors and allow_fixable:
-        try:
-            unfix = _unfixable_errors(args, scans[0] if len(scans) == 1 else None)
+        try:                               # classified once: the gate's count and the stop report share it
+            classified = _classify_errors(args, scanned)
+            unfix = _unfixable_rows(classified[3])
         except (OSError, FormatError, ValueError) as e:
             print(f"--full: could not classify fixable errors after {stage} ({e}); treating them as unfixable.")
             unfix = [None] * errors
@@ -11116,9 +11676,13 @@ def full_check(args, game_dir, stage, allow_fixable=False):
               f"built on that pass):")
         for x in [u for u in unfix if u][:10]:
             print(f"  {x[0]}" + (f" [{x[1]}]" if x[1] else "") + f": {x[2]}")
+        for line in _stop_report_lines(args, scanned, classified):
+            print(line)
         errors = len(unfix)
     elif errors:
         print(f"--full: {errors} error(s) left after {stage}; stopping here so nothing builds on them.")
+        for line in _stop_report_lines(args, scanned):
+            print(line)
     if errors:
         try:
             subprocess.Popen(["notepad", report_path])
@@ -11360,8 +11924,9 @@ def run_full(args):
     first, second = full_steps(args, game_dir, common)
     if args.dry_run:
         print("--full --dry-run: each step only shows its plan, so later steps see the load order as it is now.")
-    global IN_FULL, FULL_FINAL_PASS
+    global IN_FULL, FULL_FINAL_PASS, UNNEEDED_RUN
     IN_FULL = True
+    UNNEEDED_RUN = None                          # set by the redundant step, if it runs
     done, stopped = [], None
     total = len(first) + len(second)
     try:
@@ -11420,6 +11985,8 @@ def run_full(args):
         print(f"  Active plugins now: {len(cur)}" + (f" ({len(cur) + total - len(rec)} before merging)" if rec else ""))
     except (OSError, ValueError):
         pass
+    if UNNEEDED_RUN is not None:
+        print("  " + unneeded_line(UNNEEDED_RUN))
     if stopped:
         print(f"\n--full stopped: {stopped}. Fix what the report shows, then run --full again.")
         return 2
@@ -11821,14 +12388,15 @@ def check_parser():
     tc.add_argument("--scriptfix", "--soundfix", action="store_true",
                     help="(was --soundfix) rewrite the scripts that start a sound only while GetSoundPlaying says it isn't playing "
                          "(this engine answers 0, so they restart it every frame) to keep their own state, and "
-                         "recompile them with MWRecompile into 'mwdialog_check - MWScriptFix.esp'. --fix does this too. "
+                         f"recompile them with MWRecompile into '{OUR.SCRIPTFIX_NAME}'. --fix does this too. "
                          "Only scripts whose source recompiles to their shipped bytecode are changed; the report "
                          "(mwdialog_scriptfix_report.txt) lists the rest. "
                          "With --dry-run, compilation and the report are deferred")
     tc.add_argument("--scriptfix-report", "--soundfix-report", action="store_true",
-                    help="write the report without installing the script patch")
+                    help="write the report without changing the load order or installing the script patch "
+                         "(also works with --dry-run)")
     tc.add_argument("--scriptfix-undo", "--soundfix-undo", action="store_true",
-                    help="take 'mwdialog_check - MWScriptFix.esp' out (backed up first), with its helper data")
+                    help=f"take '{OUR.SCRIPTFIX_NAME}' out (backed up first), with its helper data")
     tc.add_argument("--scriptfix-loop-mode", "--soundfix-loop-mode", choices=("flag", "restart"), default="flag",
                     help="flag (default): a loop starts once, re-armed on a game load and by the mwscriptfix MWSE "
                          "helper when its object comes back; restart: also restarted on every cell change "
@@ -11909,13 +12477,43 @@ def _main(argv=None):
         if args.data_dir is None:
             ap.error('no "Data Files" given and no Morrowind.ini found in the working folder, its parent, or the '
                      "parent of this script's folder")
+    if MAIN_DEPTH == 1:
+        TOP_ARGS = args
+    if args.scriptfix_report:
+        other_actions = ("fix", "full", "all", "sort", "clean", "multipatch", "patch_esm", "play", "play_anyway",
+                         "play_force", "scriptfix", "scriptfix_undo", "add_all_esp", "auto_merge", "merge",
+                         "merge_plan", "update_saves", "update_saves_undo", "restore", "restore_all", "restore_dates",
+                         "restore_unused", "restore_textures", "undo_all", "remove_generated", "repair_sounds",
+                         "discard_fix_answers", "clean_up", "clean_up_undo", "longpaths_undo", "update_rules",
+                         "rebaseline_hashes", "redundant", "redundant_auto", "asset_check", "cell_conflicts",
+                         "header", "trace", "csv", "disable_mismatched", "bug_reports", "cross_cell_unmove")
+        conflicts = [name for name in other_actions if getattr(args, name, False)]
+        conflicts += [name for name in ("unmerge", "reenable", "redundant_undo") if getattr(args, name, None) is not None]
+        if conflicts:
+            ap.error("--scriptfix-report runs on its own; run separately: "
+                     + ", ".join("--" + name.replace("_", "-") for name in conflicts))
+        # A report reads the current order. Skip the normal auto-repair and release steps.
+        args.dry_run = True
+        MP.READ_ONLY = True
+        if not os.path.isdir(args.data_dir):
+            ap.error(f"not a folder: {args.data_dir}")
+        ENC = mwdialog_tes3.ENC = args.encoding
+        cut = truncated_game_files(args)
+        report = Report()
+        plugins, bsas, _data_dirs = resolve(args, report)
+        input_issues = [f"{sev} {plugin}: {message}" for sev, plugin, _topic, _info, message in report.issues]
+        if cut:
+            input_issues.append("Morrowind.ini's plugin list is cut off. The report covers only the plugins listed and found.")
+        for issue in input_issues:
+            print(f"--scriptfix-report: {issue}", file=sys.stderr)
+        import mwdialog_scriptfix
+        return mwdialog_scriptfix.run_scriptfix(args, plugins, bsas, input_issues=input_issues)
     if not os.path.isabs(args.fix_log):   # one fix log for every writer: where the tools keep state (generated\)
         args.fix_log = MP.state_path(os.path.dirname(os.path.abspath(args.data_dir)), args.fix_log)
     if not args.dry_run and os.path.isdir(args.data_dir) and not MP.acquire_game_lock(os.path.dirname(os.path.abspath(args.data_dir))):
         print(MP.RUN_LOCKED_MESSAGE, file=sys.stderr)
         return 1
     if MAIN_DEPTH == 1:
-        TOP_ARGS = args
         if args.discard_fix_answers:
             path = MP.state_path(os.path.dirname(os.path.abspath(args.data_dir)), FIX_ANSWERS_FILE)
             if args.dry_run:
@@ -11941,8 +12539,10 @@ def _main(argv=None):
         if getattr(args, "data_dir", None) and os.path.isdir(args.data_dir):
             for line in unfinished_writes(args.data_dir):
                 print(line, file=sys.stderr)
+        # --play never turns a plugin on (Dej, 2026-12-08): the releases below turn plugins back on by themselves
+        play_run = bool(args.play or args.play_anyway or getattr(args, "play_force", False))
         if (getattr(args, "data_dir", None) and os.path.isdir(args.data_dir)
-                and args.reenable is None and not args.full and preserve_saves(args) != "strict"):
+                and args.reenable is None and not args.full and not play_run and preserve_saves(args) != "strict"):
             try:
                 release_lost_winners(args)
             except (OSError, UnicodeError) as e:
@@ -11952,7 +12552,8 @@ def _main(argv=None):
                     release_lost_doubles(args)
                 except (OSError, UnicodeError, FormatError) as e:
                     print(f"(could not check {DOUBLED_DELETED_FILE}: {e})", file=sys.stderr)
-        if getattr(args, "data_dir", None) and os.path.isdir(args.data_dir) and args.redundant_undo is None:
+        if getattr(args, "data_dir", None) and os.path.isdir(args.data_dir) and args.redundant_undo is None \
+                and not play_run:
             try:
                 release_redundant(args)
             except (OSError, UnicodeError) as e:
@@ -11998,6 +12599,7 @@ def _main(argv=None):
     if getattr(args, "repair_sounds", False):
         return run_repair_sounds(args)
     if not REPAIRING_INI and os.path.isdir(args.data_dir) and not (args.add_all_esp and args.sort) \
+            and not (args.play or args.play_anyway or getattr(args, "play_force", False)) \
             and not (args.header or args.restore or args.restore_all or args.undo_all or args.restore_dates
                      or args.update_saves_undo):
         cut = truncated_game_files(args)
@@ -12207,11 +12809,11 @@ def _main(argv=None):
         return run_merge(args, plugins, bsas, data_dirs)
     if args.cell_conflicts:
         return run_cell_conflicts(args, plugins)
-    if args.scriptfix_undo or ((args.scriptfix or args.scriptfix_report) and not args.fix):
+    if args.scriptfix_undo or (args.scriptfix and not args.fix):
         import mwdialog_scriptfix
         if args.scriptfix_undo:
             return mwdialog_scriptfix.undo(args)
-        if preserve_saves(args) and not (args.dry_run or args.scriptfix_report):
+        if preserve_saves(args) and not args.dry_run:
             print("--scriptfix: not built (--preserve-saves: it adds script variables a saved game holds values for)")
             return 1
         return mwdialog_scriptfix.run_scriptfix(args, plugins, bsas)
@@ -12436,7 +13038,7 @@ def write_bug_reports(args, plugins, report, world, *, section="mwdialog_check")
     conflict_section = f"{section} (conflicts)"
     written = cleared = 0
     for low, (name, path) in names.items():
-        if is_our_patch(name) or low == AUTO_MERGE_NAME.lower() or low in NOT_A_MOD:
+        if OUR.is_generated_name(name) or low in NOT_A_MOD:
             continue
         d = per.get(low)
         lines, asset_lines, conflict_lines = [], [], []

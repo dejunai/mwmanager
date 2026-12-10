@@ -50,8 +50,10 @@ assert(overrides.overrideTableTLaD["balmora, south wall cornerclub"] == nil, "TL
 assert(overrides.overrideTableDL["balmora, south wall cornerclub"] == nil, "DL entry gone")
 assert(overrides.overrideTableTLaD["balmora, temple"] ~= nil, "other places keep LTBD's values")
 assert(overrides.overrideLightTLaD["light_de_lamp_01_128"] ~= nil, "light table untouched")
-assert(#logs == 1 and logs[1]:find("1 interior(s)", 1, true) and logs[1]:find("Balmora, South Wall Cornerclub", 1, true),
-  logs[1])
+local applied = {}
+for _, l in ipairs(logs) do if not l:find("LTBD trace", 1, true) then applied[#applied + 1] = l end end
+assert(#applied == 1 and applied[1]:find("1 interior(s)", 1, true) and applied[1]:find("Balmora, South Wall Cornerclub", 1, true),
+  table.concat(logs, " | "))
 
 -- LTBD not installed: require fails, nothing breaks
 package.loaded["RFD.LetThereBeDarkness.overrides"] = nil

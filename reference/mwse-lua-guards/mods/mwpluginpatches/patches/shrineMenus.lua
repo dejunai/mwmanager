@@ -1,3 +1,4 @@
+local suiteScript = require("suitescript")
 local logInfo = require("suitelog").info
 -- Shrine blessing boxes ("What blessing do you ask for?") from any mod's shrine script:
 --   * a box with no Cancel gets one; it closes the box and sets the shrine's QuestionState back to 0, the
@@ -317,7 +318,7 @@ local function scriptText(ref)
 end
 
 local function shrineState(ref)
-    local ok, ctx = pcall(function() return ref.context end)
+    local ok, ctx = pcall(suiteScript.context, ref)
     if ok and ctx then
         local ok2, v = pcall(function() return ctx.QuestionState end)
         if ok2 and v ~= nil then return ctx end

@@ -234,6 +234,7 @@ end
 -- shown. Only the part that differs is replaced, and a link's @ or #, or a wrap's space or newline, may stand
 -- around words.
 local journalFixes = {}     -- { pattern with two position captures around the wrong part, right part }
+local journalSwaps = {}     -- the same, plus [3] = when(): applied only while it returns true (textFixes.addJournalSwap)
 
 local function loose(s)     -- s as a pattern, letting @, #, or whitespace stand between any two characters
     return (s:gsub(".", function(c)
@@ -256,12 +257,17 @@ end
 
 function textFixes.fixJournalText(text)
     local changed = false
-    for _, jf in ipairs(journalFixes) do
+    local function apply(jf)
         local a, _b, p1, p2 = text:find(jf[1])
         if a then
             text = text:sub(1, p1 - 1) .. jf[2] .. text:sub(p2)
             changed = true
         end
+    end
+    for _, jf in ipairs(journalFixes) do apply(jf) end
+    for _, jf in ipairs(journalSwaps) do
+        local ok, on = pcall(jf[3])
+        if ok and on then apply(jf) end
     end
     return changed and text or nil
 end
@@ -377,18 +383,37 @@ local function buildJournalFixes()
     return #journalFixes
 end
 
-function textFixes.init()
-    if config.textFixesEnabled == false then return false end
-    local n = textFixes.load()
-    event.register("infoGetText", textFixes.onInfoGetText)
+local journalHooked = false
+
+-- The journal book hook (pages rewritten as they are shown), registered once for typo fixes and swaps alike.
+local function hookJournal()
+    if journalHooked then return end
+    journalHooked = true
     idPages = { tes3ui.registerID("MenuBook_page_1"), tes3ui.registerID("MenuBook_page_2") }
     idHypertext = tes3ui.registerID("MenuBook_hypertext")
     idBookmark = tes3ui.registerID("MenuJournal_bookmark")
     idScroll = tes3ui.registerID("MenuJournal_topicscroll")
     idPane = tes3ui.registerID("PartScrollPane_pane")
+    event.register("uiActivated", onJournalMenu, { filter = "MenuJournal" })
+end
+
+--- A journal text replaced in the journal book (and Smart Journal's hover) only while when() returns true: the
+--- quest stage and the stored entry are not changed, the text is swapped each time the pages are drawn. Works
+--- with typo fixes switched off.
+function textFixes.addJournalSwap(wrong, right, when)
+    local jf = textFixes.journalPattern(wrong, right)
+    jf[3] = when
+    journalSwaps[#journalSwaps + 1] = jf
+    hookJournal()
+end
+
+function textFixes.init()
+    if config.textFixesEnabled == false then return false end
+    local n = textFixes.load()
+    event.register("infoGetText", textFixes.onInfoGetText)
     local j = buildJournalFixes()
     if j > 0 then
-        event.register("uiActivated", onJournalMenu, { filter = "MenuJournal" })
+        hookJournal()
     end
     logInfo("[mwpluginpatches] typo fixes: %d loaded (typos.txt, and yours in MWSE\\config\\mwpluginpatches_typos.txt), %d for the journal book", n, j)
     return true

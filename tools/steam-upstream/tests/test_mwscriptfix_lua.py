@@ -18,6 +18,7 @@ pytestmark = pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not a
 
 PAGING = r"""
 package.path = "SUITE/?.lua;" .. package.path
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = { register = function() end }
 mwse = { log = function() end, Logger = { new = function() return false end },
   mcm = { createTemplate = function() return {
@@ -51,6 +52,7 @@ print("ok")
 # formatPageText / pageGroups: headers, ASCII bullet (the indent is a label border), blank line between mods, (cont.)
 FORMATTING = r"""
 package.path = "SUITE/?.lua;" .. package.path
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = { register = function() end }
 mwse = { log = function() end, Logger = { new = function() return false end },
   mcm = { createTemplate = function() return {
@@ -112,6 +114,7 @@ print("ok")
 HELPER = r"""
 package.path = "SUITE/?.lua;" .. package.path
 local handlers, logs = {}, {}
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = { register = function(name, fn) handlers[name] = fn end }
 local infos, buttons, hosts = {}, {}, {}
 tes3ui = { getPalette = function(p) return p end }

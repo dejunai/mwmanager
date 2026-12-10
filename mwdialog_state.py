@@ -11,6 +11,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_paths as MP  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
 import mwdialog_text as MT  # noqa: E402
 import mwdialog_tes3 as _T  # noqa: E402
 from mwdialog_backup import (  # noqa: E402
@@ -64,7 +65,7 @@ def write_generated_record(rec_path, entries):
                 f.write(f"  {rel}\t{size}\n" if size else f"  {rel}\n")
 
 
-CELL_WINNER_PATCH = "mwdialog_check Cell Fixes.esp"
+CELL_WINNER_PATCH = OUR.CELL_WINNER_PATCH
 
 MERGE_RECORD = "mwdialog_merged.txt"
 

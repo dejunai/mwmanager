@@ -21,7 +21,8 @@ package.loaded["mwexitguard.config"] = @@CONFIG@@
 package.loaded["mwexitguard.exit"] = { now = function(reason) rec("exit:" .. reason) end }
 package.loaded["mwexitguard.newgame"] = { init = function() end }
 event = { register = function(name, fn) handlers[name] = fn end }
-mwse = { log = function() end }
+mwseLogs = {}
+mwse = { log = function(f, ...) mwseLogs[#mwseLogs + 1] = string.format(f, ...) end }
 tes3ui = { registerID = function(s) return s end }
 tes3 = {
   scanCode = { F4 = 62 }, gmst = {},
@@ -81,6 +82,22 @@ altF4()
 assert(seq() == "exit:Exit Guard", seq())
 print("ok")
 """, config="{ enabled = true, enableAltF4 = true, skipConfirmation = true }")
+
+
+@needs_luajit
+def test_no_save_during_character_creation_and_saves_are_noted_in_mwse_log():
+    run(r"""
+charGen = 10
+tes3.findGlobal = function(id) assert(id == "CharGenState") return { value = charGen } end
+altF4()
+assert(seq() == "exit:Exit Guard", seq())
+assert(mwseLogs[#mwseLogs]:find("character creation", 1, true))
+charGen = -1
+altF4()
+assert(seq() == "exit:Exit Guard," .. SAVE .. ",exit:Exit Guard", seq())
+assert(mwseLogs[#mwseLogs]:find("Exit save written: exitsave_", 1, true))
+print("ok")
+""")
 
 
 PRUNE = r"""

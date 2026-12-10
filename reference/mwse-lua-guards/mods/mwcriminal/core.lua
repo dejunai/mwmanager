@@ -3,6 +3,7 @@
     demand when the player activates something; nothing is scanned per frame or kept in a growing table (only
     the keyring containers are remembered, as safe handles).
 ]]
+local suiteScript = require("suitescript")
 
 local logInfo = require("suitelog").info
 local config = require("mwcriminal.config")
@@ -666,6 +667,7 @@ function core.takeAsPaper(ref, book)
     local owner = owned and tes3.getOwner({ reference = ref }) or nil
     -- the item data goes with the item: a world object left holding it is written twice by a save, which can crash it
     local itemData = ref.itemData
+    local req = owner and itemData and itemData.requirement
     ref.itemData = nil
     local ok, added = pcall(tes3.addItem, { reference = tes3.player, item = book, count = count, itemData = itemData })
     if not ok or (added or 0) < 1 then
@@ -674,6 +676,11 @@ function core.takeAsPaper(ref, book)
     end
     if added < count then                -- only part of the stack went in: the rest stays in the world
         ref.stackSize = count - added
+        if owner then                    -- and stays owned (its item data went with the books taken)
+            pcall(tes3.setOwner, { reference = ref, owner = owner,
+                requiredRank = type(req) == "number" and req or nil,
+                requiredGlobal = type(req) == "userdata" and req or nil })
+        end
     else
         ref:delete()
     end
@@ -1004,8 +1011,9 @@ function core.isCompanion(mobile)
                 end
                 if hasCompanionVar then break end
             end
-            if hasCompanionVar and ref.context then
-                local ok, value = pcall(function() return ref.context.companion end)
+            local context = hasCompanionVar and suiteScript.context(ref)
+            if context then
+                local ok, value = pcall(function() return context.companion end)
                 if ok and value == 1 then return true end
             end
         end

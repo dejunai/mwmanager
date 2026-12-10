@@ -8,7 +8,7 @@ the author's, so a save short of locals for a script it rewrote can be padded wi
 
 Repaired here: a renamed patch's name in the header, plugin sizes, plugins no longer loaded (taken out of the
 header with their references, the later keys renumbered), the save's changes to references Cell Fixes now deletes,
-and scriptfix's new locals. Every save is backed up first; --update-saves-undo puts
+scriptfix's new locals, and the reference a running global script is attached to (RNAM). Every save is backed up first; --update-saves-undo puts
 the last run back. See docs/dev/No-Pack/UPDATE_SAVES_PLAN.md.
 """
 import hashlib
@@ -19,13 +19,14 @@ import struct
 import time
 from collections import Counter
 
+import mwdialog_ourplugins as OUR
 import mwdialog_tes3 as T
 import mwdialog_state as S
 import mwdialog_backup as MB
 import mwdialog_bsa as MBSA
 
 DEFAULT_COUNT = 15
-RENAMED = {"mwdialog_check - mwsoundfix.esp": "mwdialog_check - MWScriptFix.esp"}   # old name -> new name
+RENAMED = {OUR.OLD_SCRIPTFIX_NAME.lower(): OUR.SCRIPTFIX_NAME}   # old name -> new name
 SCRIPTFIX_DATA = os.path.join("MWSE", "config", "mwscriptfix_data.json")           # under Data Files
 SAVES_BACKUP = "saves"                      # under the backup root: update-saves-<stamp>.zip of the originals + .json
 SHOW = 8                                    # names listed per line before "and N more"
@@ -50,6 +51,37 @@ def frmr(b):
 def frmr_bytes(pos, ref):
     """The FRMR for (pos, ref): 4 bytes up to position 255, 8 past it (the form real saves use)."""
     return struct.pack("<I", (pos << 24) | ref) if pos <= 255 else struct.pack("<II", pos, ref)
+
+
+NO_REF = 0xFFFFFFFF                          # a global script with no reference stores this (4 bytes)
+
+
+def rnam_key(b):
+    """(plugin position, reference number) of a running global script's RNAM, None when it names no reference.
+    The form is FRMR's: 4 bytes (position << 24 | number) or 8 (position, number); ffffffff means none."""
+    if len(b) == 4:
+        x = struct.unpack_from("<I", b)[0]
+        return None if x == NO_REF else (x >> 24, x & 0xFFFFFF)
+    if len(b) == 8:
+        pos, ref = struct.unpack_from("<II", b)
+        return None if NO_REF in (pos, ref) else (pos, ref)
+    return None
+
+
+def remap_rnam(subs, new_pos, count):
+    """(subs, what): `subs` with RNAM renumbered through new_pos (position -> new position, None when the plugin
+    is gone, which drops the RNAM as a gone plugin's references are dropped). what is "moved", "dropped" or None
+    (nothing changed: no RNAM, no reference, made in the game, or a position the plugin list doesn't have)."""
+    for i, (n, b) in enumerate(subs):
+        key = rnam_key(b) if n == "RNAM" else None
+        if key is None or not 0 < key[0] <= count:
+            continue
+        pos = new_pos[key[0]]
+        if pos is None:
+            return subs[:i] + subs[i + 1:], "dropped"
+        if pos != key[0]:                          # same place: the bytes stay as they are, whatever their form
+            return subs[:i] + [("RNAM", frmr_bytes(pos, key[1]))] + subs[i + 1:], "moved"
+    return subs, None
 
 
 def ref_blocks(subs):
@@ -86,10 +118,11 @@ def counts_of(subs):
 
 def read_save(path):
     """{"masters": [(name, size)], "refs": {(pos, refnum): deleted}, "locals": {script: (shorts, longs, floats)},
-    "scripts": {every script the save names: references', running globals', objects'}}."""
+    "scripts": {every script the save names: references', running globals', objects'},
+    "rnams": {running global script: (plugin position, reference number) it is attached to}}."""
     with open(path, "rb") as f:
         data = f.read()
-    masters, refs, scripts, named = [], {}, {}, set()
+    masters, refs, scripts, named, rnams = [], {}, {}, set(), {}
     placed, state, created, carried = Counter(), set(), {}, set()
     for off, tag, _flags, body in T.iter_records(data):
         if tag.encode() in OBJECT_TAGS:                  # an object the save holds: made in the game, or changed
@@ -127,9 +160,12 @@ def read_save(path):
                 named.add(T.cstr(hd[:32]).lower())
             if hd and c:
                 scripts[T.cstr(hd[:32]).lower()] = c
+            key = rnam_key(dict(subs).get("RNAM", b""))
+            if hd and key:
+                rnams[T.cstr(hd[:32]).lower()] = key
     named.discard("")
     return {"masters": [tuple(m) for m in masters], "refs": refs, "locals": scripts, "scripts": named,
-            "placed": placed, "state": state, "created": created, "carried": carried}
+            "rnams": rnams, "placed": placed, "state": state, "created": created, "carried": carried}
 
 
 def pick_saves(paths, count):
@@ -189,7 +225,8 @@ def current_state(order, data_dir, game_dir, script_ids, object_ids=(), archives
     for name, why in S.read_disabled(game_dir).items():
         gone.setdefault(name.lower(), f"turned off ({why})" if why else "turned off")
     for name, (kept, _why) in S.read_redundant(game_dir)[0].items():
-        gone.setdefault(name.lower(), f"turned off (does the same job as {kept})")
+        gone.setdefault(name.lower(), f"turned off (does the same job as {kept})" if kept
+                        else "turned off (nothing used its records)")
     for loser, winner in S.read_incompatible_losers(game_dir):
         gone.setdefault(loser.lower(), f"turned off (incompatible with {winner})")
 
@@ -278,6 +315,46 @@ def renames(masters, cur):
     return out
 
 
+def own_refs(cur, plugin):
+    """The reference numbers a loaded plugin defines itself (FRMR with a zero plugin index), read once; None when
+    it can't be read. A save keys a reference by the plugin that defines it."""
+    cache = cur.setdefault("own_refs", {})
+    if plugin not in cache:
+        found = set()
+        try:
+            for _tag, body in walk(cur["loaded"][plugin][1], {b"CELL"}):
+                for n, b in T.iter_subs(body):
+                    if n == "FRMR" and len(b) == 4:
+                        x = struct.unpack_from("<I", b)[0]
+                        if x >> 24 == 0:
+                            found.add(x)
+        except (OSError, T.FormatError):
+            found = None
+        cache[plugin] = found
+    return cache[plugin]
+
+
+def rnam_problems(save, cur, masters, renamed):
+    """([(script, plugin)] attached to a reference of a plugin that isn't loaded, [(script, why)] attached to a
+    reference that isn't there: a position the plugin list doesn't have, or a reference its plugin doesn't define)."""
+    gone, stale = [], []
+    for sid, (pos, ref) in sorted(save.get("rnams", {}).items()):
+        if pos == 0:                                             # made in the game
+            continue
+        if pos > len(masters):
+            stale.append((sid, f"position {pos} is past the {len(masters)} plugins listed"))
+            continue
+        name = renamed.get(pos) or masters[pos - 1][0]
+        k = name.lower()
+        if k not in cur["loaded"]:
+            gone.append((sid, name))
+            continue
+        refs = own_refs(cur, k)
+        if refs is not None and ref not in refs:
+            stale.append((sid, f"{cur['loaded'][k][0]} has no reference {ref}"))
+    return gone, stale
+
+
 def assess(save, cur):
     """What one save needs, compared with the current state."""
     masters, refs = save["masters"], save["refs"]
@@ -308,7 +385,8 @@ def assess(save, cur):
     lost_objects, no_mesh = gone_objects(save, cur)
     names = [(renamed.get(i) or n).lower() for i, (n, _s) in enumerate(masters, 1)]
     reordered = [n for n in names if n in cur["loaded"]] != list(cur["loaded"])
-    return {"missing": missing, "resized": resized, "deleted": deleted, "renamed": renamed, "reordered": reordered,
+    rnam_gone, rnam_stale = rnam_problems(save, cur, masters, renamed)
+    return {"rnam_gone": rnam_gone, "rnam_stale": rnam_stale,"missing": missing, "resized": resized, "deleted": deleted, "renamed": renamed, "reordered": reordered,
             "lost_objects": lost_objects, "no_mesh": no_mesh,
             "pad": sorted(pad), "more": sorted(more), "other": sorted(other), "gone_scripts": sorted(gone_scripts),
             "plugins": len(masters), "refs": len(refs)}
@@ -347,7 +425,7 @@ def gone_objects(save, cur):
 
 def fixable(a):
     return bool(a["renamed"] or a["resized"] or a["deleted"] or a["pad"] or a["missing"] or a["reordered"]
-                or a["gone_scripts"] or a["lost_objects"] or a["no_mesh"])
+                or a["gone_scripts"] or a["lost_objects"] or a["no_mesh"] or a["rnam_gone"])
 
 
 def pad_locals(subs, saved, now):
@@ -477,8 +555,13 @@ def repair(data, cur, a=None):
             if sid and saved and paddable(sid, saved, cur):
                 padded = pad_locals(subs, saved, cur["counts"][sid])
                 if padded:
-                    new = pack([("SCHD", cur["headers"][sid]) if n == "SCHD" else (n, b) for n, b in padded])
+                    subs = [("SCHD", cur["headers"][sid]) if n == "SCHD" else (n, b) for n, b in padded]
+                    new = pack(subs)
                     did["padded"] += 1
+            subs, what = remap_rnam(subs, new_pos, len(masters))    # the reference it runs on follows its plugin
+            if what:
+                new = pack(subs)
+                did["rnam" if what == "moved" else "gone_rnam"] += 1
         elif tag in STATE_TAGS and T.cstr(T.first_sub(body, b"NAME") or b"").lower() in lost:
             did["lost_states"] += 1
             removed += 1
@@ -549,7 +632,8 @@ def report(path, a, log=print):
     stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(path)))
     log(f"\n{os.path.basename(path)} ({stamp}; {a['plugins']} plugins, {a['refs']} changed references)")
     if not (a["missing"] or a["resized"] or a["deleted"] or a["renamed"] or a["pad"] or a["more"] or a["other"]
-            or a["gone_scripts"] or a["reordered"] or a["lost_objects"] or a["no_mesh"]):
+            or a["gone_scripts"] or a["reordered"] or a["lost_objects"] or a["no_mesh"] or a["rnam_gone"]
+            or a["rnam_stale"]):
         log("  Nothing to repair.")
         return
     if a["renamed"]:
@@ -587,6 +671,14 @@ def report(path, a, log=print):
         n = sum(save_uses for _o, save_uses in a["no_mesh"])
         log(f"  {len(a['no_mesh'])} object(s) made in the game have lost their mesh (taken out, with their {n} "
             f"reference(s)): {names(o for o, _n in a['no_mesh'])}")
+    if a["rnam_gone"]:
+        log(f"  {len(a['rnam_gone'])} running script(s) are attached to a reference of a plugin that isn't loaded "
+            f"(taken off it, as that plugin's references are): {names(f'{s} ({p})' for s, p in a['rnam_gone'])}")
+    if a["rnam_stale"]:
+        log(f"  {len(a['rnam_stale'])} running script(s) are attached to a reference that isn't there (the game warns "
+            f"'Unable to locate reference for global script'; left alone: the save doesn't say which plugin it meant, "
+            f"so only the original from before an earlier run renumbered the plugins can put it right): "
+            f"{names(f'{s} ({why})' for s, why in a['rnam_stale'])}")
     if a["gone_scripts"]:
         log(f"  {len(a['gone_scripts'])} script(s) the save names no longer exist (taken out, with their saved "
             f"variables): {names(a['gone_scripts'])}")
@@ -653,6 +745,8 @@ def update_saves(order, data_dir, game_dir, count, dry_run=False, log=print, arc
                                                ("order", "plugin list rewritten in load order"),
                                                ("gone", "gone plugin(s) taken out"),
                                                ("gone_refs", "of their reference(s) dropped"),
+                                               ("rnam", "running script(s) kept on their reference"),
+                                               ("gone_rnam", "running script(s) cut from a gone plugin's reference"),
                                                ("padded", "script(s) padded"),
                                                ("gone_scripts", "use(s) of gone scripts taken out"),
                                                ("lost_refs", "reference(s) to gone objects taken out"),

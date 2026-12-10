@@ -9,6 +9,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mwdialog_ourplugins as OUR  # noqa: E402
 from mwdialog_backup import index_dir  # noqa: E402
 from mwdialog_bsa import bsa_file_names  # noqa: E402
 from mwdialog_console import print, set_title  # noqa: E402
@@ -16,13 +17,15 @@ from mwdialog_datatree import GENERATED_RECORD, ModelAssets  # noqa: E402
 from mwdialog_footing import model_reader  # noqa: E402
 from mwdialog_loadorder import default_ini, read_ini_sections, read_load_order, set_game_files  # noqa: E402
 from mwdialog_media import nif_is_empty  # noqa: E402
-from mwdialog_patchfile import next_free_date, PLACE_PATCH_DESCRIPTION, write_patch  # noqa: E402
-from mwdialog_records import equip_slot, merge_levlist, merge_object  # noqa: E402
-from mwdialog_redundant import OUR_PATCHES  # noqa: E402
+from mwdialog_patchfile import (  # noqa: E402
+    apply_item_fixes, combine_item_fixes, dangling_summary_line, fix_item_body, fix_key, group_dangling_cells,
+    next_free_date, PLACE_PATCH_DESCRIPTION, write_patch)
+from mwdialog_records import deleted_refs_cell, equip_slot, merge_levlist, merge_object, split_cell  # noqa: E402
 from mwdialog_state import read_generated_record, read_merge_record, write_generated_record  # noqa: E402
 from mwdialog_tes3 import (  # noqa: E402
-    FormatError, cstr, first_sub, iter_records, iter_subs, pack_str, pack_sub,
+    cell_key, FormatError, cstr, first_sub, iter_records, iter_subs, pack_str, pack_sub,
     read_header_masters, read_plugin_bytes)
+import mwdialog_tes3 as _T  # noqa: E402
 import mwdialog_footing as NB  # noqa: E402
 import mwdialog_voicecarry as VC  # noqa: E402
 
@@ -32,7 +35,7 @@ import mwdialog_text as MT  # noqa: E402
 MULTIPATCH_DESCRIPTION = ("Merged leveled lists, fog bug and cell name fixes (tes3cmd multipatch), "
                           + PLACE_PATCH_DESCRIPTION)
 
-MULTI_PATCH_NAME = "mwdialog_check Multipatch.esp"
+MULTI_PATCH_NAME = OUR.MULTI_PATCH_NAME
 BETHESDA_MASTERS = {"morrowind.esm", "tribunal.esm", "bloodmoon.esm"}
 NOT_A_MOD = {"multipatch.esp", "mashed lists.esp", "merged_leveled_lists.esp", "merged_objects.esp",
              "merged_dialogs.esp", "fogpatch.esp", "cellnamepatch.esp"}
@@ -45,7 +48,8 @@ def multipatch_source(plugin, cells=False):
     """Plugins the multipatch reads from. tes3cmd skips merged/patch plugins, and for cells also the
     Bethesda masters."""
     low = (plugin or "").lower()
-    if low in NOT_A_MOD or low in [x.lower() for x in OUR_PATCHES]:
+    # our patches never; a merge output (the AutoMerge) is read through the plugins it was built from (expand_merged)
+    if low in NOT_A_MOD or low in OUR.PATCH_LOWER:
         return False
     return not (cells and low in BETHESDA_MASTERS)
 
@@ -536,6 +540,131 @@ def write_beast_pose_files(data_dir, fixes):
     return made
 
 
+def dangling_overrides(world, plugins, recs):
+    """The removals of references to records that don't exist (World.item_fixes marked "dangling", from
+    _check_item_refs, _check_leveled and _check_dangling_refs, and World.dangling_cells) as override records. A
+    record this Multipatch already carries (a merged object or leveled list) is corrected in `recs` itself, so a
+    merge can't bring the field back; any other record is copied from the plugin whose version wins, without the
+    field (apply_item_fixes with collect: the mod is not changed). A placed reference gets a CELL override that
+    repeats it without the field, or deletes it when its object doesn't exist. Our own patches and unreadable
+    plugins are left out. Returns (records to add, masters [(name, path)] the CELL overrides need, notes)."""
+    unfixable = getattr(world, "unfixable", {}) or {}
+    path_of = {n.lower(): p for n, p in plugins}
+    for n, p in (getattr(world, "paths", {}) or {}).items():
+        path_of.setdefault(n.lower(), p)
+
+    def wanted(plugin):
+        return not OUR.is_patch_name(plugin) and plugin.lower() not in unfixable
+    fixes = [fx for fx in getattr(world, "item_fixes", []) or [] if fx.get("dangling") and wanted(fx["plugin"])]
+    want = combine_item_fixes(fixes)
+    notes, out, done = [], [], set()
+    for i, rec in enumerate(recs):
+        tag = rec[:4].decode("ascii", "replace")
+        nm = first_sub(rec[16:], b"NAME") if tag != "CELL" else None
+        fx = want.get((tag, cstr(nm).lower())) if nm is not None else None
+        if fx is None:
+            continue
+        nb = fix_item_body(rec[16:], fx)
+        recs[i] = rec[:4] + struct.pack("<I", len(nb)) + rec[8:16] + nb
+        done.add(fix_key(fx))
+        notes += [f"{msg} (in the merged copy) -> {action}" for msg, action in fx["msgs"]]
+    by_plugin = defaultdict(list)
+    for fx in fixes:
+        if fix_key(fx) not in done:
+            by_plugin[fx["plugin"]].append(fx)
+    for plugin, fxs in by_plugin.items():
+        path, log = path_of.get(plugin.lower()), []
+        try:
+            if not path:
+                raise OSError("not found")
+            apply_item_fixes(path, plugin, fxs, log, collect=out, patch_name=MULTI_PATCH_NAME)
+        except (OSError, FormatError) as e:
+            notes.append(f"{plugin}: {len(fxs)} record(s) with references to missing records left as they are ({e})")
+            continue
+        notes += [f"{msg} -> {action}" for _p, msg, action in log]
+    cells = group_dangling_cells([c for c in getattr(world, "dangling_cells", []) or []
+                                  if wanted(c["plugin"]) and c["owner"] in path_of],
+                                 {n.lower(): i for i, (n, _p) in enumerate(plugins)})
+    owners = {c["owner"] for c in cells}
+    masters = [(n, p) for n, p in plugins if n.lower() in owners]
+    index = {n.lower(): i + 1 for i, (n, _p) in enumerate(masters)}
+    heads = getattr(world, "cell_heads", {}) or {}
+    data_of, split_of, by_cell = {}, {}, {}
+    for c in cells:
+        pl = c["plugin"].lower()
+        try:
+            if (pl, c["off"]) not in split_of:         # one split and FRMR index per source cell record
+                if pl not in data_of:
+                    data_of[pl] = read_plugin_bytes(path_of[pl])
+                data = data_of[pl]
+                size = struct.unpack_from("<I", data, c["off"] + 4)[0]
+                body = data[c["off"] + 16:c["off"] + 16 + size]
+                head, pers, _n0, temp = split_cell(body)
+                refs = {}
+                for t, blocks in ((False, pers), (True, temp)):
+                    for b in blocks:
+                        for n, d in b:
+                            if n == "FRMR" and len(d) >= 4:
+                                refs.setdefault(struct.unpack_from("<I", d)[0], (t, b))
+                split_of[(pl, c["off"])] = (cell_key(body)[0], head, refs)
+            key, head, refs = split_of[(pl, c["off"])]
+        except (OSError, KeyError, FormatError, struct.error) as e:
+            notes.append(f"{c['plugin']}: cell {c['label']}: reference #{c['frmr']:#x} left as it is ({e})")
+            continue
+        found = refs.get(c["frmr"])
+        if found is None or key is None:
+            notes.append(f"{c['plugin']}: cell {c['label']}: reference #{c['frmr']:#x} not found, left as it is")
+            continue
+        temporary, block = found
+        new_v = struct.pack("<I", (index[c["owner"]] << 24) | c["num"])
+        if c["drop"] is None:                          # its object doesn't exist: delete it
+            nb = [("FRMR", new_v), ("NAME", c["obj"].encode(_T.ENC, _T.MW_ERRORS) + b"\0"), ("DELE", b"\0\0\0\0")]
+        else:
+            drop = set(c["drop"])
+            fi = next((i for i, (n, _d) in enumerate(block) if n == "FRMR"), 0)
+            own = [n for n, _d in block[fi + 1:]]
+            if "CNAM" in drop:
+                drop.add("INDX")                       # the faction rank goes with the owner faction
+            if "ANAM" in drop and ("CNAM" in drop or "CNAM" not in own):
+                drop.add("BNAM")                       # the global that gates ownership goes with the last owner
+            # only the reference's own fields (after its FRMR): a moved reference's MVRF part has a CNAM of its
+            # own (the cell it moved to)
+            nb = [(n, new_v + d[4:] if n in ("FRMR", "MVRF") and len(d) >= 4 else d)
+                  for i, (n, d) in enumerate(block) if i <= fi or n not in drop]
+        ent = by_cell.setdefault(key, {"head": [(n, bytes(d)) for n, d in (heads.get(key) or head)],
+                                       "pers": [], "temp": [], "deletes": True})
+        ent["temp" if temporary else "pers"].append(nb)
+        ent["deletes"] = ent["deletes"] and c["drop"] is None
+        notes += [f"{msg} (in {c['plugin']}, cell {c['label']}) -> {action}" for msg, action in c["msgs"]]
+    for key, ent in by_cell.items():
+        at = next((i for i, r in enumerate(recs) if r[:4] == b"CELL" and cell_key(r[16:])[0] == key), None)
+        data = next((d for n, d in ent["head"] if n == "DATA"), b"")
+        interior = len(data) >= 4 and struct.unpack_from("<I", data)[0] & 1
+        if at is None and ent["deletes"] and not ent["temp"] and not interior:
+            out.append(deleted_refs_cell(ent["head"], [(struct.unpack_from("<I", b[0][1])[0], cstr(b[1][1]))
+                                                       for b in ent["pers"]]))
+            continue
+        # a cell this Multipatch already carries (a protected name, a fog fix) stays one record: its header and
+        # its own references, persistent ones before the one NAM0 and the temporary ones after it. An interior
+        # keeps the winning header (lighting, water, region), not only its NAME and DATA.
+        if at is not None:
+            head0, pers0, _n0, temp0 = split_cell(recs[at][16:])
+            subs = [tuple(x) for x in head0] + [tuple(x) for b in pers0 for x in b]
+            temps = [[tuple(x) for x in b] for b in temp0] + ent["temp"]
+        else:
+            subs, temps = list(ent["head"]), ent["temp"]
+        subs += [s for b in ent["pers"] for s in b]
+        if temps:
+            subs += [("NAM0", struct.pack("<I", len(temps)))] + [s for b in temps for s in b]
+        body = b"".join(pack_sub(n, d) for n, d in subs)
+        rec = b"CELL" + struct.pack("<III", len(body), 0, 0) + body
+        if at is not None:
+            recs[at] = rec
+        else:
+            out.append(rec)
+    return out, masters, notes
+
+
 def run_multipatch(args, plugins, world):
     """Build MULTI_PATCH_NAME: reverted cell names, fog-bugged cells, merged leveled lists, merged objects,
     the beast skeleton for beast-race NPCs (beast_skeleton_fixes) and voice add-on lines carried to the responses
@@ -643,6 +772,10 @@ def run_multipatch(args, plugins, world):
                           f"(was {repr(b['before']) if b['before'] is not None else 'no model'})")
     recs += mrecs
     notes += mnotes
+    # references to records that don't exist: removed with override records (after the merges, so none returns)
+    drecs, dmasters, dnotes = dangling_overrides(world, plugins, recs)
+    recs += drecs
+    notes += dnotes
     # voice add-ons: responses a later plugin re-saved, or copied for a copied companion, get the voice lines back
     voice = VC.VoiceCarry()
     if not getattr(args, "no_voice_carry", False):
@@ -662,6 +795,7 @@ def run_multipatch(args, plugins, world):
     print(f"  {len(renamed)} cell name(s) protected, {len(fog)} fog-bugged cell(s), "
           f"{counts['LEVC']} creature and {counts['LEVI']} item list(s) merged, {len(mrecs)} object(s) several "
           f"mods change merged, {len(beasts)} beast-race NPC(s) given the beast skeleton")
+    print("  " + dangling_summary_line(world))
     if pose_report:
         lacking = {k: r for k, r in pose_report.items() if r["lacks"]}
         print(f"  Beast-race NPCs with a mod's pose model: {len(poses)} using {len(pose_report)} pose file(s); "
@@ -692,7 +826,7 @@ def run_multipatch(args, plugins, world):
     if pose_fixes:
         made = write_beast_pose_files(args.data_dir, pose_fixes)
         notes.append(f"{len(made)} pose model copies with the beast bones under Meshes\\{BEAST_POSE_DIR}")
-    write_patch(path, voice.entries, [], [], extra=recs,
+    write_patch(path, voice.entries, dmasters, [], extra=recs,
                 description=MULTIPATCH_DESCRIPTION)
     if is_new:
         when = next_free_date(args.data_dir, MULTI_PATCH_NAME)

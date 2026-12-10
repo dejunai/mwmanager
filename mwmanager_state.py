@@ -116,7 +116,14 @@ def module_state_names(manager_dir):
     own = lambda name: os.path.join(manager_dir, name)               # noqa: E731
     return {
         "mwdialog_backup": {"ROOT": own("backups")},
-        "mwdialog_loadorder": {"ESM_FIXES_PATCH": PATCH_NAME},
+        "mwdialog_ourplugins": {
+            "EARLY_PATCHES": tuple(dict.fromkeys((*OUR.EARLY_PATCHES, PATCH_NAME))),
+            "GENERATED_PLUGINS": tuple(dict.fromkeys((*OUR.GENERATED_PLUGINS, PATCH_NAME))),
+            "PATCH_PLUGINS": tuple(dict.fromkeys((*OUR.PATCH_PLUGINS, PATCH_NAME))),
+            "EARLY_LOWER": OUR.EARLY_LOWER | {PATCH_NAME.lower()},
+            "GENERATED_LOWER": OUR.GENERATED_LOWER | {PATCH_NAME.lower()},
+            "PATCH_LOWER": OUR.PATCH_LOWER | {PATCH_NAME.lower()},
+        },
         "mwdialog_mastercheck": {"CACHE_FILE": own("mwmanager_mastercheck_cache.json"),
                                  "SIZES_RECORD": own("mwmanager_master_sizes.json"),
                                  "FACTS_FILE": own("mwmanager_mastercheck_facts.json")},
@@ -258,7 +265,7 @@ CELL_WINNER_PATCH = "mwdialog_check Cell Fixes.esp"
 PERFORMER_PATCH = "mwmanager Performers Patch.esp"
 AUTO_MERGE_NAME = "mwdialog_check AutoMerge.esp"
 MULTI_PATCH_NAME = "mwdialog_check Multipatch.esp"
-OUR_PATCHES = (PATCH_NAME, PLACE_PATCH_NAME, MULTI_PATCH_NAME, CELL_WINNER_PATCH, PERFORMER_PATCH)
+OUR_PATCHES = (PATCH_NAME, *OUR.PATCH_PLUGINS)
 _OURS_LOWER = None                              # rebuilt from OUR_PATCHES on first use
 XE_SKY_PLUGIN = "XE Sky Variations.esp"
 ORDER_TAIL_EXTRA = (XE_SKY_PLUGIN,)
@@ -327,7 +334,7 @@ def read_load_order(args):
     if getattr(args, "plugins", None):
         return list(args.plugins)
     game_dir = os.path.dirname(os.path.abspath(args.data_dir))
-    path = LOAD_ORDER_PATH
+    path = getattr(args, "_script_report_order", LOAD_ORDER_PATH)
     if os.path.isfile(path):
         out = []
         with open(path, "r", encoding="utf-8", errors="replace") as f:

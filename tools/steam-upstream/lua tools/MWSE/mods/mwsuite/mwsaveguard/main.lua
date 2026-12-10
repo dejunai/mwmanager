@@ -617,7 +617,7 @@ event.register("uiActivated", onOptionsMenu, { filter = "MenuOptions" })
 ----------------------------------------------------------------------------------------------------
 
 event.register(tes3.event.modConfigReady, function()
-	local template = mwse.mcm.createTemplate({ name = "mwsaveguard" })
+	local template = mwse.mcm.createTemplate({ name = "MW Suite: Save Guard" })
 	template:saveOnClose(CONFIG_NAME, config)
 	template.onClose = function()
 		mwse.saveConfig(CONFIG_NAME, config)

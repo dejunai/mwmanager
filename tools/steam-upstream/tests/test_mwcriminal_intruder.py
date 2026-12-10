@@ -193,3 +193,62 @@ def test_menu_greys_the_lock_hour_sliders_on_intruders_hours():
     r = subprocess.run([LUAJIT, "-"], input=MCM_SCRIPT.replace("SUITE", SUITE), capture_output=True, text=True,
                        timeout=60)
     assert r.returncode == 0 and r.stdout.strip().endswith("OK"), r.stdout + r.stderr
+
+
+# mwcriminal's Blacklist page: labels always carry the key, so two doors with one name stay two entries
+CRIMINAL = r"""
+local pages = {}
+local function node()
+  return setmetatable({}, { __index = function(_, k)
+    if k == "createExclusionsPage" then return function(_, d) pages[d.label] = d; return node() end end
+    return function() return node() end
+  end })
+end
+mwse = mwse or {}
+mwse.mcm = { createTemplate = function() return node() end, createTableVariable = function(d) return d end,
+  createCustom = function(v)
+    function v:get() return self:getter() end
+    function v:set(value) self:setter(value) end
+    return v
+  end }
+mwse.registerModConfig = function() end
+mwse.log = mwse.log or function() end
+local function check(ok, what) if not ok then error("FAIL: " .. what, 2) end end
+local function keys(t) local out = {} for k in pairs(t) do out[#out + 1] = k end table.sort(out) return out end
+package.path = "SUITE/?.lua;" .. package.path
+event = { trigger = function() end }
+tes3 = { flowDirection = {} }
+local config = { blacklist = {
+  ["ref:balmora|door_a|1,2"] = "Door (Balmora)",
+  ["ref:balmora|door_b|5,6"] = "Door (Balmora)",
+} }
+package.preload["mwcriminal.config"] = function() return config end
+package.preload["mwcriminal.core"] = function() return {} end
+package.preload["mwcriminal.inspectorUI"] = function() return {} end
+dofile("SUITE/mwcriminal/mcm.lua")
+local page = pages["Blacklist"]
+check(page, "Blacklist page created")
+local a = keys(page.variable:get())
+check(#a == 2, "two doors with the same name are two entries: " .. #a)
+check(a[1] == "Door (Balmora) [ref:balmora|door_a|1,2]" and a[2] == "Door (Balmora) [ref:balmora|door_b|5,6]",
+  "each label carries its key: " .. table.concat(a, " | "))
+-- take the second off: it moves right, the first stays left
+local map = page.variable:get()
+map[a[2]] = false
+page.variable:set(map)
+check(config.blacklist["ref:balmora|door_b|5,6"] == nil and config.blacklist["ref:balmora|door_a|1,2"], "only that door is taken off")
+local left = keys(page.variable:get())
+check(#left == 1 and left[1] == a[1], "the left list keeps the other door")
+local all = page.filters[1].callback()
+check(#all == 2, "the taken-off door is on the right for this session")
+check(page.description:find("right only shows entries taken off during this game session", 1, true), "session note on the page")
+print("ok")
+"""
+
+
+
+
+@pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not available")
+def test_criminal_blacklist_labels_carry_the_key_and_never_collide():
+    r = subprocess.run([LUAJIT, "-"], input=CRIMINAL.replace("SUITE", SUITE), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stdout + r.stderr

@@ -7,7 +7,7 @@
     and its settings are saved by that mod's own save, so nothing about the suite mods is changed or copied.
 
     Without this mod (or with a suite mod it does not know) every mod simply has its own entry again.
-    mwhangwatch has no tab of its own: its settings are in mwguard's "Guard & Hang Watch" menu.
+    mwhangwatch has no tab of its own: its settings are in mwguard's "MW Suite: Guard & Hang Watch" menu.
 ]]
 
 local logInfo = require("suitelog").info
@@ -20,7 +20,7 @@ local READING_FONT = 1
 
 local tabLabels = {
     mwsaveguard = "Save Guard", mwteleportguard = "Teleport", mwmouseguard = "Mouse",
-    mwwarnsuppression = "Warnings", mwconsole = "Console", mwpluginpatches = "Patches",
+    mwwarnsuppression = "Warnings", mwconsole = "Console", mwpluginpatches = "Patches", ["mwpluginpatches/2"] = "Suite Fixes",
     mwfloatfix = "Floating Items", mwcollide = "Doubled Objects", mwstranded = "Stranded Objects",
     mwperformers = "Performers", mwinfoloop = "Dialogue Loops", mwsoundguard = "Sound Guard",
     mwscriptfix = "Script Repairs", mwguard = "Guard & Watch", mwexitguard = "Exit Guard",
@@ -67,7 +67,7 @@ end
 -- the suite, in tab order (tests/test_unified_menu.py checks this against reference/mwse-lua-guards/mods)
 local SUITE = {
     "mwsaveguard", "mwteleportguard", "mwmouseguard", "mwwarnsuppression",
-    "mwconsole", "mwpluginpatches", "mwfloatfix", "mwcollide", "mwstranded",
+    "mwconsole", "mwpluginpatches", "mwpluginpatches/2", "mwfloatfix", "mwcollide", "mwstranded",
     "mwperformers", "mwinfoloop", "mwsoundguard", "mwscriptfix", "mwguard",
     "mwexitguard", "mwquicktoggle", "mwcustomclasspersistence",
     "mwcriminal", "mwcompanions", "mwdialogtrace",
@@ -75,7 +75,7 @@ local SUITE = {
 local isSuite = {}
 for _, mod in ipairs(SUITE) do isSuite[mod] = true end
 
-local captured = {}             -- suite mod folder -> the settings package it registered
+local captured = {}             -- suite mod folder (folder/2 for its second menu) -> the settings package it registered
 
 -- the MWSE\mods folder of the Lua file that is registering a settings page
 local function registeringMod()
@@ -93,6 +93,7 @@ end
 local register = mwse.registerModConfig
 function mwse.registerModConfig(name, package)
     local mod = registeringMod()
+    if mod and captured[mod] then mod = mod .. "/2" end
     if mod and isSuite[mod] and type(package) == "table" and not captured[mod] then
         package.name = name
         if package.template then

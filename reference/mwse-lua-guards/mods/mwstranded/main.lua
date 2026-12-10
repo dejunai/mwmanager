@@ -386,7 +386,7 @@ event.register(tes3.event.cellChanged, settleSoon)
 
 -- Mod Config menu -----------------------------------------------------------------------------------
 event.register(tes3.event.modConfigReady, function()
-    local template = mwse.mcm.createTemplate({ name = "Stranded Objects (mwstranded)" })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Stranded Objects" })
     template:saveOnClose(CONFIG_NAME, config)
     local page = template:createSideBarPage({
         label = "Settings",

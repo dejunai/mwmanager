@@ -1021,9 +1021,8 @@ def content_rules(plugins):
 
 
 
-def full_check(args, game_dir, stage):
-    """The plain scan, like double-clicking the batch file: report to outputs/mwmanager_report.txt. If it has any
-    ERROR, open it and say so. Returns the number of errors."""
+def full_check(args, game_dir, stage, allow_fixable=False):
+    """Report visible errors from the effective order. The pre-merge check allows pending patch repairs."""
     report_path = output_file("mwmanager_report.txt")
     print(f"\n--full: checking for errors after {stage} (report: outputs\\mwmanager_report.txt)...")
     import contextlib
@@ -1041,15 +1040,39 @@ def full_check(args, game_dir, stage):
         scan_args += ["--plugins", *check_plugins]
     if args.ini:
         scan_args += ["--ini", args.ini]
-    with open(report_path, "w", encoding="utf-8", errors="replace") as f, contextlib.redirect_stdout(f):
-        main(scan_args)
+    global FULL_CHECK_SCANS
+    previous = FULL_CHECK_SCANS
+    scans = []
+    FULL_CHECK_SCANS = scans if allow_fixable else None
+    try:
+        with open(report_path, "w", encoding="utf-8", errors="replace") as f, contextlib.redirect_stdout(f):
+            rc = main(scan_args)
+    finally:
+        FULL_CHECK_SCANS = previous
     errors = 0
     with open(report_path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if line.lstrip().startswith("ERROR"):
                 errors += 1
+    if rc not in (None, 0, 1) and not errors:
+        print(f"--full: the scan after {stage} failed (exit {rc}).")
+        errors = 1
+    classified = None
+    if errors and rc in (None, 0, 1) and len(scans) == 1:
+        try:
+            classified = _classify_errors(args, scans[0])
+            # A repair elsewhere in the plugin does not establish a route for this error.
+            pending = sum(route is not None and route[0] != "plugin" for _, route in classified[3])
+            if pending:
+                print(f"--full: {pending} error(s) after {stage} have pending repairs.")
+                errors -= pending
+        except (OSError, FormatError, ValueError) as exc:
+            print(f"--full: could not classify pending repairs ({exc}).")
     if errors:
         print(f"--full: {errors} error(s) left after {stage}; stopping here so nothing builds on them.")
+        if classified:
+            for line in _stop_report_lines(args, scans[0], classified):
+                print(line)
         if os.environ.get("MWMANAGER_GUI") == "1":
             print(f"MWManager will display {report_path} in its report viewer.")
         else:
@@ -1196,7 +1219,8 @@ def run_full(args):
                     print(f"--full: added {PATCH_NAME} after the core masters in {LOAD_ORDER_FILE}")
             if not args.dry_run:
                 set_title(f"mwmanager --full - checking for errors ({'before' if phase == 1 else 'after'} the auto-merge)")
-                errs = full_check(args, game_dir, "the unmerged load order" if phase == 1 else "the auto-merge")
+                errs = full_check(args, game_dir, "the unmerged load order" if phase == 1 else "the auto-merge",
+                                  allow_fixable=(phase == 1))
                 if errs:
                     stopped = f"{errs} error(s) after {'the unmerged load order' if phase == 1 else 'the auto-merge'}"
                     break
@@ -1255,6 +1279,31 @@ def run_full(args):
         return main([args.data_dir, "--play"] + (["--play-anyway"] if args.play_anyway else [])
                     + (["--ini", args.ini] if args.ini else []))
     return 0
+
+
+def script_report(args):
+    """Reuse the upstream report writer with MWManager's current or saved per-game order."""
+    global ENC
+    import mwdialog_scriptfix
+    from mwmanager_gamestate import read_only_state_dir
+
+    args.dry_run = True
+    game_dir = os.path.dirname(os.path.abspath(args.data_dir))
+    args._script_report_order = read_only_state_dir(MANAGER_DIR, game_dir) / os.path.basename(LOAD_ORDER_PATH)
+    ENC = mwdialog_tes3.ENC = args.encoding
+    previous = MP.READ_ONLY
+    MP.READ_ONLY = True
+    try:
+        report = Report()
+        plugins, bsas, _data_dirs = resolve(args, report)
+        inputs = [f"{severity} {plugin}: {message}" for severity, plugin, _topic, _info, message in report.issues]
+        if not args._script_report_order.is_file() and truncated_game_files(args):
+            inputs.append("Morrowind.ini's plugin list is cut off. The report covers only the plugins listed and found.")
+        for issue in inputs:
+            print(f"--scriptfix-report: {issue}", file=sys.stderr)
+        return mwdialog_scriptfix.run_scriptfix(args, plugins, bsas, input_issues=inputs)
+    finally:
+        MP.READ_ONLY = previous
 
 
 def _main(argv=None):
@@ -1472,6 +1521,10 @@ def _main(argv=None):
                     help="also check the files records, scripts and Morrowind.ini name (models and their textures, "
                          "icons, sounds, music, videos, fonts), search Vortex mod folders and .Orphaned for missing "
                          "ones, and with --fix put them back or use stand-ins (adds a few minutes)")
+    tc.add_argument("--scriptfix-report", "--soundfix-report", action="store_true",
+                    help="write a read-only script-fix report without installing a patch")
+    tc.add_argument("--scriptfix-loop-mode", "--soundfix-loop-mode", choices=("flag", "restart"), default="flag")
+    tc.add_argument("--mwrecompile", metavar="PATH", help="MWRecompile executable for --scriptfix-report")
     tc.add_argument("--no-models", action="store_true", help=argparse.SUPPRESS)   # the old opt-out; now the default
     tc.add_argument("--no-doubled", action="store_true",
                     help="with --fix: don't look for (or turn off) plugins that place the same objects twice")
@@ -1515,6 +1568,20 @@ def _main(argv=None):
     jg = ap.add_argument_group("install journal (the game folder is the parent of data_dir; nothing is changed)")
     mwmanager_journal.add_arguments(jg)
     args = ap.parse_args(argv)
+    if args.scriptfix_report:
+        args.dry_run = True
+        if MAIN_DEPTH == 1:
+            TOP_ARGS = args
+        report_options = {"data_dir", "ini", "plugins", "encoding", "dry_run", "scriptfix_report",
+                          "scriptfix_loop_mode", "mwrecompile", "no_vortex", "no_archive_lookup"}
+        conflicts = [name for name, value in vars(args).items()
+                     if name not in report_options and value != ap.get_default(name)]
+        if conflicts:
+            ap.error("--scriptfix-report runs on its own; run separately: "
+                     + ", ".join("--" + name.replace("_", "-") for name in conflicts))
+        if not os.path.isdir(args.data_dir):
+            ap.error(f"not a folder: {args.data_dir}")
+        return script_report(args)
     if args.capture_logs and not args.play:
         ap.error("--capture-logs is only used with --play: mwmanager.py --play --capture-logs (nothing was changed)")
     if args.dry_run:                    # these act at once and have no preview: refuse rather than run them for real
@@ -2021,6 +2088,10 @@ def _main(argv=None):
               and (i[1], issue_label(i[2], i[3], i[4])) not in hidden]
     order = {n.lower(): k for k, (n, _p) in enumerate(plugins)}
     issues.sort(key=lambda i: (order.get(i[1].lower(), -1), i[1].lower(), i[2].lower(), SEV_RANK[i[0]], i[3]))
+    if FULL_CHECK_SCANS is not None:
+        visible_report = copy.copy(report)
+        visible_report.issues = issues
+        FULL_CHECK_SCANS.append((visible_report, world, plugins))
 
     counts = defaultdict(int)
     last_plugin = last_topic = None

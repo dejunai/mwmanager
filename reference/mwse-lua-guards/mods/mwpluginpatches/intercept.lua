@@ -286,6 +286,17 @@ end
 local function applyWrapHandlers(rule)
     if type(rule.wrap) ~= "function" or type(rule.source) ~= "string" or rule.event == nil then return false end
     if not installRegisterHook() then return false end
+    if #handlerRules == 0 then
+        -- after every mod's own initialized handler has registered its events: say which rules found none
+        nativeRegister("initialized", function()
+            for _, r in ipairs(handlerRules) do
+                if not r.reported then
+                    log("%s: no %s handler found by startup. Later registrations can still be wrapped.",
+                        r.label, r.event)
+                end
+            end
+        end, { doOnce = true, priority = -1000000 })
+    end
     handlerRules[#handlerRules + 1] = {
         label = rule.label, source = rule.source:lower(), event = tostring(rule.event):lower(),
         wrap = rule.wrap, what = rule.what,

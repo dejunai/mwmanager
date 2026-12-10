@@ -343,7 +343,7 @@ end)
 
 -- Mod Config menu -----------------------------------------------------------------------------------
 event.register(tes3.event.modConfigReady, function()
-    local template = mwse.mcm.createTemplate({ name = "Doubled Objects (mwcollide)" })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Doubled Objects" })
     template:saveOnClose(CONFIG_NAME, config)
     local page = template:createSideBarPage({
         label = "Settings",

@@ -91,6 +91,57 @@ def test_hiding_a_listed_object_again_replaces_its_entry():
     assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr + out.stdout
 
 
+HIDDEN_PAGE = r"""
+local excl
+local function node()
+  return setmetatable({}, { __index = function(_, k)
+    if k == "createExclusionsPage" then return function(_, d) if d.label == "Hidden Objects" then excl = d end return node() end end
+    return function() return node() end
+  end })
+end
+mwse.mcm = { createTemplate = function() return node() end, createTableVariable = function(d) return d end,
+  createCustom = function(v)
+    function v:get() return self:getter() end
+    function v:set(value) self:setter(value) end
+    return v
+  end }
+mwse.registerModConfig = function() end
+fire("modConfigReady", {})
+check(excl and excl.showAllBlocked, "Hidden Objects is an exclusions page")
+local TRAP = "dim_com_m_trapdoor_b - seyda neen, arrille's tradehouse (-566, -435, 512)"
+local ROPE = "rope - other (1, 2, 3)"
+local map = excl.variable:get()
+check(map[TRAP] and map[ROPE], "every hidden entry is on the left")
+local all = excl.filters[1].callback()
+check(#all == 2 and all[1] == TRAP and all[2] == ROPE, "the list names each entry once, sorted")
+ref.disabled = true
+map[TRAP] = false
+excl.variable:set(map)
+check(#saved.entries == 1 and saved.entries[1].id == "rope", "any entry, not only the last, is brought back")
+check(not ref.disabled, "shown at once when its cell is loaded")
+all = excl.filters[1].callback()
+check(#all == 2, "a brought-back entry stays on the right for this session")
+map = excl.variable:get()
+check(map[TRAP] == nil and map[ROPE], "only the rope is still hidden")
+map[TRAP] = true
+excl.variable:set(map)
+check(#saved.entries == 2 and saved.entries[2].key == KEY, "hidden again from the right list")
+check(ref.disabled, "hidden at once when its cell is loaded")
+print("ok")
+"""
+
+
+@pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not available")
+def test_hidden_objects_page_brings_back_any_entry_and_hides_it_again():
+    head = SCRIPT.split("dofile([[MOD]])")[0]
+    # one entry per spot: the duplicate trapdoor entry is for the hide-key test
+    head = head.replace('  { key = KEY, id = "DIM_com_m_trapdoor_b", mod = "older.esp", added = "2026-11-01 10:00" },\n', "")
+    script = (head + 'list.entries[#list.entries + 1] = { id = "missing_key" }\n'
+              + "dofile([[MOD]])\nlocal function check(ok, what) if not ok then error(what, 2) end end\n"
+              + HIDDEN_PAGE).replace("[[MOD]]", "[[" + os.path.join(SUITE, "mwfloatfix", "main.lua") + "]]")
+    out = subprocess.run([LUAJIT, "-"], input=script, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr + out.stdout
+
 def test_no_plugin_patch_names_the_arrille_trapdoor():
     found = []
     for base, _dirs, files in os.walk(os.path.join(SUITE, "mwpluginpatches")):
@@ -101,3 +152,42 @@ def test_no_plugin_patch_names_the_arrille_trapdoor():
                 if "dim_com_m_trapdoor_b" in text or "arrilleinndoors" in text:
                     found.append(name)
     assert not found, found
+
+
+DUPLICATE_LABELS = r"""
+local excl
+local function node()
+  return setmetatable({}, { __index = function(_, k)
+    if k == "createExclusionsPage" then return function(_, d) if d.label == "Hidden Objects" then excl = d end return node() end end
+    return function() return node() end
+  end })
+end
+mwse.mcm = { createTemplate = function() return node() end, createTableVariable = function(d) return d end,
+  createCustom = function(v)
+    function v:get() return self:getter() end
+    function v:set(value) self:setter(value) end
+    return v
+  end }
+mwse.registerModConfig = function() end
+fire("modConfigReady", {})
+local TRAP = "dim_com_m_trapdoor_b - seyda neen, arrille's tradehouse (-566, -435, 512)"
+local labels = {}
+for k in pairs(excl.variable:get()) do labels[#labels + 1] = k end
+table.sort(labels)
+-- audit L13: a key listed twice is one entry (bringing it back or hiding it again works on the key)
+check(#labels == 2, "a duplicated entry is listed once: " .. #labels)
+check(labels[1] == TRAP and not labels[2]:find(" #2", 1, true), "no numbered copy: " .. table.concat(labels, " | "))
+check(excl.description:find("right only shows entries taken off during this game session", 1, true),
+      "the page says the right list is this session only")
+print("ok")
+"""
+
+
+@pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not available")
+def test_a_duplicated_hidden_entry_is_listed_once_and_the_page_notes_the_session():
+    head = SCRIPT.split("dofile([[MOD]])")[0]   # the list holds the trapdoor twice
+    script = (head + "dofile([[MOD]])\nlocal function check(ok, what) if not ok then error(what, 2) end end\n"
+              + DUPLICATE_LABELS).replace("[[MOD]]", "[[" + os.path.join(SUITE, "mwfloatfix", "main.lua") + "]]")
+    out = subprocess.run([LUAJIT, "-"], input=script, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr + out.stdout
+

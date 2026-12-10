@@ -52,6 +52,7 @@ tes3ui = { registerID = function(s) return s end, leaveMenuMode = function() lef
     function e:updateLayout() end
     return e
   end }
+package.preload["suitescript"] = function() return { context = function(ref) return ref and ref.context end } end  -- script instances are suitescript's test (test_fnf_lore)
 event = { register = function(name, fn) handlers[name] = fn end }
 function el(text) local e = { text = text, children = {}, ev = {} }
   function e:register(n, f) self.ev[n] = f end

@@ -359,7 +359,7 @@ buildInspector = function()
                     inspectorUI.refresh()
                 else
                     tes3.messageBox("Hostile creatures (fight 50 or more) cannot be added one by one. A creature mod "
-                        .. "can be listed whole on the Detection Plugins tab of mwcriminal's Mod Config menu.")
+                        .. "can be listed whole on the Detection Plugins page of mwcriminal's Mod Config menu.")
                 end
             end)
         end

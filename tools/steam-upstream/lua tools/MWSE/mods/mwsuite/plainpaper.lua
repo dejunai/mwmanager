@@ -60,6 +60,11 @@ function this.isBlankSheet(book)
     if not book or book.type ~= tes3.bookType.scroll then return false end
     if book.id and cache[book.id] ~= nil then return cache[book.id] end
     ensureBlocker()
+    -- MWSE runs handlers filtered on this book before unfiltered ones (Astral Pocket's Nelas note
+    -- updated the journal at new-game load), so the blocker also claims the event under this book's filter.
+    local ev = (tes3.event and tes3.event.bookGetText) or "bookGetText"
+    local filtered = event and event.register
+        and pcall(event.register, ev, onBookGetText, { filter = book, priority = SCAN_PRIORITY })
     scanning = scanning + 1
     captured = nil
     local ok, raw = pcall(function()
@@ -67,6 +72,7 @@ function this.isBlankSheet(book)
     end)
     if captured ~= nil then raw = captured end
     scanning = scanning - 1
+    if filtered then pcall(event.unregister, ev, onBookGetText, { filter = book, priority = SCAN_PRIORITY }) end
     if not ok then error(raw) end
     return remember(book, raw or "")
 end

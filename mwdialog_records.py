@@ -231,6 +231,61 @@ def record_refs(tag, body):
     return refs
 
 
+# The other fields that name a record, for the dangling-reference check (World._check_dangling_refs; script,
+# enchantment, inventory and leveled lists have their own checks): (record type, subrecord) ->
+# (label, the record types it must name or None for any object, action). Actions: "clear" removes the subrecord,
+# "drop" removes that one entry (a spell, a region sound, an AI package), "report" only reports it (the record
+# can't do without it, or removing it changes nothing the engine does).
+_ACTORS = ("NPC_", "CREA")
+DANGLING_FIELDS = {
+    ("NPC_", "NPCS"): ("spell", ("SPEL",), "drop"),
+    ("CREA", "NPCS"): ("spell", ("SPEL",), "drop"),
+    ("RACE", "NPCS"): ("spell", ("SPEL",), "drop"),
+    ("BSGN", "NPCS"): ("spell", ("SPEL",), "drop"),
+    ("NPC_", "ANAM"): ("faction", ("FACT",), "clear"),
+    ("NPC_", "BNAM"): ("head", ("BODY",), "clear"),
+    ("NPC_", "KNAM"): ("hair", ("BODY",), "clear"),
+    ("CREA", "CNAM"): ("sound creature", ("CREA",), "clear"),
+    ("REGN", "SNAM"): ("sound", ("SOUN",), "drop"),
+    ("REGN", "BNAM"): ("sleep creature list", ("LEVC",), "clear"),
+    ("DOOR", "SNAM"): ("open sound", ("SOUN",), "clear"),
+    ("DOOR", "ANAM"): ("close sound", ("SOUN",), "clear"),
+    ("LIGH", "SNAM"): ("sound", ("SOUN",), "clear"),
+    ("NPC_", "AI_A"): ("AI activate target", None, "drop"),
+    ("CREA", "AI_A"): ("AI activate target", None, "drop"),
+    ("NPC_", "AI_E"): ("AI escort target", _ACTORS, "drop"),
+    ("CREA", "AI_E"): ("AI escort target", _ACTORS, "drop"),
+    ("NPC_", "AI_F"): ("AI follow target", _ACTORS, "drop"),
+    ("CREA", "AI_F"): ("AI follow target", _ACTORS, "drop"),
+    ("NPC_", "CNAM"): ("class", ("CLAS",), "report"),
+    ("NPC_", "RNAM"): ("race", ("RACE",), "report"),
+    ("BODY", "FNAM"): ("race", ("RACE",), "report"),
+    ("SNDG", "CNAM"): ("creature", ("CREA",), "report"),
+    ("SNDG", "SNAM"): ("sound", ("SOUN",), "report"),
+}
+DANGLING_TAGS = frozenset(t for t, _s in DANGLING_FIELDS)
+
+# A placed reference's fields that name a record: subrecord -> (label, record types or None for any object)
+CELL_REF_FIELDS = {"ANAM": ("owner", _ACTORS), "CNAM": ("owner faction", ("FACT",)), "KNAM": ("key", None),
+                   "TNAM": ("trap", None), "XSOL": ("soul", None)}
+
+
+def dangling_field_id(tag, sub, data):
+    """The id a DANGLING_FIELDS subrecord names: a fixed 32-byte name (NPCS, AI_A, a region's SNAM), the target
+    of an escort or follow package (after its x, y, z and duration), else the whole string. Case and trailing
+    spaces are kept: the engine keeps them too."""
+    if sub in ("AI_E", "AI_F"):
+        return cstr(data[14:46]) if len(data) >= 46 else ""
+    if sub in ("NPCS", "AI_A") or (tag == "REGN" and sub == "SNAM"):
+        return cstr(data[:32])
+    return cstr(data)
+
+
+def dangling_values(tag, body):
+    """[(subrecord, id)] of the DANGLING_FIELDS a record holds, in their order."""
+    return [(n, dangling_field_id(tag, n, d)) for n, d in iter_subs(body) if (tag, n) in DANGLING_FIELDS]
+
+
 JUNKCELL_SUBTYPES = {"NAME", "DATA", "RGNN"}
 
 

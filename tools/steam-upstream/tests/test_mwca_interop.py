@@ -76,6 +76,32 @@ print("ok")
 """)
 
 
+def test_animated_containers_config_gets_the_log_settings_its_import_reads():
+    run(BOOT.replace("CONSUMERS", "true").replace("REAL", "false")
+        .replace("ENABLED", "true").replace("PATCH", "true") + r"""
+local handlers = {}
+event.register = function(name, fn, opts) handlers[#handlers + 1] = { name = name, fn = fn, opts = opts } end
+local fe = lfs.fileexists
+lfs.fileexists = function(p)
+  if p:gsub("\\", "/") == "Data Files/MWSE/mods/herbert100/animated containers/config.lua" then return true end
+  return fe(p)
+end
+local ac = { log_level = 1 }          -- as 0.6.2's config: no log_settings
+package.preload["herbert100.animated containers.config"] = function() return ac end
+assert(loadfile("MOD/main.lua"))()
+local h = handlers[1]
+assert(h and h.name == "initialized" and h.opts.priority > 0, "runs before Animated Containers' initialized")
+h.fn()
+-- as common.lua:399-402 does for each imported row
+local log_cfg = require("herbert100.animated containers.config").log_settings
+assert(type(log_cfg) == "table" and not log_cfg.log_add_interop_data)
+ac.log_settings = { log_add_interop_data = true }
+h.fn()
+assert(ac.log_settings.log_add_interop_data == true, "an existing log_settings is kept")
+print("ok")
+""")
+
+
 def test_off_when_master_or_patch_or_consumers_are_off():
     for enabled, patch, consumers in (
         ("false", "true", "true"),

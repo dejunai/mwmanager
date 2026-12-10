@@ -388,3 +388,21 @@ def test_tidy_prunes_files_and_mods_that_are_gone(tmp_path):
     c.touched = {ah.TIDY_KEY + "a|x.dds"}               # checked now: mod a still has x.dds only
     ah.prune_tidy(c, {"a"}, {"a", "b"})
     assert sorted(k[len(ah.TIDY_KEY):] for k in c.d) == ["a|x.dds", "b|y.dds"]
+
+
+def test_sound_check_counts_what_answered_each_sound(tmp_path, capsys):
+    g, df = install(tmp_path)
+    mod = g / "staging" / "Voices"
+    (mod / "Sound/fx").mkdir(parents=True)
+    (mod / "Sound/fx/tidied.wav").write_bytes(b"RIFF")
+    ah.check_folder(str(mod), m, str(df), set())
+    os.link(mod / "Sound/fx/tidied.wav", df / "Sound/fx/tidied.wav")      # deployed by hard link
+    (df / "Sound/fx/own.wav").write_bytes(b"RIFF")                        # no tidy record
+    reopen(g)
+    m.main([str(df), "--plugins", "Base.esm", "--asset-check", "--no-vortex", "--min-severity", "INFO"])
+    first = next(x for x in capsys.readouterr().err.splitlines() if "sounds answered by" in x)
+    assert first.endswith("Tidy's record 1, by the asset cache 0, by reading the file 1")
+    reopen(g)
+    m.main([str(df), "--plugins", "Base.esm", "--asset-check", "--no-vortex", "--min-severity", "INFO"])
+    again = next(x for x in capsys.readouterr().err.splitlines() if "sounds answered by" in x)
+    assert again.endswith("Tidy's record 1, by the asset cache 1, by reading the file 0")

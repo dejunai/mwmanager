@@ -1,6 +1,6 @@
 local config = require("mwexitguard.config")
 
-local template = mwse.mcm.createTemplate({ name = "Exit Guard" })
+local template = mwse.mcm.createTemplate({ name = "MW Suite: Exit Guard" })
 template.onClose = function() config.save() end
 
 local page = template:createSideBarPage({
@@ -43,7 +43,7 @@ page:createYesNoButton({
 
 page:createYesNoButton({
     label = "Save Before Exiting",
-    description = "Saves the game as \"Exit Save (date time)\" (exitsave_<date-time>.ess, a new file each time; the slider below sets how many are kept) before every Exit Guard exit: the Exit button and Alt+F4. Nothing is saved from the main menu or when the player is dead. If the save can't be made right then (Save Guard holds saves while the world settles, and some mods block saving), you are asked whether to exit without saving.",
+    description = "Saves the game as \"Exit Save (date time)\" (exitsave_<date-time>.ess, a new file each time; the slider below sets how many are kept) before every Exit Guard exit: the Exit button and Alt+F4. Nothing is saved from the main menu, when the player is dead, or before character creation ends (the game allows no saves until you leave the census office). If the save can't be made right then (Save Guard holds saves while the world settles, and some mods block saving), you are asked whether to exit without saving.",
     variable = mwse.mcm.createTableVariable({
         id = "exitSave",
         table = config,
@@ -89,7 +89,7 @@ page:createYesNoButton({
 
 page:createYesNoButton({
     label = "Log exits",
-    description = "Writes an exit notice to MWSE\\logs\\mwsuite.log.",
+    description = "Writes an exit notice to MWSE.log. Exit saves are always noted there.",
     variable = mwse.mcm.createTableVariable({
         id = "logToMWSE",
         table = config,

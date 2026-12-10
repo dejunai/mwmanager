@@ -122,6 +122,14 @@ function config.isMagicantInstalled()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/tew/Magican't/main.lua")) or false
 end
 
+function config.isCompanionLevelerInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/companionLeveler/main.lua")) or false
+end
+
+function config.isNpcBirthsignsInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/abot/npc birthsigns/main.lua")) or false
+end
+
 function config.isAheadOfTheClassesInstalled()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/Danae/Classes/main.lua")) or false
 end
@@ -384,6 +392,9 @@ local function getDynamicDefaults()
         -- Friends & Frens: converted vanilla NPCs keep their generic dialogue
         friendsAndFrensLoreEnabled = fnf,
 
+        -- Friends & Frens: Jiub's stage 1 journal entry says he joined, once he has
+        jiubJoinedJournalEnabled = fnf,
+
         -- UI Expansion: topic colours wait until the topic list exists
         uiExpansionTopicsEnabled = config.isUIExpansionActive(),
 
@@ -427,6 +438,15 @@ local function getDynamicDefaults()
         kegDripIntervalSeconds = 3,
         essentialAttackerFilterEnabled = config.isEssentialIndicatorsInstalled(),
         magicantMenuGuardEnabled = config.isMagicantInstalled(),
+
+        -- Companion Leveler: its Ability List also shows the companion's own abilities and powers
+        companionLevelerInnateEnabled = config.isCompanionLevelerInstalled(),
+
+        -- NPC Birthsigns: its companion check skips an NPC whose script has no instance yet (engine crash)
+        npcBirthsignsContextGuardEnabled = config.isNpcBirthsignsInstalled(),
+
+        -- Item transfers: unequipped handlers see no item data while tes3.transferItem moves an item (crash)
+        transferUnequipGuardEnabled = true,
 
         -- Ahead of the Classes: its post-chargen equip pass fills each slot with at most one item
         aotcEquipOnceEnabled = config.isAheadOfTheClassesInstalled(),
@@ -529,6 +549,9 @@ local function getDynamicDefaults()
 
         -- Robe-n-Hood: a helmet that isn't one of its hoods or weather hats is never removed
         robenHoodHelmetsEnabled = true,
+
+        -- Robe-n-Hood: an NPC whose 'companion' is 1 is left alone (no hood put on, no helmet deleted)
+        robenHoodCompanionsEnabled = true,
 
         -- Enchanting Realism: diseases/abilities it hands out for the enchanting menu are taken back at once
         enchantingRealismSpellsEnabled = true,

@@ -1,6 +1,6 @@
 local config = require("mwmouseguard.config")
 
-local template = mwse.mcm.createTemplate({ name = "Mouse Guard" })
+local template = mwse.mcm.createTemplate({ name = "MW Suite: Mouse Guard" })
 template.onClose = function() config.save() end   -- not saveOnClose: config holds functions
 
 local page = template:createSideBarPage({

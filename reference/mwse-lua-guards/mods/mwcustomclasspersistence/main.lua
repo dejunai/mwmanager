@@ -440,7 +440,7 @@ event.register("uiActivated", onMenuCreateClass, { filter = "MenuCreateClass" })
 event.register("uiActivated", onMenuRaceSex, { filter = "MenuRaceSex" })
 
 event.register("modConfigReady", function()
-    local template = mwse.mcm.createTemplate({ name = "Custom Class Persistence",
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Custom Class Persistence",
         onClose = function() mwse.saveConfig("mwcustomclasspersistence", settings) end })
     local page = template:createSideBarPage({ label = "Settings" })
     page.sidebar:createInfo({ text = "Use Create Class during character creation to make a class. Saved classes appear again at the "

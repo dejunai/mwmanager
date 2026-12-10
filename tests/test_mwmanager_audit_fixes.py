@@ -1,6 +1,7 @@
 """MWManager's own versions of the 2026-11-22 audit's fixes: no repair, rename, clean-up or restore loses a file."""
 import argparse
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -64,7 +65,7 @@ class AuditFixes(unittest.TestCase):
     def kept(self, data):
         return [p for p in self.base.rglob("*") if p.is_file() and p.read_bytes() == data]
 
-    def test_gui_applies_repairs_without_prompt_and_honors_saved_keep_answers(self):
+    def test_gui_reports_dangling_repairs_without_prompt_and_honors_saved_keep_answers(self):
         body = sub(b"NAME", b"owner\0") + sub(b"NPCO", struct.pack("<i32s", 1, b"missing_item"))
         path = self.data / "Mod.esp"
         original = plugin(path) + rec(b"NPC_", body)
@@ -72,31 +73,25 @@ class AuditFixes(unittest.TestCase):
         answers = self.manager / "mwmanager_fix_answers.json"
         args = [str(self.data), "--plugins", path.name, "--only", path.name, "--fix", "--yes",
                 "--no-vortex", "--no-archive-lookup", "--no-sounds"]
-        keys = []
-        approve = self.m.FixReview.approve
-
-        def capture_keys(review, plugin_name, identity, issue, action, *, carried=False):
-            key = hashlib.sha256(repr((plugin_name.lower(), identity, issue, action))
-                                 .encode("utf-8", "surrogatepass")).hexdigest()
-            keys.append(key)
-            return approve(review, plugin_name, identity, issue, action, carried=carried)
-
         with mock.patch.dict(os.environ, {"MWMANAGER_CONFLICT_GUI": "1"}), \
-                mock.patch.object(self.m.FixReview, "approve", capture_keys), \
-                mock.patch("builtins.input", side_effect=AssertionError("GUI tried to read from the console")):
+                mock.patch("builtins.input", side_effect=AssertionError("GUI tried to read from the console")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output:
             self.m.main(args)
-        self.assertNotIn(b"missing_item", path.read_bytes())
-        self.assertTrue(keys)
+        self.assertIn("inventory item 'missing_item' doesn't exist", output.getvalue())
+        self.assertIn("the Multipatch removes them", output.getvalue())
+        self.assertEqual(path.read_bytes(), original)
         self.assertFalse(answers.exists())
         self.assertFalse((self.data.parent / "mwdialog_fix_answers.json").exists())
 
-        put(path, original)
-        self.m.forget_cached(str(path))
-        answers.write_text(json.dumps({key: "keep" for key in keys}), encoding="utf-8")
+        identity = ("NPC_", "owner")
+        issue, action = "inventory names missing_item", "drop it"
+        key = hashlib.sha256(repr((path.name.lower(), identity, issue, action)).encode("utf-8")).hexdigest()
+        answers.write_text(json.dumps({key: "keep"}), encoding="utf-8")
         with mock.patch.dict(os.environ, {"MWMANAGER_CONFLICT_GUI": "1"}), \
                 mock.patch("builtins.input", side_effect=AssertionError("GUI tried to read from the console")):
-            self.m.main(args)
-        self.assertEqual(path.read_bytes(), original)
+            review = self.m.FixReview(argparse.Namespace(data_dir=str(self.data), dry_run=False))
+            self.assertFalse(review.approve(path.name, identity, issue, action))
+            self.assertTrue(review.approve(path.name, ("NPC_", "other"), issue, action))
 
         reset = [str(self.data), "--discard-fix-answers"]
         self.assertEqual(self.m.main(reset + ["--dry-run"]), 0)

@@ -456,3 +456,12 @@ def test_an_unknown_process_list_counts_as_running(monkeypatch):
     assert dep.busy() and "could not list" in dep.busy()[0]
     monkeypatch.setattr(MP, "running_programs", lambda prefixes: [])
     assert vt.morrowind_process_running() is False and dep.busy() == []
+
+
+def test_only_the_game_blocks_a_deploy_not_mwmanager(monkeypatch):
+    import mwdialog_paths as MP
+    dep = load()
+    asked = []
+    monkeypatch.setattr(MP, "running_programs", lambda prefixes: asked.append(prefixes) or [])
+    dep.busy()
+    assert [p.lower() for p in asked[0]] == ["morrowind"]

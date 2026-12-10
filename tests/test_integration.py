@@ -494,6 +494,50 @@ class IncompatibleWorkflow(unittest.TestCase):
             self.assertEqual(m.run_full(args), 2)
         self.assertEqual(phases, ["--unmerge", "--reset", "--cell-conflicts"])
 
+    def test_scriptfix_report_reads_a_saved_profile_without_swapping_it(self):
+        import mwdialog_scriptfix as scriptfix
+        import mwmanager_gamestate as gamestate
+        m = self.scanner
+        self.plugin(self.data / "Saved.esp", [])
+        root_order = self.manager / "mwmanager_sort_order.txt"
+        root_order.write_text("OtherProfile.esp\n", encoding="utf-8")
+        owner = self.manager / gamestate.OWNER
+        owner.write_text(json.dumps({"game_dir": str(self.data.parent.parent / "Other")}), encoding="utf-8")
+        inactive = gamestate.read_only_state_dir(self.manager, self.data.parent)
+        inactive.mkdir(parents=True)
+        saved_order = inactive / root_order.name
+        saved_order.write_text("Saved.esp\nMissing.esp\n", encoding="utf-8")
+        paths = [self.ini, root_order, saved_order, owner, self.data / "Saved.esp"]
+        before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in paths}
+
+        with mock.patch.object(scriptfix.MP, "find_mwrecompile", return_value="unused.exe"), \
+                mock.patch.object(gamestate, "use_game", side_effect=AssertionError("swapped game profile")):
+            self.assertEqual(m.main([str(self.data), "--scriptfix-report", "--dry-run"]), 0)
+        result = (self.manager / "outputs" / scriptfix.REPORT_FILE).read_text(encoding="utf-8")
+        self.assertIn("1 plugin(s) scanned", result)
+        self.assertIn("Missing.esp", result)
+        self.assertNotIn("OtherProfile.esp", result)
+        self.assertEqual({p: (p.read_bytes(), p.stat().st_mtime_ns) for p in paths}, before)
+        with self.assertRaises(SystemExit) as error:
+            m.main([str(self.data), "--scriptfix-report", "--full"])
+        self.assertEqual(error.exception.code, 2)
+
+    def test_full_defers_dangling_record_errors_only_at_the_premerge_gate(self):
+        import struct
+        m = self.scanner
+        name = "Broken.esp"
+        path = self.data / name
+        self.plugin(path, [])
+        body = m.pack_sub("NAME", b"broken_longbow\0") + m.pack_sub("ENAM", b"missing_enchantment\0")
+        body += m.pack_sub("WPDT", struct.pack("<fiH", 1.0, 1, 0).ljust(32, b"\0"))
+        path.write_bytes(path.read_bytes() + b"WEAP" + struct.pack("<III", len(body), 0, 0) + body)
+        m.write_load_order(str(self.data.parent), [name], "test")
+        args = types.SimpleNamespace(data_dir=str(self.data), ini=str(self.ini), dry_run=False)
+        with mock.patch.dict(os.environ, {"MWMANAGER_GUI": "1"}):
+            self.assertEqual(m.full_check(args, str(self.data.parent), "pre-merge", allow_fixable=True), 0)
+            self.assertEqual(m.full_check(args, str(self.data.parent), "post-merge"), 1)
+        self.assertIn("missing_enchantment", (self.manager / "outputs" / "mwmanager_report.txt").read_text())
+
     def test_unmerge_dry_run_does_not_change_files_or_start_a_follow_up(self):
         m = self.scanner
         names = ["Morrowind.esm", "Small.esp", "Other.esp", m.AUTO_MERGE_NAME]

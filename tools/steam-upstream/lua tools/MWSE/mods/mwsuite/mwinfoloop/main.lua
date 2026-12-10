@@ -617,7 +617,7 @@ M.finishScan = function(r) finishScan(r) end
 -- settings
 ---------------------------------------------------------------------------------------------------------------
 event.register(tes3.event.modConfigReady, function()
-    local template = mwse.mcm.createTemplate({ name = "mwinfoloop", config = config })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Info Loop", config = config })
     template:saveOnClose("mwinfoloop", config)
     local page = template:createSideBarPage({
         label = "Settings",

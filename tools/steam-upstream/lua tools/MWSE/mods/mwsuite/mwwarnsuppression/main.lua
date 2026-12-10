@@ -176,7 +176,7 @@ event.register("initialized", onInitialized)
 
 -- Mod Config Menu
 event.register(tes3.event.modConfigReady, function()
-    local template = mwse.mcm.createTemplate({ name = "mwwarnsuppression" })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Warning Suppression" })
     template:saveOnClose(CONFIG_NAME, config)
     template.onClose = function()
         mwse.saveConfig(CONFIG_NAME, config)

@@ -20,6 +20,7 @@
     rewritten to if, an elseif after an endif that is reported only, and scripts left as they are. That file is
     read only when the tab is opened. By MW Conflict Tools Team.
 ]]
+local suiteScript = require("suitescript")
 
 local logInfo = require("suitelog").info
 
@@ -104,7 +105,7 @@ local function onReferenceActivated(e)
         flagsByRawId[sid] = flags
     end
     if not flags then return end
-    local context = ref.context                  -- nil until the reference's script has run with variables
+    local context = suiteScript.context(ref)     -- nil until the reference's script has run with variables
     if not context then return end
     local sounds = playerSoundsByScript[sid:lower()]
     local changed = false
@@ -473,7 +474,7 @@ local function addConditionalsPage(template)
 end
 
 local function registerMcm()
-    local template = mwse.mcm.createTemplate({ name = "mwscriptfix" })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Script Fix" })
     local ok, data = pcall(mwse.loadConfig, "mwscriptfix_data")
     if ok and type(data) == "table" and type(data.scripts) == "table" then
         for _, kind in ipairs(KINDS) do addPage(template, data, kind) end

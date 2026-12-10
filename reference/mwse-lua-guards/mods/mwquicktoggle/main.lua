@@ -159,7 +159,7 @@ event.register("loaded", function()
 end)
 
 event.register("modConfigReady", function()
-    local template = mwse.mcm.createTemplate({ name = "Quick Key Toggle",
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Quick Key Toggle",
         onClose = function() mwse.saveConfig("mwquicktoggle", config) end })
     local page = template:createSideBarPage({ label = "Settings" })
     page.sidebar:createInfo({ text = "Pressing the quick key of a weapon, armor, clothing or light that is "

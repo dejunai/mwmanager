@@ -452,6 +452,34 @@ class TidyAndInstallWriters(unittest.TestCase):
         self.assertEqual(plan[data_files], package / "Splash" / "02.jpg")
         self.assertEqual(plan[preview].parent.parent, package / "Screenshots")
 
+    def test_tidy_extracts_a_loose_splash_from_a_mixed_fomod_wrapper(self):
+        tidy = mwmanager_upstream.compose_tidy()
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "Pack"
+            existing = put(package / "Splash" / "loose.jpg", b"existing")
+            wrapped = package / "Archive" / "Screens" / "Splashes"
+            loose = put(wrapped / "loose.jpg", b"incoming")
+            art = put(wrapped / "Hero's Rest.dds", b"installer art")
+            put(package / "Archive" / "readme.txt", b"real readme")
+            optional = put(package / "01 Alternate" / "Splashes" / "option.tga", b"optional screen")
+            put(package / "fomod" / "ModuleConfig.xml",
+                b"""<config><requiredInstallFiles>
+                <file source="Archive/Screens/Splashes/Hero's Rest.dds" destination="art.dds"/>
+                </requiredInstallFiles></config>""")
+            moves = {Path(source): Path(dest) for source, dest, _reason in tidy.plan_mod(str(package)) if dest}
+            self.assertEqual(moves[loose], existing.with_name("loose_01.jpg"))
+            self.assertTrue(art not in moves or "Extras" in moves[art].parts)
+            self.assertNotIn(existing, moves)
+            self.assertTrue(optional not in moves or "Extras" in moves[optional].parts)
+
+    def test_tidy_leaves_the_layout_of_an_unreadable_fomod_alone(self):
+        tidy = mwmanager_upstream.compose_tidy()
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp) / "Pack"
+            put(package / "fomod" / "ModuleConfig.xml", b"<config><file")
+            put(package / "Wrap" / "Splashes" / "loose.jpg", b"incoming")
+            self.assertIn("FOMOD layout left alone", tidy.plan_mod(str(package)))
+
     def test_tidy_writers_use_canonical_reason_folders_and_leave_old_spellings(self):
         mwmanager_upstream.compose_tidy()
         import vortex_tidy as tidy

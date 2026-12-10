@@ -70,10 +70,15 @@ end
 -- doesn't drop it (picking a note from the inventory closes that menu before the scroll window opens).
 this.PENDING_SECONDS = 1
 local pendingAt
+local awaiting = false      -- the scroll window is open and its book isn't known yet: the next text asked for is it
+                            -- (later ones, while it stays open, are other mods' lookups of other books)
 
 function this.onBookGetText(e)
     if scrollMenuOpen() then
-        recordScroll(e.book)
+        if awaiting then
+            awaiting = false
+            recordScroll(e.book)
+        end
         currentBook = nil
         return
     end
@@ -81,11 +86,15 @@ function this.onBookGetText(e)
 end
 
 local function recordPending()
-    if currentBook and pendingAt and os.clock() - pendingAt <= this.PENDING_SECONDS then recordScroll(currentBook) end
+    if currentBook and pendingAt and os.clock() - pendingAt <= this.PENDING_SECONDS then
+        awaiting = false
+        recordScroll(currentBook)
+    end
     currentBook = nil
 end
 
 function this.onScrollMenu()
+    awaiting = true
     if currentBook then return recordPending() end
     if not (timer and timer.delayOneFrame) then return end
     timer.delayOneFrame(function()

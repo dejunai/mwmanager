@@ -1,6 +1,6 @@
 {
   "Description": "The user's mw* MWSE Lua suite as it is in the Steam Morrowind install, copied byte for byte. dejespreplacements (formerly mwespreplacements) is excluded (user's personal load-order patches).",
-  "CopiedAt": "2026-12-07 (sync.py)",
+  "CopiedAt": "2026-12-09 (sync.py)",
   "Files": [
     {
       "Path": "metadata/mwcustomclasspersistence-metadata.toml",
@@ -61,16 +61,16 @@
     {
       "Path": "mods/mwcollide/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcollide\\main.lua",
-      "SHA256": "fda8f782480a4d0cd5b09597f2a0d22f26a2f0440fd83c85da940b246ea93c2f",
-      "Length": 22728,
-      "SourceModified": "2026-12-05T17:16:45"
+      "SHA256": "7b794ffcfb0886fa0e5565d66996fb5f508512c0b2ff66e2d1d3799ff42323e5",
+      "Length": 22726,
+      "SourceModified": "2026-12-08T22:46:13"
     },
     {
       "Path": "mods/mwcustomclasspersistence/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcustomclasspersistence\\main.lua",
-      "SHA256": "eea61d827275710777362cb6e56ed2797e0dee4a487e3a5fd79b3e5d2e9cd317",
-      "Length": 20482,
-      "SourceModified": "2026-12-03T17:11:09"
+      "SHA256": "a22df9bd40123d185cb92ef57eda1508548fb3929763ccb8718bddd9e5559fbb",
+      "Length": 20492,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwexitguard/config.lua",
@@ -82,23 +82,23 @@
     {
       "Path": "mods/mwexitguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwexitguard\\main.lua",
-      "SHA256": "147fccf42f8af963d15441b63d9ddf88b09be56490f8d8a86772f6e38305253c",
-      "Length": 6283,
-      "SourceModified": "2026-12-07T18:09:00"
+      "SHA256": "cd3077907d048010c2ca1922c5c3b46678d999e2ad4cc1ad7fc3cce3e117785a",
+      "Length": 6678,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwexitguard/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwexitguard\\mcm.lua",
-      "SHA256": "e7f2ba5ce9c45980ccea7b3ae1c94057f65e5500b393318ac121637351622ecc",
-      "Length": 4136,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "f884db2135a3438deab359612ff467fb295e3b84349228d303c676590f3e93ba",
+      "Length": 4260,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwfloatfix/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwfloatfix\\main.lua",
-      "SHA256": "46b4a0902eb2c9900f1db1e79894bcb006f61b65a7d1e876b133aafcc8aac06c",
-      "Length": 50919,
-      "SourceModified": "2026-12-05T17:14:56"
+      "SHA256": "af9186b08179ba3cbbb31e4995c0485fdc925f22fabb8754a93779a8e0076601",
+      "Length": 52058,
+      "SourceModified": "2026-12-09T17:53:36"
     },
     {
       "Path": "mods/mwguard/interop.lua",
@@ -110,23 +110,23 @@
     {
       "Path": "mods/mwguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwguard\\main.lua",
-      "SHA256": "edc8051bf5a7206394b54eed981a602183c632b61f7510bdde2bb9362a7b1371",
-      "Length": 24883,
-      "SourceModified": "2026-12-06T17:15:55"
+      "SHA256": "5451b450113536a6b7fc9bf227bbaa9d4dca06255e352c902d14cf034e8c6527",
+      "Length": 24913,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwhangwatch/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwhangwatch\\main.lua",
-      "SHA256": "69a406c3faa45c7b9e68beef2102f00c5f85e67cfa9206d2054bf6ee36f75837",
-      "Length": 38054,
-      "SourceModified": "2026-12-04T16:01:33"
+      "SHA256": "74aeac1c1086a1537490e4d691a9aea8f6f1cf0d2b6616fd6e22d440d2a9ecfe",
+      "Length": 38076,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwinfoloop/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwinfoloop\\main.lua",
-      "SHA256": "4e92bd7d158581aa8a74be0c139b0603f9d0cb1a37a051e5c5ad6d23ce332c66",
-      "Length": 28552,
-      "SourceModified": "2026-12-02T17:32:45"
+      "SHA256": "b935ec208cbacdde62f7be5510c86979103d532de783fb6fbd4bdfcd0b38da6e",
+      "Length": 28561,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwmouseguard/config.lua",
@@ -145,37 +145,37 @@
     {
       "Path": "mods/mwmouseguard/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwmouseguard\\mcm.lua",
-      "SHA256": "e3bb7cd711cba52c70ce02279b3c475c30e70d2b68fb29dfa8e7fdfd1e07908c",
-      "Length": 1734,
-      "SourceModified": "2026-11-27T19:25:46"
+      "SHA256": "8f16d8cdd64a9a5c1d1b02489aa273433f65189f9ad214f65dc08ad5ee97f512",
+      "Length": 1744,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwperformers/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwperformers\\main.lua",
-      "SHA256": "4971f5d792d22d9e679b08c9059e5178645cae27b9f1505e2a3026a6a7405600",
-      "Length": 38537,
-      "SourceModified": "2026-12-07T18:09:00"
+      "SHA256": "ff3b667789d49013f6c31501e49ed04f43fc65776acdd9ad54e00e957a20b83a",
+      "Length": 38603,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/config.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\config.lua",
-      "SHA256": "9e33a88e7bdc733429e65543df93f1c6706cfa9412826829ab5533b03ccddcc5",
-      "Length": 30443,
-      "SourceModified": "2026-12-07T18:09:00"
+      "SHA256": "042287fa17725248f1453db6fdfc330c961af8b617170617262e5119632e2bc9",
+      "Length": 31567,
+      "SourceModified": "2026-12-08T22:38:11"
     },
     {
       "Path": "mods/mwpluginpatches/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\main.lua",
-      "SHA256": "e346b55ab2145fef49ce34548ba7bde6e04a0d5658ab958afe4c888f683ecfa6",
-      "Length": 19910,
-      "SourceModified": "2026-12-06T22:41:01"
+      "SHA256": "f99908b5119e4b25b90228d8008934cd28e2bff31e5b3edbccba13327d5e11cb",
+      "Length": 20850,
+      "SourceModified": "2026-12-08T22:38:11"
     },
     {
       "Path": "mods/mwpluginpatches/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\mcm.lua",
-      "SHA256": "c761e8ad060e8537a958a0ca33c2f237b616f17ef4f090f6f432a9d3ac250a27",
-      "Length": 86953,
-      "SourceModified": "2026-12-06T22:41:01"
+      "SHA256": "3d790994328fff07d7aeff7ca5ccf6ba2a6fce8a0f1cce2423ec163f585b520e",
+      "Length": 91505,
+      "SourceModified": "2026-12-09T17:53:36"
     },
     {
       "Path": "mods/mwpluginpatches/patches/autoStartup.lua",
@@ -264,9 +264,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/friendsAndFrensLore.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\friendsAndFrensLore.lua",
-      "SHA256": "b0ff264d970b8880b9ca22cafb13d6d10fa16b70592fc7763129f0dd2b9f6e4f",
-      "Length": 3374,
-      "SourceModified": "2026-12-02T17:32:45"
+      "SHA256": "765ee20a5ded0f063c4575e34baf204e3be65caec7f2a2f1978ff056aba7b5d0",
+      "Length": 3422,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/uiExpansionTopics.lua",
@@ -278,16 +278,16 @@
     {
       "Path": "mods/mwquicktoggle/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwquicktoggle\\main.lua",
-      "SHA256": "e695ee1bc4abc3638d8a7ce95d142cd61d0186a3275dffb9793f0e5b9e2e7030",
-      "Length": 7632,
-      "SourceModified": "2026-12-05T17:17:16"
+      "SHA256": "3fb8dc124dd5b71896391880bb72f8b06e6dcaebbdb61b0861463a34961f309b",
+      "Length": 7642,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwsaveguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwsaveguard\\main.lua",
-      "SHA256": "fed46c121baed1c57abada123816a5ae0044cfffdef9cc90214e5253b5db4986",
-      "Length": 26360,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "f518450889bc1321a5e27ad5e892efeb8ce3236755b5c9752d560f09021f74e3",
+      "Length": 26369,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwsaveguard/validator.lua",
@@ -313,16 +313,16 @@
     {
       "Path": "mods/mwsoundguard/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwsoundguard\\mcm.lua",
-      "SHA256": "8836935f2eeb298d9719b0e78f4956a708019660e754b65fd3ca7c266bd48b04",
-      "Length": 4083,
-      "SourceModified": "2026-12-06T03:33:28"
+      "SHA256": "b6427ed0f03338fd06a8288d754b8542d5af71ac18ff5b89bcce77b831608154",
+      "Length": 4092,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwstranded/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwstranded\\main.lua",
-      "SHA256": "59c1f36d54a8299844743ac9b035daaa4557f5686cf29ba98dee9c55279605c2",
-      "Length": 23548,
-      "SourceModified": "2026-12-05T17:16:27"
+      "SHA256": "7789ad61b4a057d515c9be0cc7ee8abae996cdfbb9d01c5e123114259265fa73",
+      "Length": 23545,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwteleportguard/config.lua",
@@ -341,9 +341,9 @@
     {
       "Path": "mods/mwteleportguard/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwteleportguard\\mcm.lua",
-      "SHA256": "ef14375e12f58bc20dc681283b6639a373f9c7643e502606a3ed2f1979915f3b",
-      "Length": 6159,
-      "SourceModified": "2026-12-03T16:59:21"
+      "SHA256": "78a68248e7000b31f394e2dfe2d6f4de722f2d5fbf7f9c526d874847bfaabc72",
+      "Length": 6171,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwwarnsuppression/locate.lua",
@@ -355,9 +355,9 @@
     {
       "Path": "mods/mwwarnsuppression/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwwarnsuppression\\main.lua",
-      "SHA256": "42a79fe24eb0478ebd69f565b354177cc66c9d3a9b366c76aec8b79824088520",
-      "Length": 8589,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "cb18529efa2a08482bf7bd2e99f9270e07983395f3780f993a845c2e30f9b21d",
+      "Length": 8601,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwcriminal/config.lua",
@@ -369,23 +369,23 @@
     {
       "Path": "mods/mwcriminal/core.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcriminal\\core.lua",
-      "SHA256": "fb3355a3317b474c004d1d00d17075f475d36585ec777bbc4a8ae474ef98ce53",
-      "Length": 46627,
-      "SourceModified": "2026-12-07T18:09:00"
+      "SHA256": "dcc533c8d7c67495064073d16e46bb9c5930b81bb197145926197d8dc385bd6a",
+      "Length": 47100,
+      "SourceModified": "2026-12-09T17:53:36"
     },
     {
       "Path": "mods/mwcriminal/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcriminal\\main.lua",
-      "SHA256": "b41af1a775bd1d7897a27681074fb651ce3133be9d614e34f5af7cfb0cbe1981",
-      "Length": 26036,
-      "SourceModified": "2026-12-07T18:09:00"
+      "SHA256": "5e76417c6edaa8c61bb3f415d5e8ffc3d7a842d3e8935f936cc81fd3026a5c8e",
+      "Length": 28908,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwcriminal/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcriminal\\mcm.lua",
-      "SHA256": "093d792f2eb68a599553ff88f9017694aa37bac47813ffa900c3dab5fb99a439",
-      "Length": 16515,
-      "SourceModified": "2026-12-06T21:37:44"
+      "SHA256": "477e69aef2ee69f416abe5430ba379f21ed95cc3a32570b63bc00a3fec84bf6f",
+      "Length": 16490,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwcriminal/interop.lua",
@@ -397,9 +397,9 @@
     {
       "Path": "mods/mwcriminal/inspectorUI.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcriminal\\inspectorUI.lua",
-      "SHA256": "a5d1e02d2da6d670a97e72588126affa44f6ffc98c0e6c4e2a6712703d5d938e",
-      "Length": 23934,
-      "SourceModified": "2026-11-29T19:01:28"
+      "SHA256": "6ff995a7fb8109758e3e2a33649ff025448b68cda6bc4eebe36dd19e3ae110bd",
+      "Length": 23935,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwcompanions/config.lua",
@@ -425,9 +425,9 @@
     {
       "Path": "mods/mwcompanions/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcompanions\\mcm.lua",
-      "SHA256": "1870b88ef6fe27dc8c7dff78a8e09bba700b799d7ffc6dc409407a65ca7c5564",
-      "Length": 12496,
-      "SourceModified": "2026-12-06T10:22:29"
+      "SHA256": "8839242fcb5269a208e8b37d92b4e0a4ab9c8d4ad81a1692b340b714163e59e4",
+      "Length": 14573,
+      "SourceModified": "2026-12-08T22:46:13"
     },
     {
       "Path": "mods/mwconsole/api.lua",
@@ -586,9 +586,9 @@
     {
       "Path": "mods/mwconsole/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwconsole\\mcm.lua",
-      "SHA256": "15bc519d91e178845fdb97f88f204690f8ffbb7e601c48d5e01182ae434d899c",
-      "Length": 21849,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "5d5a427ee7e4f101fb0ca4a1f26eda436cf63bef2798276ef06cc5241b6e5f3b",
+      "Length": 22901,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwconsole/parser.lua",
@@ -628,9 +628,9 @@
     {
       "Path": "mods/mwconsole/user/commands.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwconsole\\user\\commands.lua",
-      "SHA256": "b1585e64a31e6018a66716dd1f20466b2403d2c47a516059e0a57c57e3ed4839",
-      "Length": 19179,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "822b82ddab23de4c97e41f6206dd3b475be39078265e12913c428fdb387e35e6",
+      "Length": 19209,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwconsole/user/runner.lua",
@@ -649,16 +649,16 @@
     {
       "Path": "mods/mwpluginpatches/intercept.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\intercept.lua",
-      "SHA256": "2bdcff1991f5af3aa81b89c05b517db6a48d09ff6cca66c2cb5d6fe9cc17bf80",
-      "Length": 15051,
-      "SourceModified": "2026-12-06T00:33:46"
+      "SHA256": "2217fff4b8ab71a43652129887518aa7e53a61cc9032909e79767b3bc604580c",
+      "Length": 15569,
+      "SourceModified": "2026-12-09T17:53:36"
     },
     {
       "Path": "mods/mwpluginpatches/patches/mwcaInterop.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\mwcaInterop.lua",
-      "SHA256": "7d6acfd08010a8c5caed73a76ebef896675f493a9b38632592769cce2d885bae",
-      "Length": 1670,
-      "SourceModified": "2026-12-07T18:09:00"
+      "SHA256": "24027a981d31fc040a295268a10b3ca065f25c3327262ea9fa155b26163a5dd5",
+      "Length": 2690,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/partyAlchemyModuleBox.lua",
@@ -705,9 +705,9 @@
     {
       "Path": "mods/mwhangwatch/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwhangwatch\\mcm.lua",
-      "SHA256": "48fb1793595d73a5e7a1a9ac6f343c38e4f7e8dc7613e7ab3c0b12b75a14f9f7",
-      "Length": 3001,
-      "SourceModified": "2026-11-27T19:25:46"
+      "SHA256": "65efcc571ebf0410c8f60336b949b5737b07157f48cab8bbbb3c55912b3a2579",
+      "Length": 2951,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/aheadOfTheClassesEquip.lua",
@@ -768,9 +768,9 @@
     {
       "Path": "mods/mwexitguard/exit.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwexitguard\\exit.lua",
-      "SHA256": "7dedd3be7702b4363d2c78997104693cf5bf58f70a79b26262b32e00e91a53cd",
-      "Length": 3393,
-      "SourceModified": "2026-12-02T17:32:45"
+      "SHA256": "6b362cfa7087553a70d70c5aad6f22f9dfafde839670ff0cd927b2e6bb87ae9c",
+      "Length": 3463,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/affreshShippingLog.lua",
@@ -817,9 +817,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/killMertaFix.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\killMertaFix.lua",
-      "SHA256": "997ed94e13c89eebd168a5ab04cb2d36ab7eb54a469510257112fbc91c523f96",
-      "Length": 7095,
-      "SourceModified": "2026-12-06T00:33:46"
+      "SHA256": "acc3225a7aa4426e6545bf6dd7a8e8eddd767aca0773ed8be7a1a8309ad08806",
+      "Length": 7129,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/mapFastTravel.lua",
@@ -859,9 +859,9 @@
     {
       "Path": "mods/mwdialogtrace/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwdialogtrace\\main.lua",
-      "SHA256": "e1fdc018c771aa91ef227a9331d7887e45200ca879db779f8d43d9373422861c",
-      "Length": 29892,
-      "SourceModified": "2026-12-04T08:46:50"
+      "SHA256": "6d2b780e422998607dd2d38dff6acbf339c412a8ac86a33d21558ba6a428b643",
+      "Length": 29903,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "metadata/mwdialogtrace-metadata.toml",
@@ -894,16 +894,16 @@
     {
       "Path": "mods/mwpluginpatches/patches/ltbdRebuiltCells.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\ltbdRebuiltCells.lua",
-      "SHA256": "4d0fb824d90f15c93058c3beb5f6ce6089f5c4654c2c082821f6f9408653c79c",
-      "Length": 2463,
-      "SourceModified": "2026-12-06T00:33:46"
+      "SHA256": "b58654164579c64af44482d697ee977caca07515100306fe22cd45d3a8ec1037",
+      "Length": 4385,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/questTidy.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\questTidy.lua",
-      "SHA256": "cdaf29f6c1a1115a129e5900ffe6f8b67a159dd0e264474e4bde9c2dc2dbaea8",
-      "Length": 10287,
-      "SourceModified": "2026-12-06T08:29:09"
+      "SHA256": "95ec508f0bbc149c183ad594eae5bc16f160f78c466fa492dc1e3ef0ef759bfc",
+      "Length": 10840,
+      "SourceModified": "2026-12-09T17:53:36"
     },
     {
       "Path": "mods/mwpluginpatches/patches/robenHoodHelmets.lua",
@@ -922,9 +922,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/textFixes.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\textFixes.lua",
-      "SHA256": "9dcd0945a1537bf922b72fad620c450f7fa1f6ff9c5f1571727151924bc00ff5",
-      "Length": 16682,
-      "SourceModified": "2026-12-06T17:26:35"
+      "SHA256": "4522de392925d26b6d1827a28de9270d30f478e5c56348163a776c29bc05f630",
+      "Length": 17671,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/typos.txt",
@@ -943,9 +943,9 @@
     {
       "Path": "mods/mwscriptfix/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwscriptfix\\main.lua",
-      "SHA256": "82c88908f52474519ceebe39c84730f051cb27632e62f72720af960dd08406c5",
-      "Length": 21162,
-      "SourceModified": "2026-12-06T14:07:16"
+      "SHA256": "e5d0d28391694323aa7e52186b99a72432b8672e4c5dcf73c474d14525abb03e",
+      "Length": 21214,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/fakeGoldCoin.lua",
@@ -1048,9 +1048,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/plantLights.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\plantLights.lua",
-      "SHA256": "9252854360f1ebea549dd84f5c5f95655445e163cd6911b752b3bba525176254",
-      "Length": 16767,
-      "SourceModified": "2026-12-07T18:09:00"
+      "SHA256": "ef98c583c56abe722e2a9135f5625d9606be96f7552f08bcd7377ea3d1660fe6",
+      "Length": 16892,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/qcvlSemperioHello.lua",
@@ -1062,16 +1062,16 @@
     {
       "Path": "mods/mwpluginpatches/patches/readBooksTake.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\readBooksTake.lua",
-      "SHA256": "7359d507319b68349d92cc81241494d154a1028d74a55570955c9b0d22064a71",
-      "Length": 7641,
-      "SourceModified": "2026-12-07T18:09:00"
+      "SHA256": "a4be61650c2db9ab110502693eb69c308f4a118e000e9aca1667c34690fec0c1",
+      "Length": 7990,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/scriptedItemStacks.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\scriptedItemStacks.lua",
-      "SHA256": "fd46ad231c1af63dcfb0c5cef96085d4ea1230d6df5983930ba4942e5fd59855",
-      "Length": 3127,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "e1ae3fb48356e99a4b9e074154a98d16aa36bb2817e9e65777b71a2e7d2c8200",
+      "Length": 3559,
+      "SourceModified": "2026-12-09T17:53:36"
     },
     {
       "Path": "mods/mwpluginpatches/patches/shipyardsTombDoor.lua",
@@ -1083,9 +1083,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/shrineMenus.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\shrineMenus.lua",
-      "SHA256": "c83df532254f76244982947c2e2b4e4c56bb231bc164138fc1ca97f8cf7fdd9d",
-      "Length": 14586,
-      "SourceModified": "2026-12-06T06:20:55"
+      "SHA256": "360e8196ad3c39cf7d0c3ba64fe64d04b7be5db5db764dbb185ddddbd9db08c3",
+      "Length": 14620,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/stAlchemyMossWebs.lua",
@@ -1104,16 +1104,16 @@
     {
       "Path": "mods/mwpluginpatches/patches/uiExpansionStatDamage.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\uiExpansionStatDamage.lua",
-      "SHA256": "72ccb345bdf86ba36f83f7aba594adc98a4cbc1b8252e4e682c7b04c58947dd8",
-      "Length": 3791,
-      "SourceModified": "2026-12-04T06:17:48"
+      "SHA256": "caf2299d20029ecb3dcf58d97450b4a9355315df8b0942955f030636839bd675",
+      "Length": 3995,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwmanagermenu/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwmanagermenu\\main.lua",
-      "SHA256": "b50c07d676eada16647494b13c5bac46784e253213148c715d5fca6db03da63f",
-      "Length": 9493,
-      "SourceModified": "2026-12-02T17:32:45"
+      "SHA256": "cfdbe043fd8d770798cce1056edb08f019ec3fe0bab85a0370d416d56eca8ee8",
+      "Length": 9650,
+      "SourceModified": "2026-12-08T22:46:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/koCompanionBars.lua",
@@ -1149,6 +1149,41 @@
       "SHA256": "579896518202b5cd92593e5b5f05b7731f79728d1b7fdd47db31c1e80efe49a2",
       "Length": 12370,
       "SourceModified": "2026-12-07T18:09:00"
+    },
+    {
+      "Path": "mods/mwpluginpatches/patches/companionLevelerInnate.lua",
+      "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\companionLevelerInnate.lua",
+      "SHA256": "d5d1f1ca46753583d2cec4117aa4341ec3a46cea48d5e66e88af4a8914fa499e",
+      "Length": 9815,
+      "SourceModified": "2026-12-09T17:53:36"
+    },
+    {
+      "Path": "mods/mwpluginpatches/patches/jiubJoinedJournal.lua",
+      "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\jiubJoinedJournal.lua",
+      "SHA256": "e8c28cfbb7fa2e76cb0ba49b706bf79445abb89895af895c80ae876b735e1e8c",
+      "Length": 2860,
+      "SourceModified": "2026-12-08T22:46:14"
+    },
+    {
+      "Path": "mods/mwpluginpatches/patches/npcBirthsignsContextGuard.lua",
+      "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\npcBirthsignsContextGuard.lua",
+      "SHA256": "1ffcfddb534bfb40bacdb5ea0dd39df9192929eded1a8295eea23c39e5d086fd",
+      "Length": 1723,
+      "SourceModified": "2026-12-08T22:46:14"
+    },
+    {
+      "Path": "mods/mwpluginpatches/patches/robenHoodCompanions.lua",
+      "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\robenHoodCompanions.lua",
+      "SHA256": "ecb9b026944021ce6f1aa045b340365d9d2e8ebb7162b1d36a4ddf6a8c982013",
+      "Length": 3023,
+      "SourceModified": "2026-12-08T22:46:14"
+    },
+    {
+      "Path": "mods/mwpluginpatches/patches/transferUnequipGuard.lua",
+      "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\transferUnequipGuard.lua",
+      "SHA256": "0d9d7e29bcedc957143774e21a9fbc36a73741c783228e8fa46b58e255a69e87",
+      "Length": 1616,
+      "SourceModified": "2026-12-09T17:53:36"
     }
   ]
 }

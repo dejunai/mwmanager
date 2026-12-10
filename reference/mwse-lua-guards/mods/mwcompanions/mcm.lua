@@ -1,11 +1,20 @@
 local config = require("mwcompanions.config")
+-- Command Spells: Quest Hand-Off moved here from MW Suite: Suite Fixes. Its switch and code stay in mwpluginpatches
+-- (commandHandOffEnabled, which follows that menu's master switch), so this page changes that config and saves it.
+local okPatches, patchConfig = pcall(require, "mwpluginpatches.config")
+local patchConfigError = not okPatches and patchConfig or nil
+patchConfig = okPatches and type(patchConfig) == "table" and patchConfig or nil
 
 local function save()
     mwse.saveConfig("mwcompanions", config)
     event.trigger("mwcompanions:changed")
+    if patchConfig and type(patchConfig.save) == "function" then
+        local ok, err = pcall(patchConfig.save)
+        if not ok then mwse.log("[mwcompanions] saving the Command Spells setting failed: %s", tostring(err)) end
+    end
 end
 
-local template = mwse.mcm.createTemplate({ name = "mwcompanions", onClose = save })
+local template = mwse.mcm.createTemplate({ name = "MW Suite: Companions", onClose = save })
 local page = template:createSideBarPage({
     label = "Settings",
     description = "Followers, warping and follower combat in one mod. Before turning a switch on here, turn off the "
@@ -161,6 +170,27 @@ template:createExclusionsPage({
         { label = "Creatures", type = "Object", objectType = tes3.objectType.creature },
     },
 })
+
+if patchConfig then
+    local commandSpells = template:createSideBarPage({
+        label = "Command Spells",
+        description = "What happens to a commanded actor when the command ends. Restart after changing this setting.",
+    })
+    local handOff = commandSpells:createCategory("Command Spells: Quest Hand-Off")
+    handOff:createOnOffButton({
+        label = "Keep a commanded actor a script took over where it is",
+        description = "When Command Humanoid or Command Creature ends, the game sends the actor back to where the "
+            .. "command found it. A quest that commands someone and then gives them to a script (Shipyards of "
+            .. "Vvardenfell's Scroll of Lost Souls: Lalaine is left with her kidnapper in a tomb) then loses them: she "
+            .. "turned up back home. With this on, an actor whose AI a script changed while commanded stays where it "
+            .. "stood, doing what the script told it. A command no script touched ends as usual. "
+            .. "The switch is kept with the MW Suite: Plugin Patches settings and follows that menu's master switch. "
+            .. "Restart after changing this setting.",
+        variable = mwse.mcm.createTableVariable({ id = "commandHandOffEnabled", table = patchConfig }),
+    })
+else
+    mwse.log("[mwcompanions] the Command Spells page is unavailable: %s", tostring(patchConfigError))
+end
 
 -- Credits: the mods whose ideas mwcompanions borrows (listed with their authors and pages)
 local CREDITS = {

@@ -4267,7 +4267,7 @@ LIFECYCLE_PATTERNS = frozenset({
 # the version-1 shim (print / mwse.log only, no cap, no logger wrap): replaced by the current one on sight
 SHIM_V1_RE = re.compile(r"local print, mwse = \(function\(_p, _m\) local fmt, find, lower, sub = string\.format, "
                         r"[^\n]*?\{ __index = _m, __newindex = _m \}\) end\)\(print, mwse\) ")
-SHIM_V = 7
+SHIM_V = 8
 SHIM_RE = re.compile(r"local print, mwse, localpatch_log(?:, io)? = \(function\(_p, _m\).*?" +
                      re.escape(SHIM_END) + r" ")
 LOG_SHIM_LUA = r"""
@@ -4533,6 +4533,7 @@ S.stats = function() return { init = init, run = run, redirected = redirected, d
 pcall(function()
 event.register("initialized", S.start)
 for _, ev in ipairs({ "save", "menuEnter" }) do event.register(ev, function() pcall(flushAll) end) end
+event.register("loaded", function() lifeN = {} end, { priority = 100000 })
 event.register("loaded", function() pcall(flushAll) if started then startFlush() end end)
 end)
 pcall(function()

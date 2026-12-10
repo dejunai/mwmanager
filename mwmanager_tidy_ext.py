@@ -219,8 +219,8 @@ def fomod_declared_paths(mod_dir):
         try:
             from mock_fomod import parse_fomod_config
             root = parse_fomod_config(config)
-        except (OSError, ET.ParseError):
-            continue
+        except (OSError, ET.ParseError) as exc:
+            raise ValueError(f"could not read {config.relative_to(mod_root)} ({exc})") from exc
         source_root = config.parent.parent if config.parent.name.casefold() == "fomod" else config.parent
         references = []
         for node in root.iter():
@@ -262,7 +262,10 @@ def plan_mod(mod_dir):
            if os.path.isfile(os.path.join(mod_dir, e))):
         return "installs into the game folder (exe/dll/Data Files at its root)"
     name = staging_package_name(mod_dir)
-    fomod_files, fomod_dirs, fomod_recoveries = fomod_declared_paths(mod_dir)
+    try:
+        fomod_files, fomod_dirs, fomod_recoveries = fomod_declared_paths(mod_dir)
+    except ValueError as exc:
+        return f"FOMOD layout left alone: {exc}"
     data_folder = next((os.path.join(mod_dir, e) for e in entries
                         if e.casefold() == "data files" and os.path.isdir(os.path.join(mod_dir, e))), None)
     data_entries = os.listdir(data_folder) if data_folder else []
@@ -409,6 +412,34 @@ def plan_mod(mod_dir):
         files = list(files_under(folder))
         return bool(files) and all(os.path.splitext(path)[1].casefold() in IMAGE_EXT for path in files)
 
+    splash_dir = os.path.join(mod_dir, existing(mod_dir, "Splash"))
+    splash_sources = {}
+
+    def move_splash(path, relative):
+        parents = Path(os.path.relpath(path, mod_dir)).parts[:-1]
+        if any(NUMBERED_OPTION.match(part) for part in parents):
+            return   # optional BAIN payload belongs to the option picker, not the active Splash folder
+        if fomod_path_state(path) or os.path.normcase(os.path.abspath(path)) in planned_sources:
+            return
+        stem, ext = os.path.splitext(os.path.join(splash_dir, relative))
+        for serial in range(100):
+            target = stem + ext if serial == 0 else f"{stem}_{serial:02d}{ext}"
+            key = os.path.normcase(target)
+            if key == os.path.normcase(path):
+                return
+            if fomod_path_state(target):
+                continue
+            if key in taken or os.path.exists(target):
+                other = splash_sources.get(key, target)
+                if os.path.isfile(other) and filecmp.cmp(path, other, shallow=False):
+                    move(path, os.path.join(mod_dir, "Off", off_owner, "redundant splash sources", relative),
+                         "identical loading screen -> Off")
+                    return
+                continue
+            move(path, target, "wrapped loading screen -> Splash")
+            splash_sources[key] = path
+            return
+
     def move_image_folder(folder):
         if fomod_path_state(folder):
             return False
@@ -427,27 +458,24 @@ def plan_mod(mod_dir):
             parts = Path(os.path.relpath(path, folder)).parts
             splash_image = Path(path).suffix.casefold() in SPLASH_IMAGE_EXTS
             if splash_image and is_splash_folder:
-                move(path, os.path.join(mod_dir, "Splash", *parts), "loading screen -> Splash")
+                move_splash(path, os.path.join(*parts))
             elif splash_image and len(parts) > 1 and parts[0].casefold() in splash_folders:
-                move(path, os.path.join(mod_dir, "Splash", *parts[1:]), "wrapped loading screen -> Splash")
+                move_splash(path, os.path.join(*parts[1:]))
             else:
                 move(path, screenshot_dest(os.path.join(*parts)),
                      "image-only folder -> Screenshots/<plugin name>")
         moves.append((folder, None, "remove the emptied image-only folder"))
         return True
 
-    # Some packages wrap valid game splash screens as Samples/Splash. Keep those
-    # image files in the real Data Files/Splash tree instead of classifying them
-    # as screenshots merely because their extensions are images.
-    for base, dirs, _files in os.walk(mod_dir):
-        rel_parts = os.path.relpath(base, mod_dir).replace("/", "\\").split("\\")
-        if (len(rel_parts) >= 2 and rel_parts[0].casefold() == "samples"
-                and rel_parts[1].casefold() == "splash"):
-            for path in files_under(base):
-                rel = os.path.relpath(path, base)
-                move(path, os.path.join(mod_dir, "Splash", rel),
-                     "Samples/Splash contains valid Morrowind loading splash assets")
-            dirs[:] = []
+    # Move loose loading screens before a normal wrapper move carries its remaining files to Extras.
+    declared = ({fomod_source_key(p) for p in fomod_files}, {fomod_source_key(p) for p in fomod_dirs}, set())
+    ignored = GAME_DIRS | SUPPORT_DIRS | OUR_DIRS | OPENMW_DIRS | {"fomod", "screenshots"}
+    for name_in_root in sorted(entries, key=str.casefold):
+        source = os.path.join(mod_dir, name_in_root)
+        if name_in_root.casefold() in ignored or not os.path.isdir(source):
+            continue
+        for path, relative in wrapped_splash_files(mod_dir, source, declared):
+            move_splash(path, relative)
 
     # Recover loading screens that an earlier Tidy pass misfiled as screenshots.
     # The old image-only rule preserved the relative Splash/ subfolder there.
@@ -456,8 +484,7 @@ def plan_mod(mod_dir):
         for path in files_under(old_splash_samples):
             if os.path.basename(path).casefold().startswith("splash_"):
                 rel = os.path.relpath(path, old_splash_samples)
-                move(path, os.path.join(mod_dir, "Splash", rel),
-                     "restore loading splash asset previously classified as a screenshot")
+                move_splash(path, rel)
 
     # Documentation is supporting material rather than an install option. Flatten archive wrappers
     # and keep every document in one consistent, package-scoped Docs location.

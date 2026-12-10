@@ -27,6 +27,18 @@ local opener                  -- { ref, position, facing, cell } of the NPC who 
 local knockSound
 local pendingKnock            -- simulate timer while a knock is waiting for an answer
 local debugLog
+-- shortcut: TAKE_TRACE logs every owned-book Take tint step to mwcriminal.log (grey Take on owned books); remove
+-- once the cause is found.
+local TAKE_TRACE = false
+local lastActivate            -- { id, clock } of the last book activation seen (tracer)
+local function trace(fmt, ...)
+    if TAKE_TRACE and debugLog then pcall(debugLog, "[take trace] " .. fmt, ...) end
+end
+local function colorText(c)
+    if type(c) ~= "table" and type(c) ~= "userdata" then return tostring(c) end
+    local ok, s = pcall(function() return string.format("%.2f,%.2f,%.2f", c[1] or c.r, c[2] or c.g, c[3] or c.b) end)
+    return ok and s or tostring(c)
+end
 
 local function lockedFeedback(ref)
     local isDoor = ref.object.objectType == tes3.objectType.door
@@ -316,9 +328,13 @@ local function onActivate(e)
         end
     end
     if t == tes3.objectType.book then
+        lastActivate = { id = obj.id, clock = os.clock() }
+        trace("activate %s: readStanding=%s sneaking=%s owned=%s blank=%s", obj.id, tostring(config.readStanding),
+            tostring(sneaking), tostring(core.isOwned(ref)), tostring(core.isBlankSheet(obj)))
         if config.plainPaper and core.isBlankSheet(obj) then core.takeAsPaper(ref, obj) return false end
         if config.readStanding and not sneaking and core.isOwned(ref) then
             ownedBookOpen = true
+            trace("activate %s: owned and standing, Take will be tinted", obj.id)
             return
         end
     end
@@ -326,16 +342,55 @@ local function onActivate(e)
 end
 
 -- Take tint restored as before 0.97.1 (acea1de).
+local function describe(el)
+    if not el then return "nil" end
+    local ok, s = pcall(function()
+        return string.format("%s(type=%s visible=%s color=%s)", tostring(el.name), tostring(el.type),
+            tostring(el.visible), colorText(el.color))
+    end)
+    return ok and s or "?"
+end
+
+local function traceTree(el, depth)
+    if depth > 3 then return end
+    for _, child in ipairs(el.children or {}) do
+        trace("%s%s", string.rep("  ", depth), describe(child))
+        traceTree(child, depth + 1)
+    end
+end
+
 local function onBookMenu(e)
+    trace("%s opened (newlyCreated=%s): ownedBookOpen=%s, last book activate=%s %.2fs ago", tostring(e.element.name),
+        tostring(e.newlyCreated), tostring(ownedBookOpen), lastActivate and lastActivate.id or "none",
+        lastActivate and (os.clock() - lastActivate.clock) or -1)
     if not ownedBookOpen then return end
     ownedBookOpen = false
     local take = e.element:findChild("MenuBook_button_take") or e.element:findChild("MenuBook_PickupButton")
         or e.element:findChild("MenuScroll_Pickup")
-    if not take then return end
-    local red = tes3ui.getPalette("negative_color")
+    if not take then
+        trace("no Take element found; the menu's elements:")
+        traceTree(e.element, 1)
+        return
+    end
+    -- negative_color reads flat grey (0.5) in game though Morrowind.ini sets it red (traced 2026-12-08);
+    -- health_color loads, with the same default red (200,60,30)
+    local red = tes3ui.getPalette("health_color")
+    trace("Take found: %s, %d child(ren); setting %s", describe(take), #take.children, colorText(red))
     take.color = red
     for _, child in ipairs(take.children) do child.color = red end
     e.element:updateLayout()
+    for _, child in ipairs(take.children) do trace("  after: %s", describe(child)) end
+    if TAKE_TRACE then
+        local menu = e.element
+        pcall(timer.delayOneFrame, function()
+            local ok, again = pcall(function()
+                return menu:findChild("MenuBook_button_take") or menu:findChild("MenuBook_PickupButton")
+                    or menu:findChild("MenuScroll_Pickup")
+            end)
+            trace("one frame later: same element=%s, %s", tostring(ok and again == take), describe(ok and again or nil))
+            for _, child in ipairs(ok and again and again.children or {}) do trace("  child: %s", describe(child)) end
+        end, timer.real)
+    end
 end
 
 local LOG_DIR = "Data Files\\MWSE\\logs"

@@ -24,7 +24,7 @@
        "wallclock"): wall clock ("[17:42:33] ") or "elapsed" whole seconds since start ("[000042] ",
        six digits; the width stays fixed until 999999 s, about 11.5 days, then the number grows).
        Nothing else about a line changes. The settings are on the Memory & Hang Log page of the
-       "Guard & Hang Watch" Mod Config menu, shared with mwhangwatch (not on the Lua Profiler page).
+       "MW Suite: Guard & Hang Watch" Mod Config menu, shared with mwhangwatch (not on the Lua Profiler page).
 ]]
 
 local logInfo = require("suitelog").info
@@ -463,10 +463,10 @@ origRegister(tes3.event.initialized, startHudTimer)
 origRegister(tes3.event.loaded, startHudTimer)          -- MWSE cancels every timer right before `loaded`
 origRegister(tes3.event.uiActivated, safeUpdateHud, { filter = "MenuMulti" })
 
--- Mod Config Menu: one "Guard & Hang Watch" entry, shared with mwhangwatch --------------------
+-- Mod Config Menu: one "MW Suite: Guard & Hang Watch" entry, shared with mwhangwatch --------------------
 event.register(tes3.event.modConfigReady, function()
     local hang = include("mwhangwatch.mcm")
-    local template = mwse.mcm.createTemplate({ name = "Guard & Hang Watch" })
+    local template = mwse.mcm.createTemplate({ name = "MW Suite: Guard & Hang Watch" })
     template.onClose = function()
         mwse.saveConfig(CONFIG_NAME, config)
         if hang and hang.config then

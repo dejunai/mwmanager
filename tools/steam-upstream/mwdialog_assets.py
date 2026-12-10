@@ -27,6 +27,7 @@ Not checked: mesh vertex counts (the 4.0.0.2 format can't exceed 65535) and fold
 import os, re, struct, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_backup as MB  # noqa: E402
+import mwdialog_ourplugins as OUR  # noqa: E402
 import mwdialog_console as MC  # noqa: E402
 import mwdialog_offlayout as OL  # noqa: E402
 import mwdialog_paths as MP  # noqa: E402
@@ -1127,42 +1128,53 @@ def _walk(data_dir, tops, empty_dirs=None):
 
 # ---------------------------------------------------------------------------------------------------------
 # Loading-screen splashes: the game shows only TGAs (a DDS-only Splash folder showed none), and reads RLE TGAs. A
-# 4096x2048 one is 24-32 MB in memory: wider than 2048 is cut to 2048 (1024 lost too much detail). A loading screen
-# is drawn full-screen over nothing, so an alpha channel has no use: every splash is 24-bit (230 of 706 in one install
-# were 32-bit). One at most 2048 wide is only re-encoded - alpha dropped, RLE when smaller - and only when that saves
-# at least SPLASH_MIN_GAIN of the file.
+# 4096x2048 one is 24-32 MB in memory: an edge longer than 2048 is cut to 2048, the other edge keeping the aspect
+# ratio (1024 lost too much detail). A loading screen is drawn full-screen over nothing, so an alpha channel has no
+# use: every splash is 24-bit (230 of 706 in one install were 32-bit; 16-bit ones with alpha bits too). ONE step
+# (splash_tga) makes them all: 24-bit, longer edge at most SPLASH_MAX_WIDTH, RLE only when that saves MORE than
+# SPLASH_MIN_GAIN of the file (exactly 10% stays uncompressed). A TGA that already is what that step writes is left alone.
 # ---------------------------------------------------------------------------------------------------------
-SPLASH_MAX_WIDTH = 2048
+SPLASH_MAX_WIDTH = 2048               # the cap on the LONGER edge (name kept: --no-reduce-splash, reduce_splash_2048)
 SPLASH_MIN_GAIN = 0.10
-SPLASH_RULE = 3                       # in the asset cache: a splash checked under this rule is not decoded again
+SPLASH_RULE = 4                       # in the asset cache: a splash checked under this rule is not decoded again
 SPLASH_IMAGE_EXTS = (".tga", ".dds", ".bmp", ".png", ".jpg", ".jpeg")
 
 
-def _tga_head(path):
-    """(width, bits per pixel) of a TGA, (0, 0) when unreadable."""
+def _tga_info(path):
+    """(width, height, bits per pixel, image type, descriptor byte, colour map type, colour map bits) of a TGA,
+    None when its header can't be read."""
     try:
         with open(path, "rb") as f:
             head = f.read(18)
-        return (struct.unpack_from("<H", head, 12)[0], head[16]) if len(head) == 18 else (0, 0)
     except OSError:
-        return 0, 0
+        return None
+    if len(head) != 18:
+        return None
+    width, height = struct.unpack_from("<HH", head, 12)
+    return width, height, head[16], head[2], head[17], head[1], head[7]
 
 
-def _tga_width(path):
-    return _tga_head(path)[0]
+def _rgb555(v):
+    spread = [(c << 3) | (c >> 2) for c in (v & 31, (v >> 5) & 31, (v >> 10) & 31)]       # B, G, R
+    return bytes(spread)
+
+
+_RGB555 = [_rgb555(v) for v in range(1 << 15)]
 
 
 def _tga_read(data):
-    """(width, height, bytes per pixel, rows top to bottom) of an uncompressed or RLE TGA: true-colour (24/32-bit),
-    or 8-bit with a 24/32-bit colour map (palette), expanded to the palette's colours."""
+    """(width, height, bytes per pixel, rows top to bottom) of an uncompressed or RLE TGA: true-colour (16/24/32-bit;
+    16-bit comes back as 24-bit, its alpha bit dropped), or 8-bit with a 24/32-bit colour map (palette), expanded
+    to the palette's colours."""
     id_len, cmap_type, kind = data[0], data[1], data[2]
     first, cmap_len, cmap_depth = struct.unpack_from("<HHB", data, 3)
     w, h = struct.unpack_from("<HH", data, 12)
     depth, desc = data[16], data[17]
     paletted = kind in (1, 9) and cmap_type == 1 and depth == 8 and cmap_depth in (24, 32)
-    if not paletted and (cmap_type or kind not in (2, 10) or depth not in (24, 32)):
-        raise ValueError(f"not a 24/32-bit true-colour or 8-bit palette TGA (type {kind}, {depth} bits)")
-    bpp = depth // 8
+    short = kind in (2, 10) and not cmap_type and depth in (15, 16)      # 5-5-5 (+1 alpha bit): made 24-bit below
+    if not paletted and not short and (cmap_type or kind not in (2, 10) or depth not in (24, 32)):
+        raise ValueError(f"not a 16/24/32-bit true-colour or 8-bit palette TGA (type {kind}, {depth} bits)")
+    bpp = (depth + 7) // 8
     pos = 18 + id_len                         # true colour: no colour map, its spec fields are junk if set
     palette = None
     if paletted:
@@ -1189,6 +1201,9 @@ def _tga_read(data):
         if pixels and (min(pixels) < first or max(pixels) - first >= len(palette)):
             raise ValueError("a pixel's colour index is outside the colour map")
         pixels, bpp = b"".join(palette[i - first] for i in pixels), eb
+    if short:                                 # the alpha bit is dropped; 5 bits spread over 8
+        pixels = b"".join(_RGB555[v & 0x7FFF] for v in struct.unpack(f"<{len(pixels) // 2}H", pixels))
+        bpp = 3
     rows = [pixels[i * w * bpp:(i + 1) * w * bpp] for i in range(h)]
     if not desc & 0x20:                       # stored bottom row first
         rows.reverse()
@@ -1253,38 +1268,144 @@ def keep_full_size(m, textures=False, splash=False):
 
 
 def splash_too_wide(width):
-    """SPLASH_MAX_WIDTH None: splashes keep their width (MWManager's reduce_splash_2048 = false)."""
+    """SPLASH_MAX_WIDTH None: splashes keep their size (MWManager's reduce_splash_2048 = false). Over the cap."""
     return SPLASH_MAX_WIDTH is not None and width > SPLASH_MAX_WIDTH
 
 
+def splash_too_big(width, height):
+    """The longer edge is over the cap (a tall image is as much too big as a wide one)."""
+    return splash_too_wide(max(width, height))
+
+
+def splash_fit(width, height):
+    """(width, height) scaled so the longer edge is exactly the cap, the aspect ratio kept (never below 1 pixel)."""
+    longest = max(width, height)
+    return max(1, round(width * SPLASH_MAX_WIDTH / longest)), max(1, round(height * SPLASH_MAX_WIDTH / longest))
+
+
 def splash_rule():
-    """The asset-cache rule a splash was checked under: changes with the width cap, so a toggle rechecks them."""
+    """The asset-cache rule a splash was checked under: changes with the size cap, so a toggle rechecks them."""
     return SPLASH_RULE if SPLASH_MAX_WIDTH is not None else -SPLASH_RULE
 
 
 def splash_target():
-    return "RLE TGA" + (f", at most {SPLASH_MAX_WIDTH} wide" if SPLASH_MAX_WIDTH is not None else "")
+    return "24-bit TGA" + (f", longer edge at most {SPLASH_MAX_WIDTH}" if SPLASH_MAX_WIDTH is not None else "")
+
+
+def _splash_decodable(info):
+    """The header says _tga_read can read it: true colour 16/24/32-bit, or an 8-bit palette with a 24/32-bit map."""
+    if info is None:
+        return False
+    _w, _h, depth, kind, _desc, cmap_type, cmap_depth = info
+    return (kind in (2, 10) and not cmap_type and depth in (15, 16, 24, 32)) \
+        or (kind in (1, 9) and cmap_type == 1 and depth == 8 and cmap_depth in (24, 32))
 
 
 def splash_needs_texconv(path):
-    """A splash that has to be resized or converted (not only re-encoded)."""
-    return not path.lower().endswith(".tga") or splash_too_wide(_tga_width(path))
+    """A splash texconv has to read or resize: not a TGA we can decode ourselves, or over the size cap."""
+    if not path.lower().endswith(".tga"):
+        return True
+    info = _tga_info(path)
+    return not _splash_decodable(info) or splash_too_big(info[0], info[1])
+
+
+def _splash_native(path):
+    """(width, height, bytes per pixel, rows) of a TGA read in Python, or None (not a TGA, or one we can't read)."""
+    if not path.lower().endswith(".tga"):
+        return None
+    try:
+        with open(path, "rb") as f:
+            return _tga_read(f.read())
+    except (OSError, ValueError, IndexError, struct.error):
+        return None
+
+
+def _rows_24(rows, bpp):
+    """The rows as 24-bit: the alpha byte of every 32-bit pixel dropped."""
+    if bpp == 4:
+        return [b"".join(row[i:i + 3] for i in range(0, len(row), 4)) for row in rows]
+    return list(rows)
+
+
+def _splash_sizes(rows):
+    """(raw file size, RLE file size) of 24-bit rows (top to bottom) written bottom-up, header included."""
+    bottom_up = rows[::-1]
+    return 18 + sum(len(r) for r in bottom_up), 18 + sum(len(_tga_rle_row(r, 3)) for r in bottom_up)
+
+
+def _splash_rle_wins(raw_size, rle_size):
+    """RLE only when it saves MORE than SPLASH_MIN_GAIN of the file: exactly 10% stays uncompressed."""
+    keep = round((1 - SPLASH_MIN_GAIN) * 1000)
+    return rle_size * 1000 < raw_size * keep
+
+
+def _splash_encode(width, height, rows):
+    """The TGA bytes to ship: 24-bit, no alpha, bottom-up like the game's own, RLE only when it saves over 10%."""
+    bottom_up = rows[::-1]
+    raw = b"".join(bottom_up)
+    rle = b"".join(_tga_rle_row(r, 3) for r in bottom_up)
+    kind, body = (10, rle) if _splash_rle_wins(len(raw) + 18, len(rle) + 18) else (2, raw)
+    return struct.pack("<BBBHHBHHHHBB", 0, 0, kind, 0, 0, 0, 0, 0, width, height, 24, 0) + body
 
 
 def splash_tga(path, texconv, tmp):
-    """A splash image (TGA, DDS, BMP...) as the TGA bytes to ship: at most SPLASH_MAX_WIDTH wide (aspect kept),
-    24-bit (a loading screen has no use for alpha), RLE when smaller. A TGA that needs no resizing keeps its pixels."""
-    if not splash_needs_texconv(path):
+    """THE splash normalization: a splash image (TGA, DDS, BMP, PNG, JPEG) as the TGA bytes to ship - 24-bit with no
+    alpha (a loading screen has no use for it), the longer edge at most SPLASH_MAX_WIDTH (aspect ratio kept), RLE
+    only when it saves more than 10%. A TGA we can read and that needs no resizing keeps its own pixels; anything
+    else, and the resizing, goes through texconv."""
+    native = _splash_native(path)
+    if native is not None:
+        w, h, bpp, rows = native
+        if splash_too_big(w, h):
+            if not texconv:
+                raise OSError("texconv.exe not found")
+            clean = os.path.join(tmp, "splash-clean", "splash-source.tga")      # texconv gets a plain 24-bit copy
+            os.makedirs(os.path.dirname(clean), exist_ok=True)
+            with open(clean, "wb") as f:
+                f.write(_splash_encode(w, h, _rows_24(rows, bpp)))
+            try:
+                w, h, bpp, rows = _texconv_tga(clean, texconv, tmp, *splash_fit(w, h))
+            finally:
+                os.remove(clean)
+    else:
+        if not texconv:
+            raise OSError("texconv.exe not found")
+        w, h, bpp, rows = _texconv_tga(path, texconv, tmp)
+        if splash_too_big(w, h):
+            w, h, bpp, rows = _texconv_tga(path, texconv, tmp, *splash_fit(w, h))
+    return _splash_encode(w, h, _rows_24(rows, bpp))
+
+
+def _same_splash(path, new, texconv, tmp):
+    """`path` already holds `new` (what splash_tga would write), or is a TGA that splash_tga makes into it."""
+    try:
         with open(path, "rb") as f:
-            w, h, bpp, rows = _tga_read(f.read())
-        if bpp == 4:
-            rows = [b"".join(row[i:i + 3] for i in range(0, len(row), 4)) for row in rows]
-        return _tga_write(w, h, 3, rows)
-    w, h, bpp, rows = _texconv_tga(path, texconv, tmp)
-    if splash_too_wide(w):
-        w, h, bpp, rows = _texconv_tga(path, texconv, tmp, SPLASH_MAX_WIDTH, max(1, round(h * SPLASH_MAX_WIDTH / w)))
-    rows = [b"".join(row[i:i + 3] for i in range(0, len(row), 4)) for row in rows]      # 24-bit
-    return _tga_write(w, h, 3, rows)
+            have = f.read()
+    except OSError:
+        return False
+    if have == new:
+        return True
+    if path.lower().endswith(".tga") and not splash_needs_texconv(path):
+        try:
+            return splash_tga(path, texconv, tmp) == new
+        except (OSError, ValueError, IndexError, struct.error):
+            return False
+    return False
+
+
+def splash_target_path(full, new, texconv=None, tmp=None):
+    """(path, reuse) for the TGA made from `full` (not a TGA itself): <name>.tga when free; when something is there,
+    that file if it already holds the same picture (a retry: reuse), else <name>_01.tga ... <name>_99.tga - the same
+    two-way choice at each, so a custom screen of the same name is never overwritten and a retry never adds a copy.
+    (None, False) when all 99 are taken."""
+    stem = os.path.splitext(full)[0]
+    for n in range(100):
+        cand = stem + ".tga" if n == 0 else f"{stem}_{n:02d}.tga"
+        if not os.path.exists(cand):
+            return cand, False
+        if _same_splash(cand, new, texconv, tmp):
+            return cand, True
+    return None, False
 
 
 def run_tool(cmd, timeout=600):
@@ -1597,6 +1718,7 @@ def check(world, m):
     # --- sounds
     ff = find_ffmpeg()
     print(f"Asset health: sounds ({len(snd_files)})...", file=sys.stderr)
+    snd_count = {"tidy": 0, "cache": 0, "read": 0}     # what answered each sound: tidy's record, this cache, the bytes
     for k, (top, rel, full, ls) in enumerate(snd_files, 1):
         if k == 1 or k == len(snd_files) or k % 5000 == 0:
             MC.count_title("mwdialog_check - asset health: sounds", k, len(snd_files))
@@ -1609,6 +1731,7 @@ def check(world, m):
             # the listing's stamp: trusted for tidy's "checked clean" and a cached result that needs nothing;
             # a cached problem, or no entry, is confirmed with a real os.stat below
             if cache.tidy_lookup(key, ls) is not None:
+                snd_count["tidy"] += 1
                 continue
             info = cache.get(skey, ls)
             if info and sound_job(top, info):
@@ -1625,6 +1748,7 @@ def check(world, m):
                     fixes.append(("broken", full, rel, "empty file"))
                     continue
             if tidy_clean(rel, full):
+                snd_count["tidy"] += 1
                 continue
             sstamp = stamp_of(stats[full])
             info = None if key in generated else cache.get(skey, sstamp)
@@ -1634,8 +1758,11 @@ def check(world, m):
                     b = f.read(131072)
             except OSError:
                 continue
+            snd_count["read"] += 1
             info = _wav_info(b) if rel.lower().endswith(".wav") else _mp3_info(b, m.mp3_first_frame)
             cache.put(skey, sstamp, list(info) if info else False)
+        else:
+            snd_count["cache"] += 1
         if not info:
             continue
         ch, rate = info
@@ -1646,6 +1773,9 @@ def check(world, m):
             r.add("WARN", "Data Files", "", "", f"{rel}: {what}; --fix converts it (ffmpeg)"
                   + ("" if ff else " - ffmpeg not found on PATH"))
             fixes.append(("snd", full, rel, job))
+    if snd_files:
+        print(f"Asset health: sounds answered by Tidy's record {snd_count['tidy']:,}, by the asset cache "
+              f"{snd_count['cache']:,}, by reading the file {snd_count['read']:,}", file=sys.stderr)
     # --- unused textures and sounds (conservative: any mention anywhere counts as used)
     print("Asset health: collecting every name plugins, scripts, Lua and configs use...", file=sys.stderr)
     word_re = re.compile(rb"[A-Za-z0-9_\-]{3,}")
@@ -2207,7 +2337,7 @@ def _plan_ascii(rel, full, root, data_dir, issues, fixes, is_dir=False):
     else:
         bits.append("the mod's plugins changed to name it so")
     if esms:
-        bits.append(f"overrides for {', '.join(esms[:3])} go in mwdialog_check - ESM fixes.esp")
+        bits.append(f"overrides for {', '.join(esms[:3])} go in {OUR.ESM_FIXES_PATCH}")
     issues.append(("ERROR", rel, f"non-ASCII {label}; the game can't open it -> " + "; ".join(bits)))
     fixes.append(("ascii", full, rel, new_rel))
 
@@ -2232,6 +2362,41 @@ def _dds_exists(full, rel, data_dir, bsa_names):
     if isinstance(data_dir, MS.StagedData):
         return data_dir.exists(rel)
     return bool(data_dir) and os.path.exists(os.path.join(data_dir, rel))
+
+
+def splash_tga_finding(full):
+    """The plan line for a splash TGA that splash_tga would change, or "" when it is already what that step
+    writes: 24-bit, longer edge within the cap. An uncompressed one is rewritten with RLE when RLE saves over 10%;
+    one already stored with RLE is left as it is, whatever RLE saves (undoing it only makes the file bigger)."""
+    info = _tga_info(full)
+    if info is None:
+        return ""
+    width, height, depth = info[0], info[1], info[2]
+    notes = []
+    if depth == 32:
+        notes.append("an alpha channel a loading screen has no use for")
+    elif depth == 16 or depth == 15:
+        notes.append("16-bit colour" + (" with alpha bits a loading screen has no use for" if info[4] & 0x0F else ""))
+    elif depth != 24:
+        notes.append(f"{depth}-bit colour")
+    tail = f" -> {splash_target()} (the original kept in Off)"
+    big = splash_too_big(width, height)
+    if big or notes:
+        head = "splash screen" + (" with " + " and ".join(notes) if notes else "")
+        if big:
+            head += ("; " if notes else " ") + f"larger than {SPLASH_MAX_WIDTH} pixels on its longer edge"
+        return head + tail
+    if info[3] in (9, 10):
+        return ""                                  # already RLE: fine as it is
+    native = _splash_native(full)
+    if native is None:
+        return ""                                  # not one we can read: left as it is
+    w, h, bpp, rows = native
+    raw_size, rle_size = _splash_sizes(_rows_24(rows, bpp))
+    if not _splash_rle_wins(raw_size, rle_size):
+        return ""
+    return (f"splash screen stored {round((1 - rle_size / raw_size) * 100)}% larger than it needs (no RLE)"
+            " -> 24-bit RLE TGA, same pixels (the original kept in Off)")
 
 
 def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
@@ -2328,27 +2493,13 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
             fixes.append(("broken", full, rel, "empty"))
             continue
         if top == "splash" and low.endswith(SPLASH_IMAGE_EXTS):
-            # the game shows only TGA splashes; one at most SPLASH_MAX_WIDTH wide is left as it is
+            # the game shows only TGA splashes; one that already is what splash_tga writes is left as it is
             pending[5]["sr"] = splash_rule()
             if low.endswith(".tga"):
-                width, depth = _tga_head(full)
-                alpha = "an alpha channel a loading screen has no use for" if depth == 32 else ""
-                if splash_too_wide(width):
-                    issues.append(("WARN", rel, (f"splash screen with {alpha}; " if alpha else "splash screen ")
-                                   + f"wider than {SPLASH_MAX_WIDTH} -> {SPLASH_MAX_WIDTH} wide, 24-bit RLE TGA "
-                                     f"(the original kept in Off)"))
+                note = splash_tga_finding(full)
+                if note:
+                    issues.append(("WARN", rel, note))
                     fixes.append(("splash", full, rel, None))
-                else:
-                    try:
-                        smaller = 1 - len(splash_tga(full, None, None)) / size
-                    except (OSError, ValueError, struct.error):
-                        smaller = 0
-                    if smaller >= SPLASH_MIN_GAIN:
-                        issues.append(("WARN", rel, (f"splash screen with {alpha}" if alpha else
-                                                     f"splash screen stored {round(smaller * 100)}% larger than it "
-                                                     f"needs (no RLE)")
-                                       + " -> 24-bit RLE TGA, same pixels (the original kept in Off)"))
-                        fixes.append(("splash", full, rel, None))
             elif rel.replace("/", "\\").count("\\") > 1:
                 pass                                 # Splash\<folder>\: the game never picks it; only a mod's code does
             elif os.path.isdir(os.path.join(root, "MWSE")):
@@ -2711,7 +2862,7 @@ def _apply_ascii_refs(root, rel, new_rel, pairs, log, data_dir=None, run_id=None
                     f"an override goes in {PF.PATCH_NAME})")
                 add("esm_ref", pf, recs_of(changed))
 
-    skip = {PF.PATCH_NAME.lower(), "mwdialog_check cell fixes.esp"}
+    skip = {PF.PATCH_NAME.lower(), OUR.CELL_WINNER_PATCH.lower()}
     for pf, pp in _plugin_listing(root, data_dir):
         low = pf.lower()
         if low in own or low in skip or "mwdialog_check" in low:
@@ -2868,22 +3019,36 @@ def apply_folder(root, fixes, m, game_dir, plugin_name, data_dir=None, run_id=No
                 m.replace_asset_in_place(full, m.stand_in_bytes(rel))
                 done += 1
                 continue
-            if kind == "splash":                      # at most 2048 wide, RLE TGA; a DDS/BMP... becomes a .tga
+            if kind == "splash":                      # one step: 24-bit, longer edge at most 2048, RLE over 10%; a DDS/JPEG... becomes a .tga
                 if not texconv and splash_needs_texconv(full):
                     skipped.append(f"{rel} (texconv.exe not found)")
                     continue
                 os.makedirs(tmp, exist_ok=True)
-                new = splash_tga(full, texconv, tmp)
-                target = full if full.lower().endswith(".tga") else os.path.splitext(full)[0] + ".tga"
-                if target != full and os.path.exists(target):
-                    skipped.append(f"{rel} (a TGA of that name exists already)")
+                try:
+                    new = splash_tga(full, texconv, tmp)
+                except (ValueError, IndexError, struct.error) as e:
+                    skipped.append(f"{rel} (not a readable image: {e})")
                     continue
+                reuse = False
+                if full.lower().endswith(".tga"):
+                    target = full
+                else:
+                    # <name>.tga when free; the same picture already there (a retry) is reused; a different
+                    # custom screen of that name is kept, ours becomes <name>_01.tga ...
+                    target, reuse = splash_target_path(full, new, texconv, tmp)
+                    if target is None:
+                        skipped.append(f"{rel} (no free name for its TGA: <name>_01 ... _99 are all taken)")
+                        continue
                 _backup_in_mod(root, orig_rel.get(full, rel), full, plugin_name, FEATURE_OF[kind])
-                if target == full:
+                if reuse:
+                    os.remove(full)                              # the identical TGA stays; the original is in Off
+                elif target == full:
                     m.replace_asset_in_place(full, new)          # in place: Vortex's hard link stays
                 else:
-                    with open(target, "wb") as f:
+                    partial = target + ".tidy-tmp"
+                    with open(partial, "wb") as f:
                         f.write(new)
+                    os.replace(partial, target)
                     os.remove(full)                              # its original is in Off
                 done += 1
                 continue
@@ -3117,7 +3282,7 @@ def asset_bug_message(message):
         return "non-ASCII file or folder name"
     if message.startswith("non-ASCII file name, named so by "):
         return "non-ASCII file name"
-    if message.startswith(("splash screen wider than ", "splash screen stored ")):
+    if message.startswith(("splash screen larger than ", "splash screen stored ")):
         return None
     head, arrow, tail = message.partition(" -> ")
     if arrow and tail == "converted":

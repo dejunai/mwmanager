@@ -7,7 +7,7 @@ local function save()
     event.trigger("mwcriminal:changed")   -- the listed plugins are re-read (main.lua)
 end
 
-local template = mwse.mcm.createTemplate({ name = "mwcriminal", onClose = save })
+local template = mwse.mcm.createTemplate({ name = "MW Suite: Criminal", onClose = save })
 local page = template:createSideBarPage({
     label = "Settings",
     description = "Sneaking, theft and door locks in one mod. Before turning a switch on, turn off the original mod "
@@ -27,7 +27,7 @@ page:createYesNoButton({ label = "Enable crime and lock changes", description = 
 page:createKeyBinder({
     label = "Blacklist key",
     description = "Look at a door or container and press this to add it to the Blacklist, so it is not night-locked "
-        .. "(remove it on the Blacklist tab). This does not make opening it legal. Default: Shift+K.",
+        .. "(remove it on the Blacklist page). This does not make opening it legal. Default: Shift+K.",
     allowCombinations = true,
     variable = mwse.mcm.createTableVariable({ id = "blacklistKey", table = config }),
 })
@@ -77,7 +77,7 @@ sneak:createButton({
 })
 sneak:createButton({
     label = "Companion blacklist",
-    description = "Open the list of actors ignored by detection protection. This list is separate from the object Blacklist tab.",
+    description = "Open the list of actors ignored by detection protection. This list is separate from the object Blacklist page.",
     buttonText = "Manage blacklist",
     callback = function() inspectorUI.openBlacklist() end,
 })
@@ -94,7 +94,7 @@ sneak:createButton({
 
 sneak:createSlider({
     label = "Highest fight for creatures from listed plugins",
-    description = "Creatures from a plugin on the Detection Plugins tab do not spot you while they are not fighting "
+    description = "Creatures from a plugin on the Detection Plugins page do not spot you while they are not fighting "
         .. "you and their fight is at most this. abot's water life gives its crabs fight 40 (60 for a while after a "
         .. "failed attempt to catch one) and its parrotfish 50; its sharks and killer whales (80 or more) and the "
         .. "monsters of most creature packs (mostly 80 to 90) stay above it, so they still detect you. Default 70.",
@@ -158,41 +158,41 @@ locks:createSlider({
     variable = mwse.mcm.createTableVariable({ id = "knockAnswerFloor", table = config }),
 })
 
--- built each time the page opens, so entries added in game show up
-local blacklist = template:createPage({ label = "Blacklist" })
-blacklist:createInfo({ text = "Click Remove to take an entry off the list, so it can be night-locked again if the evening rule says so." })
-blacklist:createCategory({
-    label = "Doors and containers that are never night-locked (the Blacklist key, Shift+K, adds one)",
-    postCreate = function(self)
-        local box = self.elements.subcomponentsContainer
-        local keys = {}
-        for key in pairs(config.blacklist) do keys[#keys + 1] = key end
-        table.sort(keys, function(a, b) return tostring(config.blacklist[a]) < tostring(config.blacklist[b]) end)
-        if #keys == 0 then box:createLabel({ text = "The blacklist is empty." }) end
-        for _, key in ipairs(keys) do
-            local row = box:createBlock()
-            row.flowDirection = tes3.flowDirection.leftToRight
-            row.widthProportional = 1.0
-            row.autoHeight = true
-            row:createButton({ text = "Remove" }):register("mouseClick", function()
-                config.blacklist[key] = nil
-                save()
-                if config.eveningLocks then core.refreshLoadedCellLocks() end
-                row:destroy()
-                box:getTopLevelMenu():updateLayout()
-            end)
-            local label = row:createLabel({ text = tostring(config.blacklist[key]) })
-            label.borderLeft = 8
-            label.borderTop = 4
-        end
-    end,
-})
+-- read each time the page asks, so entries added in game show up
+local okList, listPages = pcall(require, "suitelistpages")
+if okList then
+    listPages.createEntryPage(template, {
+        label = "Blacklist",
+        description = "Doors and containers that are never night-locked. The Blacklist key (Shift+K) adds the one "
+            .. "under the crosshair.\n\n"
+            .. "- Click an entry on the left to take it off, so it can be night-locked again if the evening rule says so.\n"
+            .. "- Click one on the right to put it back.",
+        leftListLabel = "Never night-locked",
+        rightListLabel = "Taken off",
+        items = function()
+            local items = {}
+            for key, value in pairs(config.blacklist) do
+                -- the key is always part of the label, so two doors with the same name and cell never share one
+                -- (which of them got the plain label depended on the order of pairs)
+                items[string.format("%s [%s]", tostring(value), tostring(key))] = { key = key, value = value }
+            end
+            return items
+        end,
+        apply = function(changes)
+            for _, c in ipairs(changes) do config.blacklist[c.item.key] = c.listed and c.item.value or nil end
+            save()
+            if config.eveningLocks then core.refreshLoadedCellLocks() end
+        end,
+    })
+else
+    mwse.log("[mwcriminal] the Blacklist page is unavailable: %s", tostring(listPages))
+end
 
 template:createExclusionsPage({
     label = "Detection Plugins",
     description = "Every creature a plugin on the left defines (read from the plugin file, so creatures it only edits "
         .. "from another plugin count too, and creatures spawned in game count by their base record) does not spot "
-        .. "you sneaking while it is not fighting you and its fight is at most the cap on the Settings tab. Needs "
+        .. "you sneaking while it is not fighting you and its fight is at most the cap on the Settings page. Needs "
         .. "'Ignore detections from followers and listed actors'. abot's water life, its TR add-on, abot's birds, "
         .. "Clean Waterfowl and Cait's Critters are listed to begin with. Creatures and Critters is not: it redefines "
         .. "vanilla creatures, so listing it also covers vanilla actors under the cap, such as Gothren's dremora "

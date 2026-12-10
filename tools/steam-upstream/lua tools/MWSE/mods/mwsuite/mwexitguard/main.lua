@@ -45,14 +45,22 @@ local function canExitSave()
     return tes3.player ~= nil and mp ~= nil and not tes3.onMainMenu() and not mp.isDead
 end
 
+-- The game refuses saves until character creation ends (CharGenState -1, leaving the census office).
+local function inCharGen()
+    local g = tes3.findGlobal and tes3.findGlobal("CharGenState")
+    return g ~= nil and g.value ~= -1
+end
+
 local function fastExit()
-    if config.exitSave and canExitSave() then
+    if config.exitSave and canExitSave() and inCharGen() then
+        mwse.log("[mwexitguard] Exit save skipped: character creation is not finished.")
+    elseif config.exitSave and canExitSave() then
         -- tes3.saveGame writes the file before it returns; false: a save handler (Save Guard while the world
         -- settles, WBSR during a song, ...) held or blocked it, so nothing was written
         local file = exitSaveFile()
         local ok, saved = pcall(tes3.saveGame, { file = file, name = exitSaveName() })
         if not (ok and saved) then
-            logInfo("[mwexitguard] Exit save did not go through (%s); asking before exiting.",
+            mwse.log("[mwexitguard] Exit save did not go through (%s); asking before exiting.",
                 ok and "held or blocked by a save handler" or tostring(saved))
             tes3.messageBox({
                 message = "The exit save did not go through (another mod or Save Guard is holding saves right now).",
@@ -63,7 +71,7 @@ local function fastExit()
             })
             return
         end
-        logInfo("[mwexitguard] Exit save written: %s.ess", file)
+        mwse.log("[mwexitguard] Exit save written: %s.ess", file)
         pruneExitSaves()
     end
     exit.now("Exit Guard")

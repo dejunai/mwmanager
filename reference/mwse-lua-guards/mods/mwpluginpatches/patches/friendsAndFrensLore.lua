@@ -8,6 +8,7 @@ What an NPC's script was is read from the three vanilla masters: no list of NPCs
 ]]
 
 local logInfo = require("suitelog").info
+local suiteScript = require("suitescript")
 
 local this = {}
 
@@ -68,7 +69,7 @@ local function restore(ref)
     if not base or base.objectType ~= tes3.objectType.npc then return end
     local script = base.script
     if not script or not script.id:lower():find("^aa_partner") then return end
-    local context = ref.context             -- nil until the reference has its own variables
+    local context = suiteScript.context(ref)     -- nil until the reference has its own variables
     if not context or context.nolore ~= 0 or not lostLore(base.id:lower()) then return end
     context.nolore = 1                      -- not getVariableData().nolore.value: that table is a copy
     ref.modified = true

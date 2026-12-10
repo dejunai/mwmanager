@@ -499,6 +499,20 @@ def test_dialogue_started_is_not_a_lifecycle_line():
 
 
 @need_lua
+def test_a_loaded_save_restarts_the_lifecycle_count():
+    """After a save loads, a mod's start-up lines reach MWSE.log again up to the cap, with a new hand-off line."""
+    r = Rt(budgetInit=0)
+    r.load("for i = 1, 9 do print('Registered recipe ' .. i) end")
+    r.run("fire('initialized')")
+    r.run("fire('loaded')")
+    r.load("for i = 10, 18 do print('Registered recipe ' .. i) end", path="testmod/later.lua")
+    out = r.out()
+    assert len([o for o in out if o.startswith("Registered recipe")]) == 10
+    assert "Registered recipe 10" in out
+    assert len([o for o in out if o.startswith("[log redirect]")]) == 2
+
+
+@need_lua
 def test_lifecycle_cap_writes_one_hand_off_line_naming_the_mod_log():
     r = Rt(budgetInit=0)
     r.load("for i = 1, 9 do print('Registered recipe ' .. i) end")
@@ -511,7 +525,7 @@ def test_lifecycle_cap_writes_one_hand_off_line_naming_the_mod_log():
 
 def test_bare_start_is_no_longer_a_lifecycle_pattern():
     assert "start" not in lf.LIFECYCLE_PATTERNS and "start" not in CFG["log"]["keepPatterns"]
-    assert lf.SHIM_V == 7 and "S.v == 7" in lf.log_shim("testmod", CFG)
+    assert lf.SHIM_V == 8 and "S.v == 8" in lf.log_shim("testmod", CFG)
 
 # ------------------------------------------------------------------------------------------ fresh logs each session
 OWN = "Data Files\\MWSE\\logs\\Own Mod.log"
@@ -621,12 +635,12 @@ def test_a_file_that_appends_to_its_own_log_gets_the_shim_with_its_io(tmp_path):
 def test_a_version_6_shim_is_upgraded_to_the_one_with_io(tmp_path):
     v7 = lf.log_shim("testmod", CFG)
     assert "localpatch_log, io = (function" in v7
-    v6 = v7.replace("localpatch_log, io = (function", "localpatch_log = (function").replace("S.v == 7", "S.v == 6")
+    v6 = v7.replace("localpatch_log, io = (function", "localpatch_log = (function").replace(f"S.v == {lf.SHIM_V}", "S.v == 6")
     v6 = v6.replace("return S.print, S.mwse, S, S.io", "return S.print, S.mwse, S")
     assert lf.SHIM_RE.search(v6)
     e, _ = plan(tmp_path, {"main.lua": "--[[localpatch 5: F1]] " + v6 + "print('x')\n"})
     t = e["main.lua"]["patch"]["text"]
-    assert e["main.lua"]["patch"]["ok"] and "S.v == 7" in t and "S.v == 6" not in t and t.count(lf.SHIM_END) == 1
+    assert e["main.lua"]["patch"]["ok"] and f"S.v == {lf.SHIM_V}" in t and "S.v == 6" not in t and t.count(lf.SHIM_END) == 1
 
 
 # ------------------------------------------------------------------------- plan, then --apply (cached second read)

@@ -4,6 +4,7 @@ a copy of the current object under the old ID instead of a placeholder coin (com
 import struct
 
 from conftest import lev, m, misc, plugin, rec, sub, z
+from mwdialog_patchfile import combine_item_fixes
 
 OLD, NEW = "tr_a_chitin_helm_open", "T_De_Chitin_HelmOpen"
 
@@ -34,10 +35,15 @@ def test_a_renamed_inventory_item_and_list_entry_are_renamed_not_dropped(tmp_pat
     assert w.td_rename("nothing_here") is None
     w._check_item_refs()
     w._check_leveled()
-    npc = next(f for f in w.item_fixes if f["tag"] == "NPC_")
-    assert npc["rename"] == {OLD: NEW} and npc["npco"] == {"nothing_here"}
-    levi = next(f for f in w.item_fixes if f["tag"] == "LEVI")
-    assert levi["rename"] == {OLD: NEW} and levi["lev_drop"] == {"nothing_here"}
+    # the rename is edited in place; the entry that exists nowhere is the Multipatch's ("dangling")
+    npcs = [f for f in w.item_fixes if f["tag"] == "NPC_"]
+    assert [f.get("rename") for f in npcs if not f.get("dangling")] == [{OLD: NEW}]
+    assert [f["npco"] for f in npcs if f.get("dangling")] == [{"nothing_here"}]
+    (npc,) = combine_item_fixes(npcs).values()
+    levis = [f for f in w.item_fixes if f["tag"] == "LEVI"]
+    assert [f.get("rename") for f in levis if not f.get("dangling")] == [{OLD: NEW}]
+    assert [f["lev_drop"] for f in levis if f.get("dangling")] == [{"nothing_here"}]
+    (levi,) = combine_item_fixes(levis).values()
 
     body = sub("NAME", z("npc_trader")) + sub("NPCO", struct.pack("<i", 1) + OLD.encode().ljust(32, b"\0")) \
         + sub("NPCO", struct.pack("<i", 1) + b"nothing_here".ljust(32, b"\0"))

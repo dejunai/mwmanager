@@ -11,7 +11,8 @@ def test_full_check_names_the_unfixable_errors(tmp_path, monkeypatch, capsys):
         return 0
 
     monkeypatch.setattr(m, "main", fake_main)
-    monkeypatch.setattr(m, "_unfixable_errors", lambda _a, _s=None: [("Gone.esp", "", "could not read file")])
+    monkeypatch.setattr(m, "_classify_errors", lambda _a, _s=None: (
+        None, None, [], [(("ERROR", "Gone.esp", "", "", "could not read file"), None)]))
     monkeypatch.setattr(m.subprocess, "Popen", lambda *_a, **_k: None)
     args = m.argparse.Namespace(data_dir=str(game / "Data Files"), ini=None)
     assert m.full_check(args, str(game), "the first fix", allow_fixable=True) == 1
@@ -23,7 +24,7 @@ def test_full_check_names_the_unfixable_errors(tmp_path, monkeypatch, capsys):
 def test_full_check_continues_when_every_error_is_fixable(tmp_path, monkeypatch, capsys):
     (tmp_path / "Data Files").mkdir()
     monkeypatch.setattr(m, "main", lambda _argv: print("    ERROR 1: fixable") or 0)
-    monkeypatch.setattr(m, "_unfixable_errors", lambda _a, _s=None: [])
+    monkeypatch.setattr(m, "_classify_errors", lambda _a, _s=None: (None, None, [], []))
     args = m.argparse.Namespace(data_dir=str(tmp_path / "Data Files"), ini=None)
     assert m.full_check(args, str(tmp_path), "the first fix", allow_fixable=True) == 0
     assert "the last --fix will repair; continuing" in capsys.readouterr().out
@@ -57,14 +58,16 @@ def test_full_check_classifies_its_own_scan_as_a_fresh_scan_would(tmp_path, monk
     m.write_load_order(str(tmp_path), ["a.esp", "Gone.esp"])                            # unfixable: not there
     monkeypatch.setattr(m.subprocess, "Popen", lambda *_a, **_k: None)
     scans, classified = [], []
-    real_scan, real_unfix = m.scan, m._unfixable_errors
+    real_scan, real_classify, real_unfix = m.scan, m._classify_errors, m._unfixable_errors
     monkeypatch.setattr(m, "scan", lambda *a: scans.append(1) or real_scan(*a))
-    monkeypatch.setattr(m, "_unfixable_errors", lambda *a: classified.append(real_unfix(*a)) or classified[-1])
+    monkeypatch.setattr(m, "_classify_errors", lambda *a: classified.append(real_classify(*a)) or classified[-1])
     args = m.parse_check_argv([str(df)], m.check_parser())
     assert m.full_check(args, str(tmp_path), "the first fix", allow_fixable=True) == 1
     assert len(scans) == 1 and m.FULL_CHECK_SCANS is None
-    assert classified == [[("Gone.esp", "", "listed in the load order but not found in Data Files")]]
-    assert real_unfix(args) == classified[0]              # the old separate scan: same answer
+    assert len(classified) == 1                           # one classification: the gate and the stop report share it
+    unfix = m._unfixable_rows(classified[0][3])
+    assert unfix == [("Gone.esp", "", "listed in the load order but not found in Data Files")]
+    assert real_unfix(args) == unfix                      # the old separate scan: same answer
     assert "1 unfixable error(s)" in fold(capsys.readouterr().out)
 
 
