@@ -18,6 +18,18 @@ class SharedPattern(unittest.TestCase):
         self.assertIsNotNone(match, name)
         return match.group(1), match.group(2)
 
+    def test_legacy_base_mod_is_required_and_addons_remain_optional(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp)
+            wrapper = package / "Extras" / "Rise of House Telvanni"
+            for folder, plugin in (("Base Mod", "Rise of House Telvanni.esm"),
+                                   ("Patches and Addons", "Optional.esp")):
+                path = wrapper / folder / plugin
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"TES3")
+            choices = {record["label"]: record["required"] for record in mock_fomod._discover(package, set())}
+            self.assertEqual(choices, {"Base Mod": True, "Patches and Addons": False})
+
     def test_core_allows_two_or_three_zeros_with_or_without_a_separator(self):
         cases = {
             "00 Core": ("00", "Core"),

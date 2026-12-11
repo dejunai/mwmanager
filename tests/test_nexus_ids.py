@@ -398,6 +398,26 @@ def test_personal_mod_is_not_update_checked(tmp_path, monkeypatch):
     assert nexus_updates.check_and_offer_update(folder, manager_dir=tmp_path) is False
 
 
+def test_automatic_archived_mods_log_updates_without_opening_dialogs(tmp_path, monkeypatch, capsys):
+    import nexus_updates
+
+    monkeypatch.setenv("MWMANAGER_KEEP_ARCHIVED_MODS", "1")
+    monkeypatch.setattr(nexus_updates, "_SESSION_KEY", None)
+    monkeypatch.setattr(nexus_updates, "_metadata",
+                        lambda _path: {"name": "Test Mod", "mod_id": "123", "file_ids": {"100"}, "version": "1.0"})
+    monkeypatch.setattr(nexus_updates, "_ask_key", lambda *args: pytest.fail("requested a key"))
+    monkeypatch.setattr(nexus_updates, "_offer", lambda *args: pytest.fail("opened an update dialog"))
+    monkeypatch.setattr(nexus_updates, "_offer_targeted_patches", lambda *args: pytest.fail("opened a patch dialog"))
+    monkeypatch.setattr(nexus_updates, "_read_key", lambda _root: None)
+    assert not nexus_updates.check_and_offer_update(tmp_path, manager_dir=tmp_path, downloads_dir=tmp_path)
+    monkeypatch.setattr(nexus_updates, "_read_key", lambda _root: "test key")
+    monkeypatch.setattr(nexus_updates, "_mod_files", lambda *_: [
+        {"file_id": 101, "version": "2.0", "category_name": "MAIN"},
+    ])
+    assert not nexus_updates.check_and_offer_update(tmp_path, manager_dir=tmp_path, downloads_dir=tmp_path)
+    assert "Test Mod (2.0)" in capsys.readouterr().out
+
+
 def test_exported_profile_lists_personal_mods_as_not_distributable(tmp_path):
     import mwmanager_profiles as mp
     manager = tmp_path / "manager"

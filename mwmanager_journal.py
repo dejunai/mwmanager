@@ -42,6 +42,7 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import struct
 import sys
 import textwrap
@@ -1802,11 +1803,14 @@ class Journal:
                     os.replace(target, altered)
                 elif target.is_file():
                     target.unlink()
-            elif step["op"] == "restore":
+            elif step["op"] in ("restore", "restore-ini"):
+                source = self.baseline_ini if step["op"] == "restore-ini" else self._resolve(game_dir, step["from"])
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(self._resolve(game_dir, step["from"]), target)
-            elif step["op"] == "restore-ini":
-                shutil.copy2(self.baseline_ini, target)
+                # Replacing the directory entry preserves any staging file hardlinked to the live path.
+                with tempfile.TemporaryDirectory(dir=target.parent) as folder:
+                    restored = Path(folder) / "restore"
+                    shutil.copy2(source, restored)
+                    os.replace(restored, target)
         if rehashes:
             self._apply_rehash(game_dir, rehashes)
         keep = {game_dir, game_dir / "Data Files"}

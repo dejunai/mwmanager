@@ -68,7 +68,7 @@ class WorkflowLogicTests(unittest.TestCase):
                         (data / scanner.PATCH_NAME).touch()
                     return 0
 
-                def check(_args, _game, stage):
+                def check(_args, _game, stage, *, allow_fixable):
                     self.assertTrue((data / scanner.PATCH_NAME).exists(), stage)
                     return 0
 
@@ -786,6 +786,95 @@ class WorkflowGuiTests(unittest.TestCase):
         for name in ("first", "second"):
             self.assertEqual((data / "Textures" / f"{name}.dds").read_bytes(), b"texture")
         self.assertFalse((self.g.APP_DIR / "transactions" / "plugin-deploy" / "state.json").exists())
+
+    def test_automated_archive_queue_runs_full_only_after_all_batches_are_active(self):
+        from mwdialog_loadorder import ini_game_files
+        from mwmanager_journal import Journal
+
+        game = Path(self.app.settings["game_dir"])
+        (game / "Morrowind.ini").write_bytes(b"[Game Files]\nGameFile0=Morrowind.esm\n")
+        Journal(self.g.APP_DIR / "journal").capture_baseline(game)
+        self.app._preflight_signature = preflight_signature(game)
+        jobs = []
+        self.app._run_progress_job = lambda _title, _initial, worker, _complete, **_kw: jobs.append(worker)
+        staged = self.g.APP_DIR / "staging" / "plugins"
+        names = [f"Queued{number:02d}.esp" for number in range(16)]
+        items = []
+        for name in names:
+            stage = staged / Path(name).stem
+            stage.mkdir(parents=True)
+            (stage / name).write_bytes(b"TES3")
+            items.append({"archive": f"{stage.name}.zip", "staging_package": str(stage), "plugins": [name]})
+        progress = mock.Mock()
+        progress.ask_yes_no.return_value = True
+
+        def check(*_args, **_kwargs):
+            self.assertTrue(set(names).issubset(ini_game_files(game / "Morrowind.ini")))
+            return types.SimpleNamespace(stdout=[], wait=lambda: 0)
+
+        with mock.patch.object(self.g.os, "startfile", create=True), \
+                mock.patch("plugin_install.index_deployment"), \
+                mock.patch.object(self.g, "_popen", side_effect=check) as checks:
+            self.app._install_plugin_archives(items, accept_staged=True, automatic=True, defer_pathgrids=True)
+            result = jobs[0](progress)
+
+        self.assertEqual(result["processed"], 16)
+        self.assertEqual(progress.ask_yes_no.call_count, 2)
+        self.assertEqual([call.args[0][4:] for call in checks.call_args_list],
+                         [["--sort", "--full", "--yes"], ["--cell-conflicts", "--no-interactive"]])
+
+    def test_prepared_stage_signature_tracks_payload_archive_and_settings(self):
+        from plugin_install import prepared_stage_signature
+
+        root = self.g.APP_DIR
+        archive = root / "mod.zip"
+        archive.write_bytes(b"download")
+        package = root / "package"
+        package.mkdir()
+        plugin = package / "Mod.esp"
+        plugin.write_bytes(b"prepared")
+        signature = prepared_stage_signature(package, archive, {"bsa": False})
+        (package / "Off").mkdir()
+        (package / "Off" / "replacement.dds").write_bytes(b"backup")
+        self.assertEqual(signature, prepared_stage_signature(package, archive, {"bsa": False}))
+        self.assertNotEqual(signature, prepared_stage_signature(package, archive, {"bsa": True}))
+        changed_archive = root / "another.zip"
+        changed_archive.write_bytes(archive.read_bytes())
+        self.assertNotEqual(signature, prepared_stage_signature(package, changed_archive, {"bsa": False}))
+        plugin.write_bytes(b"changed payload")
+        self.assertNotEqual(signature, prepared_stage_signature(package, archive, {"bsa": False}))
+
+    def test_automatic_queue_retries_prepared_dependency_after_later_batch(self):
+        from mwdialog_loadorder import ini_game_files
+        from mwmanager_journal import Journal
+
+        game = Path(self.app.settings["game_dir"])
+        (game / "Morrowind.ini").write_bytes(b"[Game Files]\nGameFile0=Morrowind.esm\n")
+        Journal(self.g.APP_DIR / "journal").capture_baseline(game)
+        self.app._preflight_signature = preflight_signature(game)
+        jobs = []
+        self.app._run_progress_job = lambda _title, _initial, worker, _complete, **_kw: jobs.append(worker)
+        names = ["Patch.esp", "Unusable.esp"] + [f"Queued{n:02}.esp" for n in range(13)] + ["Provider.esm"]
+        entries = []
+        for name in names:
+            stage = self.g.APP_DIR / "staging" / "plugins" / Path(name).stem
+            stage.mkdir(parents=True)
+            (stage / name).write_bytes(b"TES3")
+            entries.append({"archive": f"{stage.name}.zip", "staging_package": str(stage), "plugins": [name]})
+        progress = mock.Mock()
+        progress.ask_yes_no.return_value = True
+        requirements = {"Patch.esp": ["provider.esm"], "Unusable.esp": ["absent.esm"]}
+        with mock.patch.object(self.g.os, "startfile", create=True), \
+                mock.patch("major_master_deploy.esm_master_names",
+                           side_effect=lambda path: requirements.get(path.name, [])), \
+                mock.patch("plugin_install.index_deployment"), \
+                mock.patch.object(self.g, "_popen", return_value=types.SimpleNamespace(stdout=[], wait=lambda: 0)):
+            self.app._install_plugin_archives(entries, accept_staged=True, automatic=True)
+            result = jobs[0](progress)
+        self.assertEqual(result["committed"], 15)
+        self.assertEqual(result["held"], ["Unusable: Missing required master(s): absent.esm"])
+        self.assertIn("Patch.esp", ini_game_files(game / "Morrowind.ini"))
+        self.assertNotIn("Unusable.esp", ini_game_files(game / "Morrowind.ini"))
 
     def test_deployment_activates_staged_plugins_before_checks_and_rolls_back_if_ini_write_fails(self):
         from mwdialog_loadorder import ini_game_files

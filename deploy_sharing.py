@@ -60,7 +60,7 @@ class ProviderIndex:
         for deployment in (read_state(self.manager / MAJOR_STATE) or {"deployments": []})["deployments"]:
             for operation in deployment.get("operations") or [] if isinstance(deployment, dict) else []:
                 if isinstance(operation, dict) and operation.get("target"):
-                    index[path_key(operation["target"])] = (MAJOR, None, operation, None)
+                    index[path_key(operation["target"])] = (MAJOR, None, operation, None, ", ".join(deployment.get("masters") or ()))
         state = self.plugin_state if self.plugin_state is not None else read_state(self.manager / PLUGIN_STATE)
         self._index = index
         for deployment in (state or {"deployments": []})["deployments"]:
@@ -71,9 +71,11 @@ class ProviderIndex:
         if self._index is None or not isinstance(deployment, dict) or not deployment.get("id"):
             return
         staged = str(deployment.get("staging_package") or "")
+        plugins = deployment.get("plugins") or ()
+        label = plugins[0] if len(plugins) == 1 else deployment.get("label")
         for operation in deployment.get("operations") or []:
             if isinstance(operation, dict) and operation.get("target") and not operation.get("shared"):
-                self._index[path_key(operation["target"])] = (PLUGIN, deployment["id"], operation, staged)
+                self._index[path_key(operation["target"])] = (PLUGIN, deployment["id"], operation, staged, label)
 
     def lookup(self, target: Path, package: Path) -> dict | None:
         """{"ledger": ..., "id": ...} for the deployment whose unchanged link is at target, or None."""
@@ -82,12 +84,31 @@ class ProviderIndex:
         found = self._index.get(path_key(target))
         if not found:
             return None
-        ledger, provider_id, operation, staged = found
+        ledger, provider_id, operation, staged, _label = found
         if ledger == PLUGIN and staged and path_key(staged) == path_key(package):
             return None                         # the package's own earlier deployment: not a second provider
         if not live_link(operation, target):
             return None
         return {"ledger": ledger, "id": provider_id} if provider_id else {"ledger": ledger}
+
+
+    def asset_owner(self, target: Path) -> str | None:
+        """Name the deployment whose file still backs the effective game asset."""
+        if self._index is None:
+            self._build()
+        found = self._index.get(path_key(target))
+        if found:
+            _, _, operation, _, label = found
+            if live_link(operation, target):
+                return label
+            source = operation.get("source")
+            if source and Path(source).is_file() and Path(target).is_file():
+                stat = Path(target).stat()
+                if (stat.st_size, stat.st_mtime_ns) == (operation.get("size"), operation.get("mtime_ns")):
+                    from workflow_safety import digest
+                    if digest(Path(source)) == digest(Path(target)):
+                        return label
+        return None
 
 
 def claims_index(state: dict | None, exclude=()) -> dict:

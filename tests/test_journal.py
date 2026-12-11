@@ -515,7 +515,10 @@ class RoundTripTests(Fixture):
         self.journal.capture_baseline(self.game)
         package = self.manager / "staging" / "mod"
         backup = write(package / "Off/mod/replaced/Textures/a.dds", b"original texture")
-        target = write(self.game / "Data Files/Textures/a.dds", b"replacement")
+        staged = write(package / "Textures/a.dds", b"replacement")
+        target = self.game / "Data Files/Textures/a.dds"
+        target.unlink()
+        os.link(staged, target)
         created = write(self.game / "Data Files/New.esp", b"new")
         moved_source = self.game / "Data Files/Siege at Firemoth.esp"
         moved_target = self.game / "Data Files/Off/Official Add-Ons/Siege at Firemoth.esp"
@@ -530,6 +533,8 @@ class RoundTripTests(Fixture):
         self.assertEqual((plan["refuse"], plan["unexplained"]), ([], []))
         self.journal.execute_rollback(self.game, plan)
         self.assertEqual(target.read_bytes(), b"original texture")
+        self.assertEqual(staged.read_bytes(), b"replacement")
+        self.assertFalse(os.path.samefile(staged, target))
         self.assertFalse(created.exists())
         self.assertTrue(moved_source.is_file())
         self.assertFalse(moved_target.exists())

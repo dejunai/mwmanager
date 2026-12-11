@@ -1,140 +1,192 @@
-"""Track textures coupled to installed meshes and gate later texture overrides."""
+"""Compare stock texture references with the meshes the game currently loads."""
 from __future__ import annotations
 
-import hashlib
-import json
+from collections import defaultdict
+from copy import copy
+from functools import lru_cache
+import mmap
+import os
 from pathlib import Path
+import re
+from types import SimpleNamespace
 
+from mwdialog_assets import WinningFiles, read_try_archive_first
+from mwdialog_bsa import bsa_index
 from mwdialog_longpaths import nif_texture_strings
-from workflow_safety import atomic_json, digest
 
-ENGINE_TEXTURE_SUFFIXES = {".dds", ".tga", ".bmp"}
-TEXTURE_SUFFIXES = ENGINE_TEXTURE_SUFFIXES | {".png", ".jpg", ".jpeg"}
-COMPATIBILITY_FILE = "mwmanager_texture_compatibility.json"
+ENGINE_TEXTURES = {".dds", ".tga", ".bmp"}
+STAGING_METADATA = {"meta.ini"}
+STOCK_ARCHIVES = {"morrowind.bsa", "tribunal.bsa", "bloodmoon.bsa"}
+
+
+class UnusedTexturePack(ValueError):
+    """Every file in the payload is a texture the current meshes have stopped using."""
 
 
 def asset_key(path):
     return str(path).replace("\\", "/").casefold()
 
 
-def _texture_key(path):
-    """Use one key for the DDS, TGA, and BMP forms of the same texture."""
-    key = asset_key(path)
-    suffix = Path(key).suffix
-    return key.removesuffix(suffix) + ".dds" if suffix in ENGINE_TEXTURE_SUFFIXES else key
+def texture_key(path):
+    path = asset_key(path)
+    suffix = Path(path).suffix
+    return path.removesuffix(suffix) + ".dds" if suffix in ENGINE_TEXTURES else path
 
 
-def asset_path(key, folder):
-    path = Path(key)
-    return (not path.is_absolute() and not path.drive and len(path.parts) > 1
-            and path.parts[0].casefold() == folder and ".." not in path.parts)
+def is_texture(path):
+    return path.startswith("textures/") and Path(path).suffix in ENGINE_TEXTURES
 
 
-def _read_json(path):
+def references(data):
+    return {texture_key("textures/" + asset_key(raw.decode("ascii").strip()).rsplit("textures/", 1)[-1].lstrip("/ ."))
+            for _, raw in nif_texture_strings(data)}
+
+
+def read_mesh(winner):
+    kind, location = winner
+    if kind == "loose":
+        return references(Path(location).read_bytes())
+    archive, offset, size = location
+    with open(archive, "rb") as stream:
+        stream.seek(offset)
+        data = stream.read(size)
+    if len(data) != size:
+        raise ValueError(f"Truncated mesh in {archive}")
+    return references(data)
+
+
+def archive_signatures(paths):
+    return tuple((str(path), info.st_size, info.st_mtime_ns)
+                 for path in paths for info in (os.stat(path),))
+
+
+@lru_cache(maxsize=4)
+def archive_meshes(signatures, try_archive_first):
+    return WinningFiles("meshes", {}, [path for path, _, _ in signatures], try_archive_first)
+
+
+@lru_cache(maxsize=4)
+def stock_consumers(signatures):
+    meshes = archive_meshes(signatures, 0)
+    consumers = defaultdict(set)
+    for mesh in meshes.names():
+        if mesh.endswith(".nif"):
+            for texture in read_mesh(meshes.winner(mesh)):
+                consumers[texture].add(mesh)
+    return consumers
+
+
+def live_uses_textures(data_dir, archives, textures):
+    """Check other consumers before refusing an otherwise texture-only pack."""
+    for folder in data_dir.iterdir():
+        if folder.name.casefold() == "meshes" and folder.is_dir():
+            for base, _, files in os.walk(folder):
+                for name in files:
+                    path = Path(base) / name
+                    if name.casefold().endswith(".nif") and references(path.read_bytes()) & textures:
+                        return True
+    for archive in archives:
+        if Path(archive).name.casefold() in STOCK_ARCHIVES:
+            continue
+        members = bsa_index(archive)
+        if not members:
+            return True
+        for name, location in members.items():
+            if name.startswith("meshes\\") and name.endswith(".nif"):
+                if read_mesh(("bsa", (archive, *location))) & textures:
+                    return True
+
+    # Plugins and Lua may also name a texture directly, for example via a landscape texture record.
+    stems = [re.escape(texture[len("textures/"):-4].encode("ascii")).replace(b"/", rb"[/\\\\]")
+             for texture in textures]
+    pattern = re.compile(rb"(?:" + b"|".join(stems) + rb")\.(?:dds|tga|bmp)", re.I)
+    files = [path for path in data_dir.iterdir() if path.suffix.casefold() in {".esm", ".esp"} and path.is_file()]
+    files.extend((data_dir / "MWSE" / "mods").rglob("*.lua"))
+    for path in files:
+        with path.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size:
+                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                    if pattern.search(data):
+                        return True
+    return False
+
+
+def review_textures(payload, data_dir, providers):
+    """Return warnings by mesh owner and whether this pack has no remaining useful payload."""
+    names = set()
+    for relative, source in payload:
+        name = asset_key(relative)
+        if "/" not in name and source.suffix.casefold() == ".bsa":
+            try:
+                members = {asset_key(member) for member in bsa_index(source)}
+            except (OSError, ValueError):
+                members = set()
+            names.update(members or {name})
+        else:
+            names.add(name)
+    textures = {texture_key(name) for name in names if is_texture(name)}
+    if not textures:
+        return {}, False
+
+    from mwdialog_check import active_archives
+
+    ini = data_dir.parent / "Morrowind.ini"
+    archives = active_archives(SimpleNamespace(data_dir=str(data_dir), ini=str(ini)))
+    stock = [path for path in archives if Path(path).name.casefold() in STOCK_ARCHIVES]
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        consumers = stock_consumers(archive_signatures(stock))
+        candidates = textures & consumers.keys()
+        if not candidates:
+            return {}, False
+        taf = read_try_archive_first(ini)
+        winners = copy(archive_meshes(archive_signatures(archives), taf))
     except (OSError, ValueError):
-        return None
+        return {}, False
 
+    @lru_cache(maxsize=None)
+    def entries(folder):
+        return {entry.name.casefold(): entry for entry in folder.iterdir()} if folder.is_dir() else {}
 
-def pack_identity(package, marker):
-    mod_id = next((marker.get(name) for name in ("NEXUS_MOD_ID", "NEXUS_MODID", "NEXUS_ID", "nexus_mod_id")
-                   if str(marker.get(name) or "").isdigit()), None)
-    archive = marker.get("archive")
-    if mod_id is not None:
-        file_id = next((marker.get(name) for name in ("NEXUS_FILE_ID", "nexus_file_id")
-                        if str(marker.get(name) or "").isdigit()), None)
-        if file_id is not None:
-            return f"nexus:{mod_id}:file:{file_id}"
-        if archive:
-            return f"nexus:{mod_id}:archive:{Path(str(archive)).name.casefold()}"
-        return f"nexus:{mod_id}"
-    if archive:
-        return f"archive:{Path(str(archive)).name.casefold()}"
-    return f"package:{package.name.casefold()}"
+    @lru_cache(maxsize=None)
+    def replacement(mesh):
+        loose = data_dir
+        for part in ("meshes", *mesh.split("\\")):
+            found = entries(loose).get(part)
+            if found is None:
+                loose = None
+                break
+            loose = found
+        winners.loose = {mesh: loose} if loose and loose.is_file() else {}
+        winner = winners.winner(mesh)
+        if winner:
+            kind, location = winner
+            origin = location if kind == "loose" else location[0]
+            owner = providers.asset_owner(origin)
+            if owner:
+                return owner, read_mesh(winner)
+        return None, set()
 
-
-class TextureProtection:
-    def __init__(self, path, data_dir, pack, meshes, textures):
-        self.path = path
-        self.data_dir = data_dir.resolve()
-        self.pack = pack
-        value = _read_json(path)
-        self.legacy = {_texture_key(name) for name in value} if isinstance(value, list) else set()
-        self.claims = {}
-        if isinstance(value, dict) and value.get("version") == 2:
-            legacy = value.get("legacy")
-            if isinstance(legacy, list):
-                self.legacy = {_texture_key(name) for name in legacy}
-            claims = value.get("textures")
-            if isinstance(claims, dict):
-                for texture, entries in claims.items():
-                    if isinstance(entries, list):
-                        self.claims.setdefault(_texture_key(texture), []).extend(
-                            claim for claim in entries if isinstance(claim, dict)
-                            and all(isinstance(claim.get(field), str) for field in ("mesh", "pack", "sha256")))
-        compatibility = _read_json(path.parent / COMPATIBILITY_FILE)
-        allowed = compatibility.get(pack, []) if isinstance(compatibility, dict) else []
-        self.compatible = {str(owner).casefold() for owner in allowed} if isinstance(allowed, list) else set()
-        self.active_hashes = {}
-        self.pairs = {}
-        if textures:
-            texture_keys = {_texture_key(name) for name in textures}
-            for mesh, source in meshes.items():
-                data = source.read_bytes()
-                references = set()
-                for _offset, raw in nif_texture_strings(data):
-                    ref = asset_key(raw.decode("ascii").strip()).lstrip("/ .")
-                    relative = _texture_key("textures/" + ref.rsplit("textures/", 1)[-1])
-                    if relative in texture_keys:
-                        references.add(relative)
-                if references:
-                    mesh_hash = hashlib.sha256(data).hexdigest()
-                    for texture in references:
-                        self.pairs.setdefault(texture, {})[mesh] = mesh_hash
-
-    def _active_hash(self, mesh):
-        if mesh not in self.active_hashes:
-            path = (self.data_dir / mesh).resolve()
-            self.active_hashes[mesh] = digest(path) if path.is_relative_to(self.data_dir) and path.is_file() else None
-        return self.active_hashes[mesh]
-
-    def blocked_by(self, texture):
-        texture = _texture_key(texture)
-        paired = self.pairs.get(texture, {})
-        if texture in self.legacy and not paired:
-            return {"unidentified mesh pack from an earlier deployment"}
-        return {claim["pack"] for claim in self.claims.get(texture, [])
-                if asset_path(claim["mesh"], "meshes") and claim["mesh"] not in paired
-                and claim["pack"] not in self.compatible
-                and self._active_hash(claim["mesh"]) == claim["sha256"]}
-
-    def check_bundle(self):
-        for texture in sorted(self.pairs):
-            owners = self.blocked_by(texture)
-            if owners:
-                raise ValueError(f"{self.pack} supplies a mesh that needs {texture}, but replacing that texture "
-                                 f"would affect active meshes from {', '.join(sorted(owners))}. "
-                                 "Select a compatible texture variant before deployment.")
-
-    def record(self, delivered, transaction):
-        self.active_hashes.clear()
-        changed = False
-        delivered_keys = {_texture_key(name) for name in delivered}
-        for texture in sorted(delivered_keys & self.pairs.keys()):
-            for mesh, mesh_hash in sorted(self.pairs[texture].items()):
-                if self._active_hash(mesh) != mesh_hash:
+    warnings = defaultdict(set)
+    unused = set()
+    try:
+        for texture in sorted(candidates):
+            obsolete = {}
+            still_used = set()
+            for mesh in consumers[texture]:
+                if "meshes/" + mesh.replace("\\", "/") in names:
                     continue
-                claim = {"mesh": mesh, "sha256": mesh_hash, "pack": self.pack}
-                claims = self.claims.get(texture, [])
-                updated = [previous for previous in claims if previous["mesh"] != mesh] + [claim]
-                if updated != claims:
-                    self.claims[texture] = updated
-                    changed = True
-                if texture in self.legacy:
-                    self.legacy.remove(texture)
-                    changed = True
-        if changed:
-            if transaction:
-                transaction.snapshot(self.path)
-            atomic_json(self.path, {"version": 2, "legacy": sorted(self.legacy), "textures": self.claims})
+                owner, current = replacement(mesh)
+                if owner:
+                    if texture in current:
+                        still_used.add(owner)
+                    else:
+                        obsolete[mesh] = owner
+            for owner in set(obsolete.values()) - still_used:
+                warnings[owner].add(texture)
+            if obsolete.keys() == consumers[texture]:
+                unused.add(texture)
+        blocked = (unused == textures and all(is_texture(name) for name in names - STAGING_METADATA) and
+                   not live_uses_textures(data_dir, archives if taf != -1 else [], unused))
+    except (OSError, ValueError):
+        blocked = False
+    return dict(warnings), blocked

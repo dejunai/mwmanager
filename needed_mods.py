@@ -370,20 +370,14 @@ def archive_nexus_mod_id(archive, *, vortex=None, metadata=None) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def need_nexus_mod_ids(need: str, manager_dir: Path | None = None) -> set[int]:
+def need_nexus_mod_ids(need: str, manager_dir: Path | None = None, *, tables=None) -> set[int]:
     """Nexus ids known for a needed plugin or '(mod)' name: shipped table, cache, KNOWN, then package docs."""
     ids = set()
     bare = re.sub(r"\s+", " ", need.removesuffix(" (mod)").strip()).casefold()
     known = KNOWN_NEXUS_MODS.get(bare)
     if known:
         ids.add(int(known))
-    tables = []
-    if manager_dir is not None:
-        cache = _read_json(Path(manager_dir) / "outputs" / REQUIRES_CACHE)
-        tables.extend((cache.get("overrides") or {}, cache.get("plugins") or {}))
-        tables.append(documented_nexus_ids(Path(manager_dir)))
-    tables.append(_read_json(REQUIRES_FILE).get("plugins") or {})
-    for table in tables:
+    for table in _nexus_id_tables(manager_dir) if tables is None else tables:
         if not isinstance(table, dict):
             continue
         entry = table.get(need.casefold()) or table.get(bare)
@@ -393,12 +387,23 @@ def need_nexus_mod_ids(need: str, manager_dir: Path | None = None) -> set[int]:
     return ids
 
 
+def _nexus_id_tables(manager_dir, cache=None):
+    tables = []
+    if manager_dir is not None:
+        if cache is None:
+            cache = _read_json(Path(manager_dir) / "outputs" / REQUIRES_CACHE)
+        tables.extend((cache.get("overrides") or {}, cache.get("plugins") or {},
+                       documented_nexus_ids(Path(manager_dir))))
+    tables.append(_read_json(REQUIRES_FILE).get("plugins") or {})
+    return tables
+
+
 def archives_for_need(need: str, downloads: Path, manager_dir: Path | None = None,
-                      *, vortex=None) -> list[Path]:
+                      *, vortex=None, known_ids=None) -> list[Path]:
     """Archives whose Nexus mod id is the one this named dependency is known to use."""
     if not need.casefold().endswith(" (mod)"):
         return []
-    want = need_nexus_mod_ids(need, manager_dir)
+    want = need_nexus_mod_ids(need, manager_dir) if known_ids is None else known_ids
     if not want:
         return []
     try:
@@ -512,7 +517,7 @@ def plan_required_companion_archives(mod_dir: Path, downloads: Path, manager_dir
     return items, missing
 
 
-def names_mod(needed: str, name: str, *, archive=None, manager_dir=None, nexus_id=None) -> bool:
+def names_mod(needed: str, name: str, *, archive=None, manager_dir=None, nexus_id=None, known_ids=None) -> bool:
     """Does this archive or staged folder name hold the mod an installer option names ("Epic Plants (mod)")?
 
     A known Nexus mod id is tried first (archive metadata, Vortex download info, or a -<id>- filename)
@@ -523,7 +528,7 @@ def names_mod(needed: str, name: str, *, archive=None, manager_dir=None, nexus_i
     if not want:
         return False
     path = Path(archive) if archive is not None else Path(name)
-    need_ids = set(need_nexus_mod_ids(needed, manager_dir))
+    need_ids = set(need_nexus_mod_ids(needed, manager_dir) if known_ids is None else known_ids)
     if nexus_id is not None and str(nexus_id).strip().isdigit():
         need_ids.add(int(nexus_id))
     arch_id = archive_nexus_mod_id(path)
@@ -544,24 +549,32 @@ def find_needed(needs, downloads: Path, index_path: Path, manager_dir: Path, pro
     the most words with the plugin's (its own mod rather than a patch bundle that ships a copy), then the newest."""
     index = archive_index(Path(downloads), Path(index_path), core_addons._seven_zip(Path(manager_dir)), progress)
     found = {}
-    picked = _read_json(Path(manager_dir) / "outputs" / REQUIRES_CACHE).get("overrides") or {}
-    for need in needs:
+    cache = _read_json(Path(manager_dir) / "outputs" / REQUIRES_CACHE)
+    picked = cache.get("overrides") or {}
+    tables = None
+    names = None
+    for need in dict.fromkeys(needs):
         archive = (picked.get(need.casefold()) or {}).get("archive")
         if archive and (Path(downloads) / archive).is_file():      # the user's pick of the mod that supplies it
             found[need] = Path(downloads) / archive
             continue
         if need.endswith(" (mod)"):            # an asset-only mod: no plugin to look for, so go by its name
-            exact = archives_for_need(need, Path(downloads), Path(manager_dir))
+            if tables is None:
+                tables = _nexus_id_tables(manager_dir, cache)
+            known_ids = need_nexus_mod_ids(need, tables=tables)
+            if progress:
+                progress(f"Checking archived providers for {need}…")
+            exact = archives_for_need(need, Path(downloads), known_ids=known_ids)
             if exact:
                 found[need] = exact[0]
                 continue
-            try:
-                names = [n for n in os.listdir(downloads) if n.casefold().endswith(ARCHIVE_EXTS)]
-            except OSError:
-                names = []
+            if names is None:
+                try:
+                    names = [n for n in os.listdir(downloads) if n.casefold().endswith(ARCHIVE_EXTS)]
+                except OSError:
+                    names = []
             holders = [n for n in names if names_mod(need, Path(n).stem,
-                                                     archive=Path(downloads) / n,
-                                                     manager_dir=Path(manager_dir))]
+                                                     archive=Path(downloads) / n, known_ids=known_ids)]
             want = _key_words(need.removesuffix(" (mod)"))
             # the closest name (fewest extra words: the mod, not its textures or add-ons), then the newest
             found[need] = (Path(downloads) / min(holders, key=lambda n: (

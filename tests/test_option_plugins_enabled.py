@@ -103,10 +103,13 @@ class GuiWiring(unittest.TestCase):
         self.assertIn('title="Install mods your options need"', self.src)
         self.assertNotIn("enable_plugins=", self.src)
 
-    def test_plugins_are_enabled_before_the_batch_checks(self):
+    def test_plugins_are_enabled_before_install_validation(self):
         body = self.src[self.src.index("def deploy_batch("):]
-        self.assertLess(body.index("enable_deployed_plugins("), body.index("run_batch_check(progress)"))
-        self.assertIn("SORT_FILE, DISABLED_RECORD", body[:body.index("run_batch_check(progress)")])
+        enabled = body.index("enable_deployed_plugins(")
+        for mode in ("full", "all"):
+            validation = body.index(f'run_install_check(progress, "{mode}")')
+            self.assertLess(enabled, validation)
+            self.assertIn("SORT_FILE, DISABLED_RECORD", body[enabled:validation])
 
 
 

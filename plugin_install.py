@@ -18,7 +18,7 @@ import zipfile
 from datetime import datetime
 
 import mwdialog_offlayout as OL
-from mesh_texture_protection import TEXTURE_SUFFIXES, TextureProtection, asset_key, asset_path, pack_identity
+from mesh_texture_protection import UnusedTexturePack, review_textures
 import deploy_sharing
 
 from core_addons import (ARCHIVE_EXTENSIONS, _members, _member_preflight,
@@ -1694,6 +1694,7 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
     if destination.exists():
         raise FileExistsError(f"Staging destination already exists: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
+    archive_stat = archive.stat()
     temporary = destination.parent / f".{destination.name}.{uuid.uuid4().hex}.extracting"
     temporary.mkdir()
     try:
@@ -1728,12 +1729,16 @@ def extract_archive(item: dict, destination: Path, manager: Path) -> Path:
         _assert_no_links(temporary)
         archive_mod, archive_file = _nexus_ids_from_archive_name(archive)
         mod_id = item.get("nexus_mod_id") or archive_mod
+        file_id = item.get("nexus_file_id") or archive_file
+        marker = {"archive": archive.name, "archive_path": str(archive.resolve()),
+                  "size": archive_stat.st_size, "mtime_ns": archive_stat.st_mtime_ns}
         if mod_id:
-            file_id = item.get("nexus_file_id") or archive_file
-            marker = {"archive": archive.name, "archive_path": str(archive.resolve()),
-                      "NEXUS_MOD_ID": str(mod_id), "nexus_file_id": file_id,
-                      "sha256": "" if file_id else _sha256_file(archive)}
-            (temporary / ".mwmanager-stage.json").write_text(json.dumps(marker), encoding="utf-8")
+            marker.update(NEXUS_MOD_ID=str(mod_id), nexus_file_id=file_id,
+                          sha256="" if file_id else _sha256_file(archive))
+        current = archive.stat()
+        if (current.st_size, current.st_mtime_ns) != (archive_stat.st_size, archive_stat.st_mtime_ns):
+            raise ValueError(f"Archive changed during extraction: {archive.name}")
+        (temporary / ".mwmanager-stage.json").write_text(json.dumps(marker), encoding="utf-8")
         # Defender or the indexer can still hold freshly extracted files; renaming the folder then fails.
         for attempt in range(10):
             try:
@@ -1816,13 +1821,30 @@ def _deployment_backup_path(off_root: Path, relative: Path) -> Path:
     return stamped_backup_path(off_root / f"short-{token}{relative.suffix}")
 
 
+def prepared_stage_signature(package: Path, archive: Path, settings: dict) -> str:
+    signature = hashlib.sha256()
+    archive_stat = archive.stat()
+    signature.update(json.dumps([str(archive.resolve()), archive_stat.st_size, archive_stat.st_mtime_ns,
+                                 settings], sort_keys=True).encode("utf-8"))
+    for base, dirs, files in os.walk(package):
+        dirs[:] = sorted(name for name in dirs if name.casefold() not in SKIP_DIRS)
+        for name in sorted(files):
+            if name.startswith("."):
+                continue
+            path = Path(base) / name
+            info = path.stat()
+            signature.update(json.dumps([path.relative_to(package).as_posix(), info.st_size,
+                                         info.st_mtime_ns]).encode("utf-8"))
+    return signature.hexdigest()
+
+
 def deploy_package(package: Path, data_dir: Path, plugin_label: str,
-                   protected_texture_file: Path | None = None, *,
+                   *,
                    transaction=None, manager: Path | None = None,
-                   held_textures: dict[str, set[str]] | None = None,
+                   texture_warnings: dict[str, set[str]] | None = None,
                    paths_checked: bool = False,
                    providers: "deploy_sharing.ProviderIndex | None" = None) -> tuple[int, int, list[dict]]:
-    """Deploy tidied files, retaining replacer textures against later unrelated overrides. With providers (and a
+    """Deploy tidied files and review textures against active replacement meshes. With providers (and a
     transaction), a file whose exact bytes another tracked deployment already links at the target is recorded as
     a second provider ("shared") instead of being moved aside and relinked; it counts as skipped."""
     tool = staged_tool_detail(package, plugin_label, manager)
@@ -1880,33 +1902,7 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
         pending_targets.clear()
 
     off_root = Path(OL.off_path(str(package), "replaced files", hint=_safe_name(Path(plugin_label).stem)))
-    texture_paths, meshes = set(), {}
-    for base, dirs, files in os.walk(package):
-        kept = []
-        for name in dirs:
-            child = Path(base) / name
-            if _path_is_link(child):
-                raise ValueError(f"Staged package contains a symbolic link or junction: "
-                                 f"{child.relative_to(package)}")
-            if name.casefold() not in SKIP_DIRS:
-                kept.append(name)
-        dirs[:] = kept
-        if protected_texture_file:
-            for name in files:
-                source = Path(base) / name
-                rel = asset_key(source.relative_to(package))
-                if source.suffix.casefold() == ".nif" and asset_path(rel, "meshes"):
-                    if _path_is_link(source):
-                        raise ValueError(f"Staged package contains a symbolic link or junction: {rel}")
-                    meshes[rel] = source
-                elif source.suffix.casefold() in TEXTURE_SUFFIXES and asset_path(rel, "textures"):
-                    texture_paths.add(rel)
-    protection = None
-    delivered = set()
-    if protected_texture_file and texture_paths:
-        pack = pack_identity(package, _read_staged_archive_marker(package))
-        protection = TextureProtection(protected_texture_file, data_dir, pack, meshes, texture_paths)
-        protection.check_bundle()
+    payload = []
     for base, dirs, files in os.walk(package):
         kept = []
         for name in dirs:
@@ -1923,94 +1919,81 @@ def deploy_package(package: Path, data_dir: Path, plugin_label: str,
             if _path_is_link(source):
                 raise ValueError(f"Staged package contains a symbolic link or junction: {rel}")
             try:
-                source.resolve().relative_to(package.resolve())
+                source.resolve().relative_to(package_root)
             except ValueError as exc:
                 raise ValueError(f"Staged package file escapes its package: {rel}") from exc
-            if not rel.parts or name.startswith("."):
-                continue
-            rel = _staged_deployment_relative(rel)
-            root_kind = _operation_root_kind(rel)
-            target = _deployment_target(data_dir, rel, root_kind=root_kind)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            loading_splash = is_loading_splash(rel)
-            target_key = str(target).casefold()
-            if loading_splash or target_key in pending_targets:
-                flush_links()
-            target = splash_deploy_target(source, target) if loading_splash else _on_disk_name(target)
-            if paths_checked and max(len(str(source)), len(str(target))) >= WINDOWS_MAX_PATH:
-                raise ValueError(f"Deployment path changed after preflight and exceeds MAX_PATH: {source} -> {target}")
-            rel_key = asset_key(rel)
-            track_texture = protection is not None and rel_key in texture_paths
-            blocked_owners = protection.blocked_by(rel_key) if track_texture else set()
-            if blocked_owners:
-                if held_textures is not None:
-                    held_textures[rel_key] = blocked_owners
-                retained = Path(OL.off_path(str(package), "protected textures", str(rel),
-                                            hint=_safe_name(Path(plugin_label).stem)))
-                retained.parent.mkdir(parents=True, exist_ok=True)
-                if transaction:
-                    transaction.move(source, retained)
-                else:
-                    shutil.move(str(source), str(retained))
-                skipped += 1
-                continue
-            if track_texture:
-                delivered.add(rel_key)
-            if target.is_file() and target.stat().st_size == source.stat().st_size:
-                # Avoid hashing every large asset; exact same-file links are common during resume.
-                try:
-                    if os.path.samefile(source, target) or (loading_splash and _sha256_file(source) == _sha256_file(target)):
+            if not name.startswith("."):
+                payload.append((_staged_deployment_relative(rel), source))
+    if providers is not None:
+        warnings, blocked = review_textures(payload, data_dir, providers)
+        if texture_warnings is not None:
+            texture_warnings.update(warnings)
+        if blocked:
+            raise UnusedTexturePack(f"{plugin_label}: skipped a texture pack with no useful assets.")
+    for rel, source in payload:
+        root_kind = _operation_root_kind(rel)
+        target = _deployment_target(data_dir, rel, root_kind=root_kind)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        loading_splash = is_loading_splash(rel)
+        target_key = str(target).casefold()
+        if loading_splash or target_key in pending_targets:
+            flush_links()
+        target = splash_deploy_target(source, target) if loading_splash else _on_disk_name(target)
+        if paths_checked and max(len(str(source)), len(str(target))) >= WINDOWS_MAX_PATH:
+            raise ValueError(f"Deployment path changed after preflight and exceeds MAX_PATH: {source} -> {target}")
+        if target.is_file() and target.stat().st_size == source.stat().st_size:
+            # Avoid hashing every large asset; exact same-file links are common during resume.
+            try:
+                if os.path.samefile(source, target) or (loading_splash and _sha256_file(source) == _sha256_file(target)):
+                    skipped += 1
+                    continue
+            except OSError:
+                pass
+            if (providers is not None and transaction is not None and not loading_splash
+                    and os.path.splitdrive(str(source.resolve()))[0].casefold()
+                    == os.path.splitdrive(str(data_root))[0].casefold()):
+                provider = providers.lookup(target, package_root)
+                if provider:
+                    source_sha256 = _sha256_file(source)
+                    if source_sha256 == _sha256_file(target):
+                        record_shared(source, target, rel, root_kind, provider, source_sha256)
                         skipped += 1
                         continue
-                except OSError:
-                    pass
-                if (providers is not None and transaction is not None and not loading_splash
-                        and os.path.splitdrive(str(source.resolve()))[0].casefold()
-                        == os.path.splitdrive(str(data_root))[0].casefold()):
-                    provider = providers.lookup(target, package_root)
-                    if provider:
-                        source_sha256 = _sha256_file(source)
-                        if source_sha256 == _sha256_file(target):
-                            record_shared(source, target, rel, root_kind, provider, source_sha256)
-                            skipped += 1
-                            continue
-            backup = None
-            target_exists = target.exists()
-            if target_exists:
-                if not target.is_file():
-                    raise IsADirectoryError(f"A directory blocks deployment of {target}")
-                backup = _deployment_backup_path(off_root, rel)
-                if not transaction:
-                    _move_file(target, backup)
-            elif transaction:
-                backup = _deployment_backup_path(off_root, rel)
-            if paths_checked and backup is not None and len(str(backup)) >= WINDOWS_MAX_PATH:
-                raise ValueError(f"Deployment backup path exceeds MAX_PATH: {backup}")
-            copied = os.path.splitdrive(str(source.resolve()))[0].casefold() != \
-                os.path.splitdrive(str(data_dir.resolve()))[0].casefold()
-            if transaction and not copied and not loading_splash:
-                pending_links.append((source, target, backup, root_kind))
-                pending_targets.add(target_key)
-                if len(pending_links) >= 160:
-                    flush_links()
-                continue
-            flush_links()
-            if transaction:
-                if copied:
-                    tx_operation = transaction.copy(source, target, backup)
-                else:
-                    tx_operation = transaction.link(source, target, backup)
-                backup = Path(tx_operation["backup"]) if tx_operation.get("backup") else None
+        backup = None
+        target_exists = target.exists()
+        if target_exists:
+            if not target.is_file():
+                raise IsADirectoryError(f"A directory blocks deployment of {target}")
+            backup = _deployment_backup_path(off_root, rel)
+            if not transaction:
+                _move_file(target, backup)
+        elif transaction:
+            backup = _deployment_backup_path(off_root, rel)
+        if paths_checked and backup is not None and len(str(backup)) >= WINDOWS_MAX_PATH:
+            raise ValueError(f"Deployment backup path exceeds MAX_PATH: {backup}")
+        copied = os.path.splitdrive(str(source.resolve()))[0].casefold() != \
+            os.path.splitdrive(str(data_dir.resolve()))[0].casefold()
+        if transaction and not copied and not loading_splash:
+            pending_links.append((source, target, backup, root_kind))
+            pending_targets.add(target_key)
+            if len(pending_links) >= 160:
+                flush_links()
+            continue
+        flush_links()
+        if transaction:
+            if copied:
+                tx_operation = transaction.copy(source, target, backup)
             else:
-                try:
-                    os.link(source, target)
-                except OSError:
-                    shutil.copy2(source, target)
-                    copied = True
-            record_link(source, target, backup, root_kind)
+                tx_operation = transaction.link(source, target, backup)
+            backup = Path(tx_operation["backup"]) if tx_operation.get("backup") else None
+        else:
+            try:
+                os.link(source, target)
+            except OSError:
+                shutil.copy2(source, target)
+                copied = True
+        record_link(source, target, backup, root_kind)
     flush_links()
-    if protection:
-        protection.record(delivered, transaction)
     return linked, skipped, operations
 
 

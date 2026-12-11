@@ -458,9 +458,10 @@ def check_and_offer_update(mod_dir: str | os.PathLike, *, manager_dir: str | os.
     mod = _metadata(mod_dir)
     if not mod or nexus_ids.is_personal(mod.get("name", ""), table=personal):
         return False
+    automatic = os.environ.get("MWMANAGER_KEEP_ARCHIVED_MODS") == "1"
     key = _SESSION_KEY or _read_key(manager_dir)
     if not key:
-        if _KEY_PROMPTED:
+        if automatic or _KEY_PROMPTED:
             return False
         key = _ask_key(manager_dir)
     if not key:
@@ -502,6 +503,11 @@ def check_and_offer_update(mod_dir: str | os.PathLike, *, manager_dir: str | os.
         current_parts = _version_key(mod["version"])
         candidate_parts = _version_key(candidate_version)
         update_available = bool(current_parts and candidate_parts and candidate_parts > current_parts)
+    if automatic:
+        if update_available:
+            print(f"  Nexus update available for {mod['name']} ({candidate_version or file_id}); "
+                  "keeping the archived version for automatic deployment.")
+        return False
     updated = False
     target_version = mod["version"]
     if update_available:

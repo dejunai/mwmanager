@@ -1,147 +1,156 @@
 from pathlib import Path
-import json
+import os
 import struct
 import tempfile
 import unittest
 
+from deploy_sharing import ProviderIndex
+from mesh_texture_protection import UnusedTexturePack
 import plugin_install
+from test_staged_dummy_assets import bsa
 from workflow_safety import DurableTransaction
 
 
-class MeshTextureProtectionTests(unittest.TestCase):
+class MeshTextureReviewTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.data = self.root / "game" / "Data Files"
         self.data.mkdir(parents=True)
-        self.protection = self.root / "protected_replacer_textures.json"
+        self.state = {"deployments": []}
+        self.providers = ProviderIndex(self.root, self.state)
 
-    def package(self, name, files, *, mod_id=None, file_id=None):
+    def package(self, name, files):
         package = self.root / name
-        package.mkdir()
         for relative, content in files.items():
             target = package / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
-        if mod_id:
-            (package / ".mwmanager-stage.json").write_text(
-                json.dumps({"NEXUS_MOD_ID": str(mod_id), "nexus_file_id": str(file_id)}), encoding="utf-8")
         return package
 
-    def mesh(self, texture="stone.dds", tag=b""):
-        ref = f"textures\\{texture}".encode()
-        return tag + struct.pack("<I", len(ref)) + ref + b"\0"
+    def stock(self, files):
+        archive = self.data / "Morrowind.bsa"
+        archive.write_bytes(bsa(list(files.items())))
+        os.utime(archive, (100, 100))
 
-    def deploy(self, package, transaction=None):
-        return plugin_install.deploy_package(package, self.data, package.name, self.protection,
-                                             transaction=transaction)
+    def mesh(self, *textures):
+        data = bytearray()
+        for texture in textures:
+            ref = f"textures/{texture}".encode()
+            data += struct.pack("<I", len(ref)) + ref + b"\0"
+        return bytes(data)
 
-    def test_only_textures_used_by_the_pack_mesh_are_protected(self):
-        base = self.package("mesh-base", {"meshes/ramp.nif": self.mesh(),
-                                         "textures/stone.dds": b"base",
-                                         "textures/unused.dds": b"old"}, mod_id=100, file_id=10)
-        self.deploy(base)
-        vanilla = self.package("vanilla-textures", {"meshes/unrelated.nif": self.mesh("other.dds"),
-                                                   "textures/stone.dds": b"vanilla",
-                                                   "textures/unused.dds": b"allowed"})
-        linked, skipped, _ = self.deploy(vanilla)
-        self.assertEqual((linked, skipped), (2, 1))
-        self.assertEqual((self.data / "textures/stone.dds").read_bytes(), b"base")
-        self.assertEqual((self.data / "textures/unused.dds").read_bytes(), b"allowed")
-        self.assertEqual(next((vanilla / "Off").rglob("stone.dds")).read_bytes(), b"vanilla")
-        table = json.loads(self.protection.read_text(encoding="utf-8"))
-        self.assertEqual(list(table["textures"]), ["textures/stone.dds"])
-        self.assertEqual(table["textures"]["textures/stone.dds"][0]["pack"], "nexus:100:file:10")
+    def deploy(self, package, label=None, *, transaction=None, warnings=None):
+        label = label or package.name
+        result = plugin_install.deploy_package(package, self.data, label, transaction=transaction,
+                                               texture_warnings=warnings, providers=self.providers)
+        entry = dict(id=package.name, staging_package=str(package), label=package.name,
+                     plugins=[label] if label.casefold().endswith(".esp") else [], operations=result[2])
+        self.state["deployments"].append(entry)
+        self.providers.note(entry)
+        return result
 
-    def test_matching_texture_variant_passes_and_keeps_mesh_ownership(self):
-        mesh = self.package("mesh-base", {"meshes/ramp.nif": self.mesh(),
-                                         "textures/stone.dds": b"base"}, mod_id=100, file_id=10)
+    def test_mixed_pack_deploys_every_file_and_warns_only_about_removed_references(self):
+        self.stock({"meshes/ramp.nif": self.mesh("ruins/old.tga", "shared.dds"),
+                    "meshes/steps.nif": self.mesh("ruins/old.tga")})
+        mesh = self.package("Modern Meshes", {
+            "Meshes/ramp.nif": self.mesh("new.dds", "shared.tga"),
+            "Meshes/steps.nif": self.mesh("other.dds"),
+        })
+        self.deploy(mesh, "Modern Meshes.esp")
+        # Start with a fresh provider index to exercise the existing deployment record format.
+        self.providers = ProviderIndex(self.root, self.state)
+        pack = self.package("Vanilla Textures", {
+            "Textures/ruins/old.dds": b"unused by the replacement meshes",
+            "Textures/shared.dds": b"still sampled by the replacement",
+            "Textures/new.dds": b"made for the replacement",
+            "Sound/bonus.wav": b"a useful non-texture",
+        })
+        warnings = {}
+        self.assertEqual(self.deploy(pack, warnings=warnings)[:2], (4, 0))
+        self.assertEqual(warnings, {"Modern Meshes.esp": {"textures/ruins/old.dds"}})
+        self.assertTrue((self.data / "Textures/ruins/old.dds").is_file())
+        self.assertFalse((pack / "Off").exists())
+
+    def test_blocks_only_when_every_texture_has_lost_all_consumers(self):
+        self.stock({"meshes/ramp.nif": self.mesh("old.dds"),
+                    "meshes/wall.nif": self.mesh("old.dds")})
+        self.deploy(self.package("Ramp", {"meshes/ramp.nif": self.mesh("new.dds")}))
+        first = self.package("Still Useful", {"textures/old.dds": b"still used by the stock wall"})
+        warnings = {}
+        self.assertEqual(self.deploy(first, warnings=warnings)[:2], (1, 0))
+        self.assertEqual(warnings, {"Ramp": {"textures/old.dds"}})
+        self.deploy(self.package("Wall", {"meshes/wall.nif": self.mesh("new.dds")}))
+        all_unused = self.package("Unused", {"textures/old.dds": b"no consumer", "meta.ini": b"staging metadata"})
+        with self.assertRaisesRegex(UnusedTexturePack, "no useful assets"):
+            self.deploy(all_unused, warnings=warnings)
+        self.assertEqual(warnings, {"Ramp": {"textures/old.dds"}, "Wall": {"textures/old.dds"}})
+        self.assertEqual((self.data / "textures/old.dds").read_bytes(), b"still used by the stock wall")
+        self.assertEqual((all_unused / "textures/old.dds").read_bytes(), b"no consumer")
+        self.assertFalse((self.data / "meta.ini").exists())
+
+    def test_nonstock_mesh_and_direct_plugin_references_keep_texture_useful(self):
+        self.stock({"meshes/ramp.nif": self.mesh("old.dds")})
+        mesh = self.package("Ramp", {"meshes/ramp.nif": self.mesh("new.dds")})
         self.deploy(mesh)
-        (self.root / "mwmanager_texture_compatibility.json").write_text(
-            json.dumps({"nexus:200:file:21": ["nexus:100:file:10"]}), encoding="utf-8")
-        variant = self.package("new-mesh-textures", {"textures/stone.dds": b"compatible"}, mod_id=200, file_id=21)
-        self.assertEqual(self.deploy(variant)[:2], (1, 0))
-        vanilla_variant = self.package("old-mesh-textures", {"textures/stone.dds": b"vanilla"},
-                                       mod_id=200, file_id=22)
-        self.assertEqual(self.deploy(vanilla_variant)[:2], (0, 1))
-        self.assertEqual((self.data / "textures/stone.dds").read_bytes(), b"compatible")
+        custom = self.package("Custom", {"meshes/custom.nif": self.mesh("old.tga")})
+        self.deploy(custom)
+        first = self.package("Texture One", {"textures/old.dds": b"consumed by custom mesh"})
+        self.assertEqual(self.deploy(first)[:2], (1, 0))
+        (self.data / "meshes/custom.nif").unlink()
+        (self.data / "Direct.esp").write_bytes(b"LAND...Textures/Old.BMP\0")
+        second = self.package("Texture Two", {"textures/old.dds": b"consumed by plugin"})
+        self.assertEqual(self.deploy(second)[:2], (1, 0))
 
-    def test_texture_extension_aliases_are_checked_in_the_same_directory(self):
-        mesh = self.package("mesh", {"meshes/ramp.nif": self.mesh("ruins/stone.tga"),
-                                      "textures/ruins/stone.bmp": b"base"})
-        self.deploy(mesh)
-        vanilla = self.package("vanilla", {"textures/ruins/stone.dds": b"held",
-                                            "textures/other/stone.dds": b"unrelated"})
-        self.assertEqual(self.deploy(vanilla)[:2], (1, 1))
-        self.assertFalse((self.data / "textures/ruins/stone.dds").exists())
-        self.assertEqual((self.data / "textures/other/stone.dds").read_bytes(), b"unrelated")
+    def test_rollback_ignores_old_owner_and_restores_stock_usage(self):
+        self.stock({"meshes/ramp.nif": self.mesh("stone.dds")})
+        replacement = self.package("Ramp", {"meshes/ramp.nif": self.mesh("new.dds")})
+        transaction = DurableTransaction(self.root / "transaction", [self.root]).begin()
+        self.deploy(replacement, transaction=transaction)
+        transaction.rollback()
+        pack = self.package("Stock Texture", {"textures/stone.dds": b"used"})
+        warnings = {}
+        self.assertEqual(self.deploy(pack, warnings=warnings)[:2], (1, 0))
+        self.assertEqual(warnings, {})
 
-        (self.root / "mwmanager_texture_compatibility.json").write_text(
-            json.dumps({"package:variant": ["package:mesh"]}), encoding="utf-8")
-        variant = self.package("variant", {"textures/ruins/stone.dds": b"compatible"})
-        self.assertEqual(self.deploy(variant)[:2], (1, 0))
-        self.assertEqual((self.data / "textures/ruins/stone.dds").read_bytes(), b"compatible")
+    def test_registered_bsa_mesh_and_packed_texture_only_payload(self):
+        self.stock({"meshes/ramp.nif": self.mesh("ruins/old.dds")})
+        replacement = self.package("Packed Mesh", {
+            "Packed.bsa": bsa([("meshes/ramp.nif", self.mesh("new.dds"))]),
+        })
+        self.deploy(replacement, "Packed Mesh.esp")
+        (self.data.parent / "Morrowind.ini").write_text("[Archives]\nArchive 0=Packed.bsa\n", encoding="ascii")
+        pack = self.package("Packed Textures", {"Only.bsa": bsa([("textures/ruins/old.tga", b"unused")])})
+        warnings = {}
+        with self.assertRaises(UnusedTexturePack):
+            self.deploy(pack, warnings=warnings)
+        self.assertEqual(warnings, {"Packed Mesh.esp": {"textures/ruins/old.dds"}})
+        self.assertFalse((self.data / "Only.bsa").exists())
 
-    def test_replacing_the_mesh_transfers_protection_and_missing_mesh_releases_it(self):
-        before = self.package("mesh-base", {"meshes/ramp.nif": self.mesh(),
-                                           "textures/stone.dds": b"base"})
-        after = self.package("mesh-replacement", {"meshes/ramp.nif": self.mesh(tag=b"\0changed\0"),
-                                                  "textures/stone.dds": b"replacement"})
-        self.deploy(before)
-        self.assertEqual(self.deploy(after)[:2], (2, 0))
-        (self.data / "meshes/ramp.nif").unlink()
-        vanilla = self.package("vanilla", {"textures/stone.dds": b"allowed"})
-        self.assertEqual(self.deploy(vanilla)[:2], (1, 0))
-        self.assertEqual((self.data / "textures/stone.dds").read_bytes(), b"allowed")
+    def test_pack_replacing_the_mesh_itself_deploys_with_its_texture(self):
+        self.stock({"meshes/ramp.nif": self.mesh("old.dds")})
+        self.deploy(self.package("Existing", {"meshes/ramp.nif": self.mesh("new.dds")}))
+        pack = self.package("New", {"meshes/ramp.nif": self.mesh("old.dds"), "textures/old.dds": b"used"})
+        warnings = {}
+        self.assertEqual(self.deploy(pack, warnings=warnings)[:2], (2, 0))
+        self.assertEqual(warnings, {})
 
-    def test_new_pack_owns_the_pair_when_the_mesh_bytes_are_identical(self):
-        old = self.package("old-mesh", {"meshes/ramp.nif": self.mesh(),
-                                         "textures/stone.dds": b"old"})
-        new = self.package("new-mesh", {"meshes/ramp.nif": self.mesh(),
-                                         "textures/stone.dds": b"new"})
-        self.deploy(old)
-        self.deploy(new)
-        config = self.root / "mwmanager_texture_compatibility.json"
-        config.write_text(json.dumps({"package:variant": ["package:new-mesh"]}), encoding="utf-8")
-        variant = self.package("variant", {"textures/stone.dds": b"compatible"})
-        self.assertEqual(self.deploy(variant)[:2], (1, 0))
-        self.assertEqual((self.data / "textures/stone.dds").read_bytes(), b"compatible")
+    def test_same_owner_still_uses_texture_on_another_replacement(self):
+        self.stock({"meshes/ramp.nif": self.mesh("old.dds"),
+                    "meshes/wall.nif": self.mesh("old.dds")})
+        self.deploy(self.package("Replacements", {"meshes/ramp.nif": self.mesh("new.dds"),
+                                                   "meshes/wall.nif": self.mesh("old.tga")}))
+        pack = self.package("Texture", {"textures/old.dds": b"used by a replacement mesh"})
+        warnings = {}
+        self.assertEqual(self.deploy(pack, warnings=warnings)[:2], (1, 0))
+        self.assertEqual(warnings, {})
 
-    def test_compatibility_must_cover_every_mesh_still_using_the_texture(self):
-        one = self.package("first-mesh", {"meshes/ramp.nif": self.mesh(),
-                                         "textures/stone.dds": b"one"})
-        two = self.package("second-mesh", {"meshes/steps.nif": self.mesh(),
-                                          "textures/stone.dds": b"two"})
-        self.deploy(one)
-        with self.assertRaisesRegex(ValueError, "package:first-mesh"):
-            self.deploy(two)
-        self.assertFalse((self.data / "meshes/steps.nif").exists())
-
-        config = self.root / "mwmanager_texture_compatibility.json"
-        config.write_text(json.dumps({"package:second-mesh": ["package:first-mesh"],
-                                      "package:partial": ["package:first-mesh"],
-                                      "package:both": ["package:first-mesh", "package:second-mesh"]}),
-                          encoding="utf-8")
-        self.deploy(two)
-        partial = self.package("partial", {"textures/stone.dds": b"incomplete"})
-        held = {}
-        result = plugin_install.deploy_package(partial, self.data, partial.name, self.protection,
-                                               held_textures=held)
-        self.assertEqual(result[:2], (0, 1))
-        self.assertEqual(held, {"textures/stone.dds": {"package:second-mesh"}})
-        both = self.package("both", {"textures/stone.dds": b"compatible"})
-        self.assertEqual(self.deploy(both)[:2], (1, 0))
-        self.assertEqual((self.data / "textures/stone.dds").read_bytes(), b"compatible")
-
-    def test_legacy_protection_and_transactional_migration(self):
-        self.protection.write_text('["textures/stone.dds"]', encoding="utf-8")
-        vanilla = self.package("vanilla", {"textures/stone.dds": b"held"})
-        self.assertEqual(self.deploy(vanilla)[:2], (0, 1))
-        base = self.package("mesh-base", {"meshes/ramp.nif": self.mesh(), "textures/stone.dds": b"base"})
-        tx = DurableTransaction(self.root / "transaction", [self.root]).begin()
-        self.assertEqual(self.deploy(base, tx)[:2], (2, 0))
-        self.assertEqual(json.loads(self.protection.read_text(encoding="utf-8"))["legacy"], [])
-        tx.rollback()
-        self.assertEqual(json.loads(self.protection.read_text(encoding="utf-8")), ["textures/stone.dds"])
-        self.assertFalse((self.data / "meshes/ramp.nif").exists())
+    def test_archive_first_leaves_stock_mesh_as_the_consumer(self):
+        self.stock({"meshes/ramp.nif": self.mesh("old.dds")})
+        self.deploy(self.package("Replacements", {"meshes/ramp.nif": self.mesh("new.dds")}))
+        (self.data.parent / "Morrowind.ini").write_text("[General]\nTryArchiveFirst=1\n", encoding="ascii")
+        pack = self.package("Texture", {"textures/old.dds": b"used by the stock mesh"})
+        warnings = {}
+        self.assertEqual(self.deploy(pack, warnings=warnings)[:2], (1, 0))
+        self.assertEqual(warnings, {})

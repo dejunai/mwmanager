@@ -2665,7 +2665,7 @@ def _is_hidden_required_option(item: dict) -> bool:
     path = item.get("path")
     path_name = path.name.casefold() if isinstance(path, Path) else ""
     core_label = re.sub(r"[._-]+", " ", Path(label).stem if item.get("plugin_choice") else label)
-    if re.fullmatch(r"\s*(?:00\s*[- ]\s*)?(?:core(?:\s+(?:plugin|files?))?|main(?:\s+plugin)?|base(?:\s+files?)?|required(?:\s+files?)?)\s*", core_label):
+    if re.fullmatch(r"\s*(?:00\s*[- ]\s*)?(?:core(?:\s+(?:plugin|files?))?|main(?:\s+plugin)?|base(?:\s+(?:mod|files?))?|required(?:\s+files?)?)\s*", core_label):
         return True
     # Tidy may expose canonical Morrowind Data Files directories as apparent Extras.
     # Treat these as base payload folders, while leaving named optional packs selectable.

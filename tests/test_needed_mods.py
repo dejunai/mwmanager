@@ -30,6 +30,22 @@ class NeededModsTests(unittest.TestCase):
             found = needed_mods.find_needed(["epic plants.esp", "Glow.esp"], dl, index, Path(tmp))
             self.assertEqual(found, {"epic plants.esp": dl / "Epic Plants-12345-1-0.zip", "Glow.esp": None})
 
+    def test_asset_provider_search_reads_staged_documentation_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            plants = downloads / "Garden Plants.zip"
+            maps = downloads / "Color Maps.zip"
+            make_zip(plants, ["Meshes/a.nif"])
+            make_zip(maps, ["Textures/a.dds"])
+            with mock.patch.object(needed_mods, "documented_nexus_ids", return_value={}) as read_docs, \
+                    mock.patch.object(needed_mods, "vortex_mod_titles", return_value={}):
+                found = needed_mods.find_needed(["Garden Plants (mod)", "Color Maps (mod)"],
+                                                downloads, root / "index.json", root)
+            self.assertEqual(found, {"Garden Plants (mod)": plants, "Color Maps (mod)": maps})
+            read_docs.assert_called_once_with(root)
+
     def test_unchanged_archives_are_not_opened_again(self):
         with tempfile.TemporaryDirectory() as tmp:
             dl = Path(tmp) / "downloads"

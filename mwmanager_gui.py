@@ -286,8 +286,17 @@ def stage_matches_archive(package: Path, archive: Path) -> bool:
     if not isinstance(marker, dict):
         return True
     source = marker.get("archive_path")
+    if isinstance(source, str) and source and Path(source).resolve() != archive.resolve():
+        return False
+    if marker.get("size") is not None and marker.get("mtime_ns") is not None:
+        try:
+            current = archive.stat()
+        except OSError:
+            return False
+        if (current.st_size, current.st_mtime_ns) != (marker["size"], marker["mtime_ns"]):
+            return False
     if isinstance(source, str) and source:
-        return Path(source).resolve() == archive.resolve()
+        return True
     name = marker.get("archive")
     return not isinstance(name, str) or not name or Path(name).name.casefold() == archive.name.casefold()
 
@@ -3215,7 +3224,7 @@ class ManagerGUI(tk.Tk):
         footer_bottom.pack(fill="x", pady=(5, 0))
         ttk.Label(footer, text="Auto Deploy uses the detected order; estimates are content-based.").pack(side="left")
 
-        def close_then_install(chosen):
+        def close_then_install(chosen, *, automatic=False):
             if not chosen:
                 messagebox.showinfo("Nothing selected", "Select one or more archives first.", parent=dialog)
                 return
@@ -3226,7 +3235,7 @@ class ManagerGUI(tk.Tk):
                 messagebox.showerror(title, body, parent=dialog)
                 return
             dialog.destroy()
-            self._install_plugin_archives(chosen)
+            self._install_plugin_archives(chosen, automatic=automatic)
 
         ttk.Button(footer, text="Deploy Selected",
                    command=lambda: close_then_install([by_id[i] for i in chosen_rows(selected, tree.selection(), by_id)])
@@ -3234,19 +3243,22 @@ class ManagerGUI(tk.Tk):
         ttk.Button(footer, text="Deploy All Except Selected",
                    command=lambda: close_then_install([
                        item for iid, item in by_id.items()
-                       if iid not in chosen_rows(selected, tree.selection(), by_id) and not item["blocked"]])
+                       if iid not in chosen_rows(selected, tree.selection(), by_id) and not item["blocked"]],
+                       automatic=True)
                    ).pack(side="right", padx=(0, 6))
         ttk.Button(footer, text="Auto Deploy",
-                   command=lambda: close_then_install([item for item in items if not item["blocked"]])).pack(side="right", padx=(0, 6))
+                   command=lambda: close_then_install([item for item in items if not item["blocked"]],
+                                                      automatic=True)).pack(side="right", padx=(0, 6))
         ttk.Button(footer, text="Skip", command=dialog.destroy).pack(side="right", padx=(0, 6))
 
     def _install_plugin_archives(self, items, *, accept_staged=False, then=None, title=None, intro=None,
                                  review_cell_conflicts=True, defer_pathgrids=False,
-                                 defer_asset_only_checks=False):
-        """Deploy and enable each approved batch before running its checks."""
+                                 defer_asset_only_checks=False, automatic=False):
+        """Deploy approved batches, then validate the completed install once."""
         from plugin_install import (annotate_exclusive_conflicts, annotate_lua_conflicts, apply_plugin_compatibility,
                                     blocked_deploy_notice, check_deploy_path_lengths, count_bsa_assets,
                                     deploy_package, extract_archive, deployment_label, has_altered_assets,
+                                    prepared_stage_signature,
                                     altered_assets, settle_altered_assets,
                                     pack_package_assets,
                                     index_deployment, record_deployment, remove_superseded_plugins)
@@ -3301,9 +3313,9 @@ class ManagerGUI(tk.Tk):
                 raise RuntimeError(f"{label} failed.\n\n" + "\n".join(recent)[-4000:])
             log_install_phase(f"DONE {label}: exit code 0")
 
-        def run_batch_check(progress):
-            check_command = [str(py), "-u", str(manager_script), str(data_dir), "--sort", "--all", "--yes"]
-            if defer_pathgrids:
+        def run_install_check(progress, mode):
+            check_command = [str(py), "-u", str(manager_script), str(data_dir), "--sort", f"--{mode}", "--yes"]
+            if defer_pathgrids and mode == "all":
                 check_command.append("--defer-pathgrids")
             conflict_env = dict(os.environ, MWMANAGER_GUI="1", MWMANAGER_CONFLICT_GUI="1")
             run_logged(check_command, progress, "Plugin checks and patch generation", env=conflict_env)
@@ -3357,7 +3369,23 @@ class ManagerGUI(tk.Tk):
             pending = []
             pending_items = {}
             processed = 0
+            committed = 0
             ready_items = _read_ready_plugin_stages()
+            needs_manual_check = False
+            deferred = {}
+            stage_settings = {key: self.settings.get(key) for key in
+                              (*ASSET_LIMIT_SETTINGS, BSA_OFFER_SETTING, ALWAYS_BSA_SETTING)}
+            for name in ("mwmanager_install.py", "mwmanager_tidy_ext.py", "vortex_tidy.py",
+                         "mwdialog_assets.py", "mwdialog_luafix.py", "mock_fomod.py", "plugin_install.py"):
+                tool = APP_DIR / name
+                if tool.is_file():
+                    stage_settings[name] = tool.stat().st_mtime_ns
+
+            def stage_environment():
+                env = os.environ.copy()
+                if automatic:
+                    env["MWMANAGER_KEEP_ARCHIVED_MODS"] = "1"
+                return env
 
             def mark_ready(item, package, selected_plugins):
                 ready_item = {key: item.get(key) for key in (
@@ -3365,6 +3393,8 @@ class ManagerGUI(tk.Tk):
                 ready_item["selected_plugins"] = selected_plugins
                 ready_item["staging_package"] = str(package.resolve())
                 ready_item["ready_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                ready_item["signature"] = prepared_stage_signature(package, Path(item["archive"]), stage_settings)
+                _atomic_write(package / ".mwmanager-ready.json", json.dumps(ready_item).encode("utf-8"))
                 package_key = str(package.resolve()).casefold()
                 ready_items[:] = [entry for entry in ready_items
                                   if str(Path(entry["staging_package"]).resolve()).casefold() != package_key]
@@ -3373,7 +3403,7 @@ class ManagerGUI(tk.Tk):
 
             def deploy_batch():
                 from option_plugins import enable_deployed_plugins
-                nonlocal pending
+                nonlocal pending, needs_manual_check, committed
                 if not pending:
                     return True
                 try:
@@ -3387,19 +3417,35 @@ class ManagerGUI(tk.Tk):
                 manifests = {package: staged_deployment_plugin_files(package) for package, _label in pending}
                 package_plugins = {package: [name for name in plugins if "/" not in name]
                                    for package, plugins in manifests.items()}
-                available = installed | {name.casefold() for names in package_plugins.values() for name in names}
-                contents = []
-                for package, label in pending:
-                    plugins = manifests[package]
-                    requirements = {name: sorted(esm_master_names(plugins[name])) for name in package_plugins[package]}
-                    note = major_master_note(requirements, major_keys, installed)
-                    if note:
-                        raise ValueError(f"{label}: {note}")
-                    missing = sorted({master for masters in requirements.values() for master in masters
-                                      if master not in available})
-                    if missing:
-                        raise ValueError(f"{label}: Missing required master(s): {', '.join(missing)}")
-                    contents.append(f"{label}\n" + "\n".join(f"  • {name}" for name in (list(plugins) or ["No plugins"])))
+                requirements = {package: {name: sorted(esm_master_names(manifests[package][name]))
+                                          for name in package_plugins[package]}
+                                for package, _ in pending}
+                while pending:
+                    available = installed | {name.casefold() for package, _ in pending
+                                             for name in package_plugins[package]}
+                    blocked = set()
+                    for package, label in pending:
+                        note = major_master_note(requirements[package], major_keys, installed)
+                        missing = sorted({master for masters in requirements[package].values()
+                                          for master in masters if master not in available})
+                        reason = note or (f"Missing required master(s): {', '.join(missing)}" if missing else None)
+                        if not reason:
+                            continue
+                        if not automatic:
+                            raise ValueError(f"{label}: {reason}")
+                        if package not in deferred:
+                            progress(f"Held {label} in staging: {reason}")
+                        deferred[package] = (label, pending_items.pop(str(package)), reason)
+                        blocked.add(package)
+                    if not blocked:
+                        break
+                    pending = [(package, label) for package, label in pending if package not in blocked]
+                if not pending:
+                    return True
+                package_plugins = {package: package_plugins[package] for package, _ in pending}
+                contents = [f"{label}\n" + "\n".join(
+                    f"  • {name}" for name in (list(manifests[package]) or ["No plugins"]))
+                    for package, label in pending]
                 proceed = progress.ask_yes_no(
                     "Review staged mods before deployment",
                     f"Plugin files in the next batch of {len(pending)} mod(s):\n\n"
@@ -3411,6 +3457,7 @@ class ManagerGUI(tk.Tk):
                 # Preflight the entire batch before the first package changes Data Files.
                 for package, label in pending:
                     check_deploy_path_lengths(package, data_dir, label)
+                from mesh_texture_protection import UnusedTexturePack
                 from workflow_safety import DurableTransaction
                 transaction_root = APP_DIR / "transactions" / "plugin-deploy"
                 DurableTransaction.recover(
@@ -3436,19 +3483,34 @@ class ManagerGUI(tk.Tk):
                         progress(f"Deploying {label}…")
                         item = pending_items[str(package)]
                         deployed_label = deployment_label(item, package)
+                        altered_choice = None
                         if has_altered_assets(data_dir, deployed_label):
-                            altered_choices.append((deployed_label, progress.ask_choice(
+                            altered_choice = progress.ask_choice(
                                 "Altered assets found",
                                 f"{label} was rolled back earlier with files that had changed after it was "
                                 f"deployed. They are kept in:\n\n"
                                 f"{altered_assets(data_dir, deployed_label)}\n\nWhat should happen to them?",
                                 [("Restore them over the fresh files", "restore"), ("Delete them", "delete"),
-                                 ("Skip (leave them in Off)", "skip")], "skip")))
-                        held_textures = {}
-                        linked, skipped, operations = deploy_package(
-                            package, data_dir, label, APP_DIR / "protected_replacer_textures.json",
-                            transaction=transaction, manager=APP_DIR, held_textures=held_textures,
-                            paths_checked=True, providers=providers)
+                                 ("Skip (leave them in Off)", "skip")], "skip")
+                        texture_warnings = {}
+                        blocked_textures = False
+                        try:
+                            linked, skipped, operations = deploy_package(
+                                package, data_dir, label, transaction=transaction, manager=APP_DIR,
+                                texture_warnings=texture_warnings, paths_checked=True, providers=providers)
+                        except UnusedTexturePack as error:
+                            progress(str(error))
+                            blocked_textures = True
+                        for owner, textures in sorted(texture_warnings.items()):
+                            count = len(textures)
+                            noun = "texture" if count == 1 else "textures"
+                            pronoun = "it" if count == 1 else "them"
+                            progress(f"Warning: {label}: {count:,} {noun} won't affect the replacement meshes "
+                                     f"from {owner} because those meshes no longer reference {pronoun}.")
+                        if blocked_textures:
+                            continue
+                        if altered_choice is not None:
+                            altered_choices.append((deployed_label, altered_choice))
                         archives = sorted(package.glob("*.bsa"), key=lambda path: path.name.casefold())
                         if defer_asset_only_checks:
                             load_order_inputs_changed |= bool(archives) or any(
@@ -3468,13 +3530,7 @@ class ManagerGUI(tk.Tk):
                             log_install_phase(f"{label}: {shared:,} identical file(s) recorded as a second provider "
                                               "instead of relinking")
                         catalog_entries.append((plugins, archives))
-                        unchanged = skipped - len(held_textures)
-                        if linked or unchanged or not held_textures:
-                            progress(deployed_files_line(label, linked, unchanged))
-                        if held_textures:
-                            owners = sorted({owner for packs in held_textures.values() for owner in packs})
-                            progress(f"{label}: kept {len(held_textures):,} texture file(s) in Off to protect "
-                                     f"installed meshes from {', '.join(owners)}.")
+                        progress(deployed_files_line(label, linked, skipped))
                     enabled, skipped = enable_deployed_plugins(
                         data_dir, [name for plugins in package_plugins.values() for name in plugins],
                         SORT_FILE, DISABLED_RECORD, APP_DIR / "journal", merged=merged_now, ini=ini)
@@ -3486,6 +3542,7 @@ class ManagerGUI(tk.Tk):
                     _write_ready_plugin_stages(remaining_ready)
                     _write_deployment_state(APP_DIR, deployment_state)
                     transaction.commit()
+                    committed += len(catalog_entries)
                     ready_items[:] = remaining_ready
                 except BaseException:
                     transaction.rollback()
@@ -3501,12 +3558,8 @@ class ManagerGUI(tk.Tk):
                     if count:
                         progress(f"{'Restored' if choice == 'restore' else 'Deleted'} {count:,} altered "
                                  f"asset(s) of {deployed_label}.")
-                if defer_asset_only_checks and not load_order_inputs_changed and not altered_choices:
-                    progress("Asset-only batch committed. Global checks deferred until final review.")
-                    log_install_phase("DONE Asset-only batch validation: transaction committed")
-                else:
-                    progress("Running --all checks and resolving newly surfaced cell conflicts…")
-                    run_batch_check(progress)
+                if not defer_asset_only_checks or load_order_inputs_changed or altered_choices:
+                    needs_manual_check = True
                 altered_choices.clear()
                 pending = []
                 pending_items.clear()
@@ -3526,9 +3579,15 @@ class ManagerGUI(tk.Tk):
                 if destination.is_dir() and not stage_matches_archive(destination, archive):
                     archive_key = str(archive.resolve()).casefold().encode("utf8")
                     suffix = hashlib.sha256(archive_key).hexdigest()[:12]
-                    destination = staging_root / f"{destination.name[:35].rstrip(' .')} [{suffix}]"
+                    prefix = destination.name[:35].rstrip(" .")
+                    destination = staging_root / f"{prefix} [{suffix}]"
                     if destination.is_dir() and not stage_matches_archive(destination, archive):
-                        raise FileExistsError(f"{archive.name}: staged folder belongs to another source: {destination}")
+                        info = archive.stat()
+                        version_key = archive_key + f":{info.st_size}:{info.st_mtime_ns}".encode("ascii")
+                        suffix = hashlib.sha256(version_key).hexdigest()[:12]
+                        destination = staging_root / f"{prefix} [{suffix}]"
+                        if destination.is_dir() and not stage_matches_archive(destination, archive):
+                            raise FileExistsError(f"{archive.name}: staged folder belongs to another source: {destination}")
                 elif not destination.is_dir():
                     old_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", archive.stem).strip(" .")
                     prefix = (old_name + " [").casefold()
@@ -3541,6 +3600,13 @@ class ManagerGUI(tk.Tk):
                                         if str(Path(entry.get("archive", "")).resolve()).casefold()
                                         == str(archive.resolve()).casefold()
                                         and stage_matches_archive(Path(entry["staging_package"]), archive)), None)
+                if destination.is_dir() and completed_stage is None:
+                    try:
+                        saved = json.loads((destination / ".mwmanager-ready.json").read_text(encoding="utf-8"))
+                        if saved.get("signature") and saved.get("selected_plugins") is not None:
+                            completed_stage = {**saved, "staging_package": str(destination)}
+                    except (OSError, ValueError, AttributeError):
+                        pass
                 return destination, completed_stage
 
             def unpack_ahead(index, item):
@@ -3581,9 +3647,12 @@ class ManagerGUI(tk.Tk):
                     completed_stage = None
                 if completed_stage and Path(completed_stage.get("staging_package", "")).is_dir():
                     package = Path(completed_stage["staging_package"]).resolve()
-                    item["selected_plugins"] = completed_stage.get("selected_plugins", item.get("plugins", []))
-                    progress(f"Using completed staged files for {archive.name}; skipping Tidy and FOMOD.")
-                    return package, True, item["selected_plugins"]
+                    signature = completed_stage.get("signature")
+                    if not signature or signature == prepared_stage_signature(package, archive, stage_settings):
+                        item["selected_plugins"] = completed_stage.get("selected_plugins", item.get("plugins", []))
+                        progress(f"Using completed staged files for {archive.name}; skipping Tidy and FOMOD.")
+                        return package, True, item["selected_plugins"]
+                    progress(f"{archive.name}: the prepared archive, payload, or Tidy settings changed.")
                 if early:
                     package = result["package"]
                 elif destination.exists():
@@ -3620,7 +3689,7 @@ class ManagerGUI(tk.Tk):
                          "archive in the batch has its options…")
                 if index < min(batch_end, len(items)):
                     unpack_ahead(index + 1, items[index])
-                ask_env = os.environ.copy()
+                ask_env = stage_environment()
                 package_names = [package.name if candidate is item else destination_for(offset, candidate)[0].name
                                  for offset, candidate in enumerate(items[batch_start:batch_end], batch_start + 1)]
                 ask_env["MWMANAGER_TIDY_BATCH"] = os.pathsep.join(package_names)
@@ -3715,7 +3784,7 @@ class ManagerGUI(tk.Tk):
                         if not prepared:
                             progress(f"Staging {archive.name} with the options chosen ({item_index} of {len(items)})…")
                             log_install_phase(f"BEGIN package {archive.name}")
-                            tidy_env = os.environ.copy()
+                            tidy_env = stage_environment()
                             tidy_env["MWMANAGER_SOURCE_ARCHIVE"] = str(archive.resolve())
                             tidy_env["MWMANAGER_REUSE_FOMOD"] = "1"        # the answers given in phase A
                             tidy_env["MWMANAGER_PLUGIN_NAME"] = short_package_name(archive)
@@ -3761,7 +3830,25 @@ class ManagerGUI(tk.Tk):
                     processed += 1
                 if not deploy_batch():
                     return {"processed": processed, "stopped": True, "staging": str(staging_root)}
-            return {"processed": processed, "stopped": False, "staging": str(staging_root)}
+            if deferred:
+                staged = list(deferred.items())
+                deferred.clear()
+                for start in range(0, len(staged), batch_size):
+                    for package, (label, item, _reason) in staged[start:start + batch_size]:
+                        pending.append((package, label))
+                        pending_items[str(package)] = item
+                    if not deploy_batch():
+                        return {"processed": processed, "stopped": True, "staging": str(staging_root)}
+            full_validated = committed > 0 and then is None and (automatic or processed > batch_size)
+            if full_validated:
+                progress("Archive queue deployed. Running --full and checking cell conflicts…")
+                run_install_check(progress, "full")
+            elif processed and then is None and needs_manual_check and not ready_items:
+                progress("Standalone batch deployed. Running --all and checking cell conflicts…")
+                run_install_check(progress, "all")
+            return {"processed": processed, "stopped": False, "staging": str(staging_root),
+                    "full_validated": full_validated, "committed": committed,
+                    "held": [f"{label}: {reason}" for label, _, reason in deferred.values()]}
 
         def sync_activation():
             if activated:
@@ -3818,12 +3905,27 @@ class ManagerGUI(tk.Tk):
                     "No files from this batch were deployed. Inspect the staging folder before starting another deployment.",
                     parent=self)
                 return
-            self.refresh()
-            self.gui_state["generated_signature"] = None
+            if result.get("full_validated") and not self.load_order_dirty:
+                self.order = read_order()
+                self.active_names = {name.casefold() for name in self.order}
+                self.gui_state["game_dir"] = str(game_dir.resolve())
+                self.gui_state["known_plugins"] = plugins_in_data(data_dir)
+                self.gui_state["generated_signature"] = self._current_generation_signature()
+                import td_translation
+                td_translation.clear_rebuild(APP_DIR)
+            else:
+                self.gui_state["generated_signature"] = None
             write_gui_state(self.gui_state)
+            self.refresh()
             self._update_action_buttons()
-            self.status.set(f"Deployed {result['processed']} archive(s). Generate Patches reflects the updated plugin set.")
-            messagebox.showinfo("Plugins deployed", f"Processed {result['processed']} archive(s) in batches of 15 mods.", parent=self)
+            status = "Full patch generation completed." if result.get("full_validated") else "Review Generate Patches."
+            count = result.get("committed", result["processed"])
+            self.status.set(f"Deployed {count} archive(s). {status}")
+            held = result.get("held") or []
+            summary = f"Deployed {count} archive(s) in batches of 15 mods."
+            if held:
+                summary += f"\n\n{len(held)} archive(s) held in staging:\n" + "\n".join(held)
+            messagebox.showinfo("Plugin deployment", summary, parent=self)
             lua_conflicts = annotate_lua_conflicts(APP_DIR, game_dir)
             if lua_conflicts:
                 lines = [item["message"] for item in lua_conflicts if item.get("message")]
