@@ -16,6 +16,7 @@ local INTRUDER_CONFIG = "Syanide.Intruder.config"
 
 local added = nil   -- the cell id we put on Intruder's blacklist, nil when none
 local active = false
+local noted = nil    -- the cell and key last logged: check runs on every menu close, the line once
 
 local function log(fmt, ...) logInfo("[mwpluginpatches] " .. fmt, ...) end
 
@@ -46,9 +47,11 @@ function this.check()
     local cell = tes3.player and tes3.getPlayerCell()
     if not (c and cell and cell.isInterior) or c.blacklist[cell.id] then return end   -- the player's own entry wins
     local key = this.holdsKeyFor(cell)
-    if not key then return end
+    if not key then noted = nil return end
     c.blacklist[cell.id] = "mwpluginpatches"
     added = cell.id
+    if noted == cell.id .. "|" .. key.id then return end
+    noted = cell.id .. "|" .. key.id
     log("Intruder: you hold %s, a key to %s, so you are not a trespasser there.", key.name ~= "" and key.name or key.id,
         cell.id)
 end

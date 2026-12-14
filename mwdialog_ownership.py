@@ -121,3 +121,31 @@ def unowned_added_verdicts(base_owners, added, placements, npc_class, dead=()):
             continue
         out.append((key, top, refs))
     return out
+
+
+NEAREST_REACH = 384.0         # game units (~5.5 m): farther than this from every official thing, nothing is copied
+
+
+def nearest_owner_verdicts(base_things, added, placements, npc_class, dead=(), reach=NEAREST_REACH):
+    """Objects a mod added with no owner to an official interior the official master mostly owns, but not through
+    one person (a temple shared by its priests, a guild hall owned by the faction): each takes the owner of the
+    nearest official takeable thing, when that thing is owned and within reach. [(cell key, ref, owner)]
+    base_things: cell key -> [((x, y, z), owner)], owner None, ("npc", id) or ("faction", id, rank);
+    added: cell key -> [(ref, (x, y, z))]."""
+    living = {(key, npc) for key, npc in placements if npc not in dead}
+    out = []
+    for key, refs in sorted(added.items(), key=repr):
+        things = base_things.get(key, [])
+        owned = sum(1 for _p, o in things if o)
+        if key[0] != "i" or len(things) < 10 or owned < len(things) * 0.75:
+            continue
+        for ref, (x, y, z) in refs:
+            d2, owner = min(((((px - x) ** 2 + (py - y) ** 2 + (pz - z) ** 2), o) for (px, py, pz), o in things),
+                            key=lambda t: t[0])
+            if owner is None or d2 > reach * reach:
+                continue                    # nearest is public, or nothing official is close
+            if owner[0] == "npc" and ("guard" in owner[1] or "guard" in npc_class.get(owner[1], "")
+                                      or (key, owner[1]) not in living):
+                continue
+            out.append((key, ref, owner))
+    return out

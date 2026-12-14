@@ -2075,11 +2075,24 @@ def openmw_scripts(mod_dir, entries):
     return found
 
 
+def deployed_by_vortex(staging, game_dir=None):
+    """The mod folders Vortex's deployment manifest (Data Files\\vortex.deployment.json) lists as deployed from
+    this staging folder, or None when there is no readable manifest for it."""
+    try:
+        with open(os.path.join(game_dir or HERE, "Data Files", "vortex.deployment.json"), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    same = os.path.normcase(os.path.normpath(d.get("stagingPath") or "")) == os.path.normcase(os.path.normpath(staging))
+    return {e.get("source") for e in d.get("files") or () if e.get("source")} if same else None
+
+
 def review(staging, moves, assume_keep=False):
     """Mods with an .omwaddon, no .esp/.esm and OpenMW scripts don't work in Morrowind. Show each, let you look,
     and delete it if you want: it goes to deleted_dir(staging) (beside the staging folder), so it can come back.
     Returns the moves without those of deleted mods, and the deletions (journaled like moves)."""
     gone = []
+    deployed = deployed_by_vortex(staging) if REVIEW else None
     for mod_dir, (addons, scripts) in sorted(REVIEW.items()):
         name = os.path.basename(mod_dir)
         print("\n" + "!" * 70)
@@ -2089,6 +2102,11 @@ def review(staging, moves, assume_keep=False):
         print("  OpenMW scripts:")
         print(MT.bullets(scripts, indent="  "))
         print("  It needs OpenMW's Lua scripting, so in Morrowind it would do little or nothing (or break).")
+        if deployed is not None and name in deployed:   # moving it would leave Vortex's links to it in Data Files
+            print("  Kept: Vortex still has it deployed. Remove it in Vortex (or purge) first.")
+            continue
+        if deployed is None and any(os.path.exists(os.path.join(mod_dir, v)) for v in VORTEX_FILES):
+            print("  Vortex manages it and its deployment can't be checked: remove it in Vortex rather than here.")
         if assume_keep or not sys.stdin.isatty():
             print("  Kept (not asked: --yes). Remove it in Vortex if you don't want it.")
             continue
@@ -2312,9 +2330,11 @@ def _write_list(j, path, progress, i):
         progress.append(i)
 
 
-def apply(moves, staging, progress=None, head_extra=None):
+def apply(moves, staging, progress=None, head_extra=None, renamed=None):
     """Make the moves, journaling each. progress (a list) gets the index of every move done, as it is done,
-    so an interrupted run knows what is left. Returns the moves that failed."""
+    so an interrupted run knows what is left. renamed (a list) gets only the indexes of moves that renamed
+    a file or folder: empty-folder removals and max_path_too_long.txt lists change no asset, so they don't
+    make the asset check scan a mod again. Returns the moves that failed."""
     done, failed = 0, []
     head = {"run": time.strftime("%Y-%m-%d %H:%M:%S"), "staging": staging}
     head.update(head_extra or {})
@@ -2345,6 +2365,8 @@ def apply(moves, staging, progress=None, head_extra=None):
                 done += 1
                 if progress is not None:
                     progress.append(i)
+                if renamed is not None:
+                    renamed.append(i)
                 if NO_DIFFUSE_WARNING in why:
                     print(f"  WARNING: moved {src} -> {dst}: {NO_DIFFUSE_WARNING}")
             except OSError as e:
@@ -2891,6 +2913,31 @@ def _repair_candidates(root, fixes, lp_plan, lpm=None, data_dir=None):
     return out
 
 
+def _linked_names(paths, files):
+    """The other names under the mod folder (files: _tree_state's) that are hard links to one of paths (Vortex's
+    packages can link one file into both the payload and Extras): a repair in place changes them too, so their
+    originals must be kept as well."""
+    ids = set()
+    for p in paths:
+        try:
+            st = os.stat(_xp(p))
+        except OSError:
+            continue
+        if st.st_nlink > 1:
+            ids.add((st.st_dev, st.st_ino))
+    if not ids:
+        return set()
+    out = set()
+    for p, _size, _mt in files.values():
+        try:
+            st = os.stat(_xp(p))
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) in ids:
+            out.add(p)
+    return out
+
+
 class AssetJournal:
     """Keeps, for --undo, the original of every file one mod's asset repairs change (see above). Inactive (does
     nothing) without a run folder for the originals (args._audit, set by --apply)."""
@@ -2922,6 +2969,7 @@ class AssetJournal:
             return None
         root = os.path.abspath(root)
         files, dirs = _tree_state(root)
+        candidates = set(candidates) | _linked_names(candidates, files)
         bdir = os.path.join(self.audit, ASSET_BACKUP_DIR, folder)
         recs, kept = [], {}
         for p in sorted(candidates):
@@ -3225,6 +3273,9 @@ def lua_check(args):
         print("  MWSE core in Data Files: not checked here; --apply re-applies its patches (luafix --core-only) "
               "whenever mwse-version.txt changes")
     n_ok = sum(1 for _d, r in reps for e in r.files.values() if e.get("patch") and e["patch"]["ok"])
+    # at --lua-level high, medium-confidence repairs are planned but not patched: count them so the summary says so
+    n_medium = 0 if getattr(args, "lua_level", "high") != "high" else sum(
+        1 for _d, r in reps for e in r.files.values() if any(f["conf"] == "medium" for f in e.get("findings", ())))
     print("\n".join(out[:300]))
     if len(out) > 300:
         print(f"    ... ({len(out) - 300} more lines in {PLAN})")
@@ -3240,7 +3291,7 @@ def lua_check(args):
         merged.files.update(rep.files)
     print(f"  {n_ok} Lua file(s) to patch" + ("" if args.apply else " (run with --apply)"))
     return {"reps": reps, "merged": merged, "body": "\n".join(out + lf.summary_lines(total)), "n_ok": n_ok,
-            "checker": checker, "done": [], "lf": lf}
+            "n_medium": n_medium, "checker": checker, "done": [], "lf": lf}
 
 
 def lua_pending(lres):
@@ -4474,6 +4525,8 @@ def summary_lines(args, moves, lres, ares, done=None):
         rows.append(("OpenMW mods to convert" if plan else "OpenMW mods converted", len(conv)))
     if REVIEW:
         rows.append(("Mods that need a look", len(REVIEW)))
+    if plan and lres and lres.get("n_medium"):
+        rows.append(("Lua scripts with medium fixes", lres["n_medium"]))
     w = max(len(k) for k, _n in rows)
     return ["", f"vortex_tidy summary ({'plan' if plan else 'done'}):"] + [f"  {k + ':':<{w + 1}} {n:>6,}"
                                                                           for k, n in rows]
@@ -4492,6 +4545,9 @@ def plan_main(args):
         print("\nNothing changed. Review the plan, run again with --apply, then Deploy in Vortex.")
     else:
         print("\nNothing to fix.")
+    if lres and lres.get("n_medium"):
+        print(f"{lres['n_medium']} Lua script(s) have medium-confidence repairs, not patched at the default level: "
+              f"run again with --lua-level medium to include them (listed in the plan).")
     return 0
 
 
@@ -4544,7 +4600,7 @@ def apply_main(args):
     args._audit = audit                               # asset repairs keep their originals in <audit>\\assets
     sec = PF.sections(reviewed)
     keep = {k: v for k, v in sec.items() if k not in parts and PF.has_any_actions(v)}   # not enacted: stays
-    st = {"moves": [], "progress": [], "lua": lres, "assets": ares, "keep": keep, "started": False,
+    st = {"moves": [], "progress": [], "renamed": [], "lua": lres, "assets": ares, "keep": keep, "started": False,
           "finished": False, "text": text, "convert": [], "convert_left": []}
     if not args.lua_only:
         moves, gone = review(args.staging, moves, assume_keep=args.yes)
@@ -4564,9 +4620,10 @@ def apply_main(args):
     try:
         st["started"] = True
         if st["moves"]:
-            apply(st["moves"], args.staging, st["progress"], args._journal_extra)
+            apply(st["moves"], args.staging, st["progress"], args._journal_extra, st["renamed"])
         lua_apply(args, lres)
-        moved_mods = {os.path.relpath(st["moves"][i][0], args.staging).split(os.sep)[0] for i in st["progress"]}
+        # only mods whose files a move really renamed are scanned again (issue 7: a no-op rescanned all of TD)
+        moved_mods = {os.path.relpath(st["moves"][i][0], args.staging).split(os.sep)[0] for i in st["renamed"]}
         assets_apply(args, ares, moved_mods)
         if st["convert"]:                            # last: it lays those mods out itself
             st["convert_left"] = convert_apply(args.staging, st["convert"], CONVERTER["mode"],

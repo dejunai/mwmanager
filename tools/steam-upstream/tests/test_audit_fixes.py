@@ -167,14 +167,16 @@ def test_an_updated_asset_is_kept_and_our_own_repair_is_not(tmp_path):
     mod = tmp_path / "staging" / "Some Mod"
     (mod / "Sound").mkdir(parents=True)
     f = mod / "Sound" / "a.mp3"
-    job = [("snd", str(f), os.path.join("Sound", "a.mp3"), {"strip": 4})]
-    f.write_bytes(b"AAAABBBBold sound")
+    tag = b"ID3\x03\x00\x00\x00\x00\x00\x00"
+    frame = b"\xff\xfb\x90\x00" + b"\x00" * 413                         # MPEG-1 layer 3, 128 kbps, 44.1 kHz
+    job = [("snd", str(f), os.path.join("Sound", "a.mp3"), {"strip": len(tag)})]
+    f.write_bytes(tag + frame * 2)
     ah.apply_folder(str(mod), job, m, str(tmp_path), "Some Mod")
     ah.apply_folder(str(mod), job, m, str(tmp_path), "Some Mod")
     assert len(list((mod / "Off").rglob("*.mp3"))) == 1
-    f.write_bytes(b"TAG2the updated sound")
+    f.write_bytes(tag + frame * 3)
     ah.apply_folder(str(mod), job, m, str(tmp_path), "Some Mod")
-    assert kept(mod, b"TAG2the updated sound")
+    assert kept(mod, tag + frame * 3)
 
 
 def test_a_backup_that_cannot_be_made_stops_the_write(tmp_path, monkeypatch):
@@ -544,3 +546,28 @@ assert((got.sword or 0) == 1 - RECEIPT, "swords: " .. tostring(got.sword))
 assert(got.ring == 1, "rings: " .. tostring(got.ring))
 assert(movedData == itemData, "stray chest itemData was lost")
 """.replace("RECEIPT", str(receipt)))
+
+
+def test_an_ascii_collision_with_different_content_keeps_both(tmp_path):
+    # open issue 9: Tamriel Rebuilt ships accented and ASCII voice folders with different audio
+    root = tmp_path / "Mod"
+    old, new = os.path.join("Sound", "Vo", "Nórd"), os.path.join("Sound", "Vo", "Nord")
+    for folder, data in ((old, b"accented take"), (new, b"ascii take")):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "line.mp3").write_bytes(data)
+    said = []
+    ah.rename_ascii(str(root), str(root / old), old, new, said.append)
+    assert (root / old / "line.mp3").read_bytes() == b"accented take"
+    assert (root / new / "line.mp3").read_bytes() == b"ascii take"
+    assert not (root / "Off").exists() and any("different content" in s and "line.mp3" in s for s in said)
+
+
+def test_an_ascii_collision_with_the_same_content_is_still_deduplicated(tmp_path):
+    root = tmp_path / "Mod"
+    old, new = os.path.join("Sound", "Vo", "Nórd"), os.path.join("Sound", "Vo", "Nord")
+    for folder in (old, new):
+        (root / folder).mkdir(parents=True)
+        (root / folder / "line.mp3").write_bytes(b"same take")
+    ah.rename_ascii(str(root), str(root / old), old, new, lambda _t: None)
+    assert not (root / old).exists() and (root / new / "line.mp3").read_bytes() == b"same take"
+    assert list((root / "Off").rglob("line.mp3"))

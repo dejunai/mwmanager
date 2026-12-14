@@ -291,5 +291,6 @@ def test_moved_land_choice_disables_the_family_and_refreshes_output(tmp_path, mo
     assert "also set aside: Aware.esp" in out
     assert m.read_load_order(args) == ["Master.esm", "People.esp"]
     assert set(m.read_disabled(str(tmp_path))) == {"Mover.esp", "Aware.esp"}
-    assert len(writes) == 4
+    # during --full only the stranded list is written now (the last --fix writes the rest), on the new order
+    assert [name for name, _order in writes] == ["write_stranded_data"]
     assert all([n.lower() for n in order] == ["master.esm", "people.esp"] for _name, order in writes)

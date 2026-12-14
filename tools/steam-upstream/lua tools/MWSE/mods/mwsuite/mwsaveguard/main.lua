@@ -553,7 +553,9 @@ local function checkSaveReached()
 	else
 		renamers = "no, a handler above priority 0 stopped it first, so nothing renamed it"
 	end
-	mwse.log("[mwsaveguard] Save '%s' was swallowed by another mod: a save handler blocked it before the engine "
+	mwse.log("[mwsaveguard] ERROR: save '%s' was blocked by another mod before the game wrote it. "
+		.. "Details and the save handler list: Data Files\\MWSE\\logs\\mwsuite.log", asked)
+	logInfo("[mwsaveguard] Save '%s' was swallowed by another mod: a save handler blocked it before the engine "
 		.. "wrote it, and saving gave no message. Renamers reached: %s. Save handlers, highest priority first: %s",
 		asked, renamers,
 		#handlers > 0 and table.concat(handlers, "; ") or "(MWSE's event table could not be read)")

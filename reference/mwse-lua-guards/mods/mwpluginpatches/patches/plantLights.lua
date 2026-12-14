@@ -105,20 +105,15 @@ local function picked(ref)
 end
 
 -- false when something wasn't there to light yet (the light's node, a plant's scene node)
-function this.dim(light, why)
+function this.dim(light)
     local plants = plantsOf[light]
     local node = light.light
-    if not (plants and node) then
-        -- diagnostic (2026-12-05: the glow didn't fade in game): a light we can't change says so
-        if why then log("Plant lights: %s %s: no light node to dim", why, tostring(light.id)) end
-        return false
-    end
+    if not (plants and node) then return false end
     local left, complete = 0, true
     for _, p in ipairs(plants) do
         if not picked(p) then left = left + 1 end
     end
     if baseDimmer[light] == nil then baseDimmer[light] = node.dimmer end
-    local before = node.dimmer
     if perPlant[light] then
         node.dimmer = 0
         for _, p in ipairs(plants) do
@@ -126,10 +121,6 @@ function this.dim(light, why)
         end
     else
         node.dimmer = baseDimmer[light] * left / #plants
-    end
-    if why then
-        log("Plant lights: %s %s: %d of %d plants left, dimmer %.2f -> %.2f (radius %s)", why, tostring(light.id), left, #plants,
-            before, node.dimmer, tostring(light.object.radius))
     end
     return complete
 end
@@ -269,15 +260,13 @@ function this.rebuild()
     -- lit plants per cell: an exterior's plants, and a quiet interior's, carry their own lights
     local count = {}
     for h in pairs(lightsOf) do count[cellOf[h]] = (count[cellOf[h]] or 0) + 1 end
-    local paired, plants, quiet, incomplete = 0, 0, 0, false
+    local incomplete = false
     for l in pairs(plantsOf) do
         local cell = cellOf[l]
         if cell.isInterior == false or (count[cell] or 0) <= this.PLANT_LIMIT then
             perPlant[l] = true
-            quiet = quiet + 1
         end
         if this.dim(l) == false then incomplete = true end
-        paired, plants = paired + 1, plants + #plantsOf[l]
     end
     for p in pairs(lit) do                          -- lit before, not wanted now (cell left, plant picked, no longer paired)
         if not wanted[p] then
@@ -286,12 +275,6 @@ function this.rebuild()
         end
     end
     if incomplete then this.retry(1) end
-    if not this.pairingLogged then                 -- the same line on every cell change fills the log: once a session
-        this.pairingLogged = true
-        log("Plant lights: %d cluster light(s) and %d herb(s) in the loaded cells; %d light(s) paired with %d plant(s); "
-            .. "%d in exteriors and quiet interiors give each plant its own light (further pairings are not logged)",
-            #lights, #herbs, paired, plants, quiet)
-    end
 end
 
 -- a rest or wait: the pairing of the loaded cells has not changed (it is rebuilt when the cells do), only which
@@ -326,7 +309,7 @@ function this.retry(try)
 end
 
 function this.onPicked(e)
-    for _, l in ipairs(lightsOf[e.reference] or {}) do this.dim(l, "picked " .. tostring(e.reference.id) .. ":") end
+    for _, l in ipairs(lightsOf[e.reference] or {}) do this.dim(l) end
 end
 
 -- GH picks on activate (and blocks it): look again once its state is set

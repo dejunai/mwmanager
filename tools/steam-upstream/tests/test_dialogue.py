@@ -181,6 +181,20 @@ def test_local_on_an_undeclared_variable_can_never_pass(tmp_path):
     assert fix_for(r, "not declared in speaker's script 'talkerscript'")[2] == ("delete",)
 
 
+def test_missing_local_names_winning_script_plugin_without_changing_the_fix_key(tmp_path):
+    _w, r = load(tmp_path,
+                 ("Actor.esp", [npc("talker", "talkerscript"), script("talkerscript", ["oldvar"])]),
+                 ("Dialogue.esp", [dial("foo"),
+                                   info("1", actor="talker", conds=[(cond(0, "3", "0", "oldvar"), 1)]),
+                                   info("2", prev="1", actor="talker", conds=[(cond(0, "C", "0", "oldvar"), 1)])]),
+                 ("Override.esp", [script("talkerscript", ["newvar"])]))
+    findings = issues(r, "not declared in speaker's script")
+    assert {finding[0] for finding in findings} == {"INFO", "ERROR"}
+    assert all(finding[4].endswith("(script supplied by Override.esp)") for finding in findings)
+    fix = fix_for(r, "not declared in speaker's script")
+    assert fix[4] == "[foo] 1: Local condition on 'oldvar', which is not declared in speaker's script 'talkerscript'"
+
+
 def test_not_local_on_an_undeclared_variable_is_only_info(tmp_path):
     _w, r = local_world(tmp_path, "C", "othervar")
     hit = issues(r, "not declared in speaker's script")
@@ -336,3 +350,159 @@ def test_load_order_past_the_plugin_limit_is_reported(tmp_path):
     r2 = m.Report()
     m.resolve(types.SimpleNamespace(data_dir=str(data), plugins=names[:m.PLUGIN_LIMIT], openmw_cfg=None), r2)
     assert not r2.issues
+
+
+# ---------------------------------------------------------------- responses another plugin's response hides
+
+ULVIL = [npc("ulvil"), rec("CELL", sub("NAME", z("Town, Home")) + sub("DATA", struct.pack("<Iii", 1, 0, 0))
+                           + sub("FRMR", struct.pack("<I", 1)) + sub("NAME", z("ulvil"))
+                           + sub("DATA", struct.pack("<6f", 0, 0, 0, 0, 0, 0)))]
+
+def test_a_looser_response_from_another_plugin_above_hides_the_one_below(tmp_path):
+    # a.esp: "proposal" for Ulvil only; b.esp adds a line for everyone, placed first: Ulvil's is never shown
+    _w, r = load(tmp_path, ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", text="Mine."),
+                                      info("2", prev="1", disp=50, text="Mine too.")]),
+                 ("b.esp", [dial("proposal"), info("9", text="Anyone's.")]))
+    hidden = issues(r, "never shown")
+    assert sorted(i[3] for i in hidden) == ["1", "2"] and all("'9' from b.esp" in i[4] for i in hidden)
+
+
+def test_a_stricter_response_above_or_one_plugin_ordering_its_own_lines_is_fine(tmp_path):
+    # b.esp's line, placed first, needs disposition 80: stricter than a.esp's, so it hides nothing; a.esp's own
+    # catch-all below its specific line is that plugin's choice
+    _w, r = load(tmp_path, ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil"), info("2", prev="1")]),
+                 ("b.esp", [dial("proposal"), info("9", disp=80)]))
+    assert not issues(r, "never shown")
+
+
+def test_a_line_placed_below_a_catch_all_is_hidden(tmp_path):
+    _w, r = load(tmp_path, ("a.esp", ULVIL + [dial("proposal"), info("1")]),
+                 ("b.esp", [dial("proposal"), info("9", prev="1", actor="ulvil")]))
+    assert [i[3] for i in issues(r, "never shown")] == ["9"]
+
+
+def test_a_marker_line_for_an_actor_placed_nowhere_hides_nothing(tmp_path):
+    # TR/Sky/Cyr section markers ("BEGIN CYRODIIL GREETING 7") filter on "dialog placeholder", which is never placed
+    _w, r = load(tmp_path, ("a.esp", [dial("rumors"), info("1", actor="dialog placeholder", text="BEGIN")]),
+                 ("b.esp", [dial("rumors"), info("9", prev="1", actor="dialog placeholder", text="BEGIN 2")]))
+    assert not issues(r, "never shown")
+
+
+def _patched_world(tmp_path, files, entries):
+    import mwdialog_multipatch as MP
+    from mwdialog_patchfile import write_patch
+    mp = tmp_path / MP.MULTI_PATCH_NAME
+    write_patch(str(mp), entries, [], [], backup=False)
+    report = m.Report()
+    world = m.World(report)
+    for n in files + [MP.MULTI_PATCH_NAME]:
+        world.load_plugin(str(tmp_path / n), n)
+    world.check(None)
+    return world, report, [(n, str(tmp_path / n)) for n in files + [MP.MULTI_PATCH_NAME]]
+
+
+def test_the_multipatch_moves_a_catch_all_below_the_lines_it_hid_and_keeps_the_move_on_a_rebuild(tmp_path):
+    import mwdialog_multipatch as MP
+    a = ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", text="Mine."),
+                           info("2", prev="1", actor="ulvil", disp=50, text="Mine too.")])
+    b = ("b.esp", [dial("proposal"), info("9", text="Anyone's.")])
+    w, _r = load(tmp_path, a, b)
+    plugins = [(n, str(tmp_path / n)) for n in ("a.esp", "b.esp")]
+    entries = []
+    notes = MP.hidden_line_moves(w, plugins, entries)
+    new = MP.moved_id("proposal", "9")
+    assert len(entries) == 2 and f"'9' (b.esp) moved below '2' as '{new}'" in notes[0]
+    world, report, plugins = _patched_world(tmp_path, ["a.esp", "b.esp"], entries)
+    t = world.topics["proposal"]
+    # the game keeps a response it already has in place: 9 is deleted and comes back under a new id after 2
+    assert world._merged_order(t) == ["1", "2", new] and not issues(report, "never shown")
+    again = []
+    MP.hidden_line_moves(world, plugins, again)
+    assert [m.cstr(m.first_sub(r[16:], b"INAM")) for _d, r in again] == ["9", new]
+
+
+def test_a_response_linked_after_a_moved_one_is_re_linked_to_the_one_before_it(tmp_path):
+    import mwdialog_multipatch as MP
+    # c.esp's 5 names b.esp's catch-all 9 as its previous; the Multipatch deletes 9 to move it, so 5 is saved again
+    # linked to what is above 9 (nothing: the top), where the game already has it
+    a = ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", text="Mine."),
+                           info("2", prev="1", actor="ulvil", disp=50, text="Mine too.")])
+    b = ("b.esp", [dial("proposal"), info("9", text="Anyone's.")])
+    c = ("c.esp", [dial("proposal"), info("5", prev="9", actor="ulvil", disp=60, text="Mine as well.")])
+    w, _r = load(tmp_path, a, b, c)
+    names = ["a.esp", "b.esp", "c.esp"]
+    entries = []
+    notes = MP.hidden_line_moves(w, [(n, str(tmp_path / n)) for n in names], entries)
+    assert any("'5' (c.esp) re-linked to ''" in n for n in notes)
+    world, report, _p = _patched_world(tmp_path, names, entries)
+    t = world.topics["proposal"]
+    assert not issues(report, "which has been deleted")
+    assert world._merged_order(t)[:3] == ["5", "1", "2"] and MP.moved_id("proposal", "9") in world._merged_order(t)
+
+
+def test_the_game_changes_a_response_where_it_stands_and_puts_one_with_an_unknown_previous_last(tmp_path):
+    w, _r = load(tmp_path, ("a.esp", [dial("t"), info("1"), info("2", prev="1"), info("3", prev="2")]),
+                 ("b.esp", [dial("t"), info("1", prev="3"), info("7", prev="8"), info("8", prev="2")]))
+    assert w._merged_order(w.topics["t"]) == ["1", "2", "8", "3", "7"]
+
+
+def test_a_response_re_linked_after_the_plugins_own_new_line_is_moved_there(tmp_path):
+    import mwdialog_multipatch as MP
+    # Improved Inns Expanded's bed question: a vanilla answer (1) re-written into the question and linked below
+    # the plugin's new answers (5, 6); the game leaves it on top, so every answer loops back to it
+    a = ("a.esp", ULVIL + [dial("beds"), info("1", actor="ulvil", text="Very good."),
+                           info("2", prev="1", actor="ulvil", disp=50)])
+    b = ("b.esp", [dial("beds"), info("5", prev="2", text="Answer."), info("6", prev="5", text="Answer 2."),
+                   info("1", prev="6", actor="ulvil", text="How many days?")])
+    w, _r = load(tmp_path, a, b)
+    assert w._merged_order(w.topics["beds"]) == ["1", "2", "5", "6"]
+    entries = []
+    MP.hidden_line_moves(w, [(n, str(tmp_path / n)) for n in ("a.esp", "b.esp")], entries)
+    world, _report, _p = _patched_world(tmp_path, ["a.esp", "b.esp"], entries)
+    assert world._merged_order(world.topics["beds"]) == ["2", "5", "6", MP.moved_id("beds", "1")]
+
+
+def test_a_catch_all_is_not_moved_past_a_line_it_never_beat(tmp_path):
+    # 9 (b.esp, needs global G == 1) hides Ulvil's 1, which needs the same; c.esp's 5 sits between them and doesn't
+    # need G: 9 never beat 5 everywhere, so moving 9 below it would change who answers - 9 stays
+    g = cond("0", "2", "0", "G")
+    _w, r = load(tmp_path, ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", conds=[(g, 1)])]),
+                 ("c.esp", [dial("proposal"), info("5", actor="ulvil", disp=20)]),
+                 ("b.esp", [dial("proposal"), info("9", conds=[(g, 1)])]))
+    assert [i[3] for i in issues(r, "never shown")] == ["1"]
+    assert _w.hidden_moves == []
+
+
+def _shared_x(tmp_path):
+    """Master.esm and Mod.esp both have response X (Mod overrides it); Mod's own A links to it. A later plugin
+    deletes Master's B, the response after X; Mod's script override drops the variable X's Local condition uses."""
+    c = [(cond(0, "3", "0", "v"), 1)]
+    w, r = load(tmp_path,
+                ("Master.esm", [npc("talker", "s"), script("s", ["v"]), dial("foo"), info("A", nxt="X"),
+                                info("X", prev="A", nxt="B", actor="talker", conds=c), info("B", prev="X")]),
+                ("Mod.esp", [script("s", ["w"]), dial("foo"), info("A", nxt="X", text="Mine."),
+                             info("X", prev="A", nxt="B", actor="talker", conds=c, text="Mine too.")]),
+                ("Later.esp", [dial("foo"), info("B", prev="X", deleted=True)]))
+    return w, r, w.topics["foo"].infos["x"]
+
+
+def test_a_refused_delete_of_a_shared_response_leaves_it_and_its_links_alone(tmp_path):
+    w, _r, x = _shared_x(tmp_path)
+    path = str(tmp_path / "Mod.esp")
+    before = open(path, "rb").read()
+    log = []
+    assert m.apply_plan(path, "Mod.esp", {x.off: [(("delete",), "deleted response", "bad Local")]}, w, log,
+                        backup=False) == 0
+    assert open(path, "rb").read() == before          # A's NNAM still points at X: nothing re-linked past it
+    assert [d for _p, _m, d in log] == ["left in place, not deleted: other plugins have this response too, and "
+                                        "deleting it can freeze the game's response list (it still can never play)"]
+
+
+def test_the_gate_counts_a_delete_the_writer_refuses_as_unresolved(tmp_path):
+    w, r, x = _shared_x(tmp_path)
+    issue = "Local condition on 'v', which is not declared in speaker's script 's'"
+    r.add("ERROR", "Mod.esp", "foo", "X", issue, fix=(x.off, ("delete",), "deleted response"))
+    args = types.SimpleNamespace(data_dir=str(tmp_path))
+    plugins = [(n, str(tmp_path / n)) for n in ("Master.esm", "Mod.esp", "Later.esp")]
+    rows = m._classify_errors(args, (r, w, plugins))[3]
+    assert [route for i, route in rows if i[4] == issue] == [None]

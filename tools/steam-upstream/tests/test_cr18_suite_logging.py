@@ -201,6 +201,8 @@ mwse = { loadConfig = function(_, d) local c = {} for k, v in pairs(d) do c[k] =
                                      c.logToMWSE = true return c end,
          saveConfig = function(name, c) saved[#saved + 1] = c end,
          log = function(fmt, ...) logged[#logged + 1] = string.format(fmt, ...) end, mcm = stub() }
+suitelogged = {}
+package.loaded["suitelog"] = { info = function(fmt, ...) suitelogged[#suitelogged + 1] = string.format(fmt, ...) end }
 local none = { player = true, dataHandler = true, mobilePlayer = true }
 tes3 = setmetatable({}, { __index = function(_, k) if none[k] then return nil end return stub() end })
 tes3ui = { menuMode = function() return false end }
@@ -229,8 +231,12 @@ event.trigger("save", { filename = "quiksave", name = "Quicksave" })
 assert(frameTimers[1] and frameTimers[1].kind == timer.real, "checked on a real-time frame (menus pause simulate)")
 nextFrame()
 local hit
-for _, l in ipairs(logged) do if l:find("swallowed by another mod") then hit = l end end
+for _, l in ipairs(suitelogged) do if l:find("swallowed by another mod") then hit = l end end
 assert(hit and hit:find("abot\\WBSR\\main.lua:1 (priority 9147)", 1, true), tostring(hit))
+local short
+for _, l in ipairs(logged) do assert(not l:find("priority", 1, true), "no handler list in MWSE.log: " .. l)
+  if l:find("blocked by another mod", 1, true) then short = l end end
+assert(short and short:find("MWSE\\logs\\mwsuite.log", 1, true), "MWSE.log names the error and points to mwsuite.log")
 print("OK")
 ''')
     assert "Save swallowed by another mod" in own_log(tmp_path, "mwsaveguard.log")

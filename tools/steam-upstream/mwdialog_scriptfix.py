@@ -435,6 +435,76 @@ def elseif_open(text):
     return new, len(fixed)
 
 
+# if (0x0106), elseif (0x0108), while (0x010E): opcode, jump byte, expression length byte, then the expression:
+# the left side in RPN, the comparison, the right side in RPN
+COND_OPS = (b"\x06\x01", b"\x08\x01", b"\x0e\x01")
+COMPARE = {b"==", b"!=", b">=", b"<=", b">", b"<"}
+ARITH = {b"+", b"-", b"*", b"/"}
+
+
+def _expr_tokens(e):
+    """Tokens of a compiled expression made only of locals, globals, numbers and operators; None for anything
+    else (a function call, a reference, a string): those are never judged."""
+    out, i = [], 0
+    while i < len(e):
+        c = e[i:i + 1]
+        if c == b" ":
+            i += 1
+        elif c in (b"s", b"l", b"f") and i + 3 <= len(e):
+            out.append(e[i:i + 3])
+            i += 3
+        elif c == b"G" and i + 2 <= len(e) and i + 2 + e[i + 1] <= len(e):
+            out.append(e[i:i + 2 + e[i + 1]])
+            i += 2 + e[i + 1]
+        else:
+            m = re.match(rb"(==|!=|>=|<=|[<>+*/]|-?[0-9.]+|-)(?= |$)", e[i:])
+            if not m:
+                return None
+            out.append(m.group(1))
+            i += len(m.group(1))
+    return out
+
+
+def _rpn_ok(tokens):
+    depth = 0
+    for tk in tokens:
+        if tk == b"-" and depth == 1:      # `- 1` compiles as `1 -`: a negation, not a subtraction short a value
+            continue
+        depth = depth - 1 if tk in ARITH else depth + 1
+        if depth < 1:
+            return False
+    return depth == 1
+
+
+def miscompiled_spans(code):
+    """[(start, end)] of if/elseif/while expressions in compiled script code whose RPN doesn't reduce to one value
+    on each side of the comparison (the Construction Set compiles `a + b + c >= 3` as `a b + c >= 3 +`: the game
+    reports "Left eval" / "Right eval" and the condition never works)."""
+    spans = []
+    for op in COND_OPS:
+        i = code.find(op)
+        while i >= 0:
+            start = i + 4
+            if start <= len(code) and code[start:start + 1] == b" ":
+                n = code[i + 3]
+                toks = _expr_tokens(code[start:start + n]) if start + n <= len(code) else None
+                cmp = [k for k, tk in enumerate(toks or ()) if tk in COMPARE]
+                if toks and len(cmp) == 1 and not (_rpn_ok(toks[:cmp[0]]) and _rpn_ok(toks[cmp[0] + 1:])):
+                    spans.append((start, start + n))
+            i = code.find(op, i + 1)
+    return sorted(spans)
+
+
+def only_spans_differ(shipped, compiled, spans):
+    """The recompiled code is the shipped code with only those expressions changed (same length, the same tokens
+    reordered): the source is the one it was compiled from, and nothing else moves."""
+    if len(shipped) != len(compiled):
+        return False
+    inside = lambda k: any(a <= k < b for a, b in spans)   # noqa: E731
+    return all(x == y or inside(k) for k, (x, y) in enumerate(zip(shipped, compiled))) and \
+        all(sorted(shipped[a:b]) == sorted(compiled[a:b]) for a, b in spans)
+
+
 def script_owners(plugins):
     """{script id lower: {object ids lower}}: each object's last SCRI in load order, our patch left out. A script
     any script or dialogue result starts with StartScript is left out: it may run with no reference, or on
@@ -667,7 +737,7 @@ def _build(args, plugins, bsas, exe, found):
     lengths = SoundLengths(data_dir, plugins, bsas)
     scripts = winning_scripts(plugins)
     owners = script_owners(plugins)
-    plans, skipped, selfref, elseif_fixed = {}, {}, {}, {}
+    plans, skipped, selfref, elseif_fixed, miscompiled = {}, {}, {}, {}, {}
     for sid, (owner, raw, text) in scripts.items():
         low = text.lower()
         new, groups = text, []
@@ -692,18 +762,41 @@ def _build(args, plugins, bsas, exe, found):
             begin = re.search(r'^\s*begin\s+"?([^\s"]+)', text, re.I | re.M)
             found[sid] = {"owner": owner, "name": begin.group(1) if begin else sid, "fixed": o_fixed if len(o_fixed) == len(el_fixed) else el_fixed,
                           "left": o_left if len(o_left) == len(el_left) else el_left}
-        if groups or selfref.get(sid) or elseif_fixed.get(sid):
+        spans = miscompiled_spans(first_sub(raw[16:], b"SCDT") or b"")
+        if spans:
+            miscompiled[sid] = spans
+        if groups or selfref.get(sid) or elseif_fixed.get(sid) or spans:
             plans[sid] = (owner, raw, new, groups)
     if not plans:
         return [], [], {}, skipped
     masters = masters_for({o for o, _r, _n, _g in plans.values()}, plugins)
     with tempfile.TemporaryDirectory(prefix="mwscriptfix-") as tmp:
         # the fidelity gate: the unchanged source must give back the shipped bytecode
+        # (a miscompiled script: the source must give back the shipped bytecode except inside its broken expressions)
         stage = os.path.join(tmp, "gate.esp")
+        gate_out = os.path.join(tmp, "gate_out.esp")
         write_plugin_bytes(stage, plugin_bytes(masters, [r for _o, r, _n, _g in plans.values()], "MWScriptFix gate"))
-        rows = run_mwrecompile(exe, data_dir, stage, os.path.join(tmp, "gate.tsv"))
+        rows = run_mwrecompile(exe, data_dir, stage, os.path.join(tmp, "gate.tsv"), gate_out if miscompiled else None)
+        regated = {}
+        if miscompiled and os.path.isfile(gate_out):
+            for _off, tag, _fl, body in iter_records(read_plugin_bytes(gate_out)):
+                if tag == "SCPT":
+                    regated[cstr(first_sub(body, b"SCHD")[:32]).lower()] = first_sub(body, b"SCDT") or b""
         for sid in list(plans):
             status, msg = rows.get(sid, ("missing", ""))
+            if sid in miscompiled and status == "recompiled" and only_spans_differ(
+                    first_sub(plans[sid][1][16:], b"SCDT") or b"", regated.get(sid, b""), miscompiled[sid]) \
+                    and not miscompiled_spans(regated.get(sid, b"")):
+                continue
+            if sid in miscompiled and status == "unchanged":       # MWRecompile writes it the same: not ours to fix
+                del miscompiled[sid]
+                if not (plans[sid][3] or selfref.get(sid) or elseif_fixed.get(sid)):
+                    del plans[sid]
+                continue
+            if sid in miscompiled and status == "recompiled":
+                skipped[sid] = (plans.pop(sid)[0], "a broken condition, but recompiling changes more than that "
+                                                   "condition (stale source): left as is")
+                continue
             if status != "unchanged":
                 why = ("its source doesn't compile: " + msg) if status == "ERROR" else \
                       "its source doesn't recompile to the bytecode it ships with (stale source, or a compiler difference)"
@@ -728,7 +821,7 @@ def _build(args, plugins, bsas, exe, found):
                 continue
             records.append(compiled[sid])
             patched[sid] = {"owner": owner, "groups": groups, "selfTarget": selfref.get(sid, 0),
-                            "elseifOpen": elseif_fixed.get(sid, 0)}
+                            "elseifOpen": elseif_fixed.get(sid, 0), "miscompiled": len(miscompiled.get(sid, ()))}
             # the sound rule may have given up on it before another rule rewrote it: rewritten, not left as is
             # (the sound rule's reason stays in the text report)
             left_why = skipped.pop(sid, None)
@@ -764,6 +857,9 @@ def write_report(game_dir, patched, skipped, mode, dry_run, conditionals=None, i
             what = "; ".join(filter(None, [what, f"{info['selfTarget']} AddItem/RemoveItem on its own object made implicit"]))
         if info.get("elseifOpen"):
             what = "; ".join(filter(None, [what, f"{info['elseifOpen']} 'elseif' opening a chain made 'if'"]))
+        if info.get("miscompiled"):
+            what = "; ".join(filter(None, [what, f"{info['miscompiled']} condition(s) the Construction Set compiled "
+                                                 f"wrong recompiled from the unchanged source"]))
         if info.get("soundLeft"):
             what = "; ".join(filter(None, [what, f"sound loop left as is: {info['soundLeft']}"]))
         lines.append(f"  {info['owner']}\t{sid}\t{what}")
@@ -890,7 +986,9 @@ def run_scriptfix(args, plugins, bsas, standalone=True, input_issues=()):
                               + ([f"AddItem/RemoveItem on its own object made implicit ({i['selfTarget']})"]
                                  if i.get("selfTarget") else [])
                               + ([f"'elseif' opening a chain made 'if' ({i['elseifOpen']})"]
-                                 if i.get("elseifOpen") else [])}
+                                 if i.get("elseifOpen") else [])
+                              + ([f"miscompiled condition recompiled ({i['miscompiled']})"]
+                                 if i.get("miscompiled") else [])}
                         for sid, i in sorted(patched.items())},       # repairs: shown in its MCM page
             # left as they are, with the reason: mwsoundguard quotes it when one of them runs away, so a log line
             # says why the recompile didn't take it (and a stale patch shows as "built by older code")

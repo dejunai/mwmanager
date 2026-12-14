@@ -44,7 +44,7 @@ local config = mwse.loadConfig("mwinfoloop", {
     breakWithLine = true,    -- let one line through when a walk goes round in a circle
     liveTrace = false,       -- log every picked response (id lookups hit the disk; human speed only)
     breakChoiceLoops = false, -- skip a response picked choiceLoopLimit times in a row via Choice answers
-    choiceLoopLimit = 8,
+    choiceLoopLimit = 3,
     scanBudgetMs = 20,       -- time spent checking per frame while the pop-up is up
 })
 M.config = config
@@ -583,7 +583,7 @@ event.register(tes3.event.dialogueFiltered, function(e)
         else
             answer.info, answer.repeats = e.info, 1
         end
-        local limit = tonumber(config.choiceLoopLimit) or 8
+        local limit = tonumber(config.choiceLoopLimit) or 3
         if answer.repeats == limit then
             log("conversation loop? topic '%s': response %s (%s) picked %d times in a row via Choice answers%s",
                 dialId(e.dialogue), infoId(e.info), infoSource(e.info), limit,

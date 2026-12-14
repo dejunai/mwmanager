@@ -404,7 +404,7 @@ def write_redundant(game_dir, off, both, names=None):
              "; off<TAB>plugin<TAB>kept plugin<TAB>why: turned off (--add-all-esp leaves it out; it comes back on by",
              ";   itself when the kept plugin is gone). --redundant-undo NAME (or no name: all) turns it back on.",
              "; both<TAB>A<TAB>B: you chose to keep both; --redundant doesn't ask about the pair again",
-             ";   (--redundant-undo with no name forgets these too). --full keeps all of this.", ""]
+             ";   (--redundant-undo forgets them: all with no name, else the named plugin's). --full keeps all of this.", ""]
     lines += [f"off\t{n}\t{k}\t{w}" for n, (k, w) in off.items()]
     for pair in sorted(both, key=sorted):
         a, b = sorted(pair)

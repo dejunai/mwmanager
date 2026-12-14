@@ -145,3 +145,44 @@ def test_adding_is_idempotent_and_ignores_case(tmp_path):
     assert m.add_incompatible_loser(str(tmp_path), "HIMMELRYN.esp", "snow.ESP") is False
     assert m.add_incompatible_loser(str(tmp_path), HIMM, "Other.esp") is True
     assert m.read_incompatible_losers(str(tmp_path)) == [("himmelryn.esp", "snow.esp"), ("himmelryn.esp", "other.esp")]
+
+
+def dallara(tmp_path, order):
+    """Himmelryn turned off for Anthology.esm (the GOG run's Dallara Fort Frostmoth); the mod later ships it as .esp."""
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    for n in ["Snow.esm", "Anthology.esp", HIMM, "Other.esp"]:
+        plugin(data / n, [], [])
+    m.write_load_order(str(tmp_path), order, "test")
+    (tmp_path / "Morrowind.ini").write_text("[Game Files]\n", encoding="cp1252")
+    m.write_disabled(str(tmp_path), {HIMM: "conflicts with Anthology.esm"})
+    return types.SimpleNamespace(data_dir=str(data), ini=str(tmp_path / "Morrowind.ini"), dry_run=False,
+                                 plugins=None, openmw_cfg=None, reenable=None)
+
+
+def test_a_winner_renamed_to_another_plugin_extension_is_not_gone(tmp_path):
+    args = dallara(tmp_path, ["Snow.esm", "Anthology.esp", "Other.esp"])
+    assert m.release_lost_winners(args) == 0 and HIMM not in m.read_load_order(args)
+
+
+def test_a_saved_turn_off_answer_against_an_active_plugin_keeps_it_off(tmp_path, capsys):
+    args = dallara(tmp_path, ["Snow.esm", "Other.esp"])            # its winner is really gone
+    m.write_conflict_answers(str(tmp_path), {"himmelryn.esp|snow.esm": {
+        "do": "off", "plugin": HIMM, "pair": ["Snow.esm", HIMM], "when": "earlier"}})
+    assert m.release_lost_winners(args) == 0 and HIMM not in m.read_load_order(args)
+    assert "it also lost to Snow.esm, still active" in " ".join(capsys.readouterr().out.split())
+    m.write_load_order(str(tmp_path), ["Other.esp"], "Snow.esm gone too")
+    assert m.release_lost_winners(args) == 1 and HIMM in m.read_load_order(args)
+
+
+@pytest.mark.parametrize("replay", [True, False])
+def test_full_reset_keeps_a_loser_off_when_its_answer_is_replayed(tmp_path, replay):
+    """--full replays your answers: himmelryn would be turned off again by the same answer, so the reset leaves it
+    off (turning it on changed the load order, and --cell-conflicts then scanned everything twice). Without the
+    replay (--fresh-answers) it comes back on, to be asked about again."""
+    args = world(tmp_path)
+    lose_to_snow(args, tmp_path)
+    args.use_answers = replay
+    m.full_reset(args, str(tmp_path))
+    assert (HIMM in m.read_load_order(args)) != replay
+    assert (HIMM in m.read_disabled(str(tmp_path))) == replay

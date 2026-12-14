@@ -122,6 +122,17 @@ cfg.immersiveTravelBubbleEnabled = false
 patch.tick()
 assert(racer.fight == 90, "toggle off releases")
 
+-- 8. right after a load the player has no position yet: the tick keeps the held actor and doesn't error
+cfg.immersiveTravelBubbleEnabled = true
+patch.tick()
+assert(racer.fight == 0, "held again")
+near = {}
+local pos = tes3.player.position
+tes3.player.position = nil
+patch.tick()
+assert(racer.fight == 0, "no position: still held")
+tes3.player.position = pos
+
 print("ok")
 """.replace("SUITE", SUITE)
 

@@ -797,11 +797,30 @@ npcBirthsignsCategory:createYesNoButton({
 
 newPatches:createYesNoButton({
     label = "Item transfers: guard general unequip listeners",
-    description = "Taking an item a companion or other actor is wearing (UI Expansion's take, More QuickLoot) "
-        .. "unequips it first, and the unequip event can carry item data that has already been moved. A mod that "
+    description = "Taking or removing an item a companion or other actor is wearing (UI Expansion's take, More "
+        .. "QuickLoot, Buying Game's merchant restock) unequips it first, and the unequip event can carry item data that has already been moved. A mod that "
         .. "reads it can crash the game. This guard clears item data for later general listeners during a "
-        .. "wrapped transfer. Item-filtered listeners run earlier. Restart after changing.",
+        .. "wrapped transfer or removal. Item-filtered listeners run earlier. Restart after changing.",
     variable = mwse.mcm.createTableVariable({ id = "transferUnequipGuardEnabled", table = config }),
+})
+
+newPatches:createYesNoButton({
+    label = string.format("Immersive Travel: no corpses as passengers%s", getStatusText(config.isImmersiveTravelInstalled())),
+    description = "Immersive Travel copies random NPCs from nearby cells as passengers, and dead ones were in that "
+        .. "pool (a pre-placed corpse, a murdered tax collector). With this on, dead, disabled and deleted actors are "
+        .. "never picked; with no one left the trip runs without passengers. Immersive Travel's files are not "
+        .. "edited. Off unless Immersive Travel is installed. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "immersiveTravelPassengersEnabled", table = config }),
+})
+
+newPatches:createYesNoButton({
+    label = string.format("Buying Game: mark contraband this merchant would report%s", getStatusText(config.isBuyingGameInstalled())),
+    description = "Offering contraband (Dwemer items, skooma, moon sugar...) to a merchant who enforces the ban ends "
+        .. "the talk and adds a bounty, and Buying Game's Contraband tooltip shows only at higher Mercantile. With "
+        .. "this on, while you barter, each item in your inventory that this merchant would report gets a small red "
+        .. "mark, like UI Expansion's stolen-from-this-vendor mark. Smugglers and Khajiit with moon sugar are left "
+        .. "unmarked, as Buying Game exempts them. Its files are not edited. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "contrabandIconEnabled", table = config }),
 })
 
 local hiddenRobeArmorCategory = subTab(behavior, "Hidden Robe Armor", "Hidden Robe Armor: All Pauldron Parts")

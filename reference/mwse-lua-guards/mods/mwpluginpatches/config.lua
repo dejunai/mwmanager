@@ -130,6 +130,10 @@ function config.isNpcBirthsignsInstalled()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/abot/npc birthsigns/main.lua")) or false
 end
 
+function config.isBuyingGameInstalled()
+    return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/buyingGame/main.lua")) or false
+end
+
 function config.isAheadOfTheClassesInstalled()
     return (lfs and lfs.fileexists and lfs.fileexists("Data Files/MWSE/mods/Danae/Classes/main.lua")) or false
 end
@@ -546,6 +550,12 @@ local function getDynamicDefaults()
 
         -- Immersive Travel: actors near the mount, or hostile to the player, get Fight 0 for the trip
         immersiveTravelBubbleEnabled = config.isImmersiveTravelInstalled(),
+
+        -- Immersive Travel: dead, disabled and deleted actors are never picked as passengers
+        immersiveTravelPassengersEnabled = config.isImmersiveTravelInstalled(),
+
+        -- Buying Game: contraband the merchant would report is marked in your inventory while bartering
+        contrabandIconEnabled = config.isBuyingGameInstalled(),
 
         -- Robe-n-Hood: a helmet that isn't one of its hoods or weather hats is never removed
         robenHoodHelmetsEnabled = true,

@@ -20,7 +20,8 @@ Rules (thresholds come from MWSE\\config\\mwguard.json when it exists - the same
   G3 a repeating timer faster than 0.35 s whose callback only polls -> 0.35 s                          fix
   G4 a one-shot handler (done flag) that never unregisters -> unregisters once the flag is set         fix
   G5 per-frame costs: uncached lookups, config/file I/O, allocations, message boxes every frame      report
-  A1 ref.data.x used without a guard -> (ref.data and ref.data.x) / if ref.data then ... end           fix
+  A1 ref.data.x / ref.tempData.x used without a guard -> (ref.data and ref.data.x) / if ref.data then ... end
+                                                                                                       fix
      (a name REF_NAME doesn't know, read with reference-only fields such as .baseObject or .mobile in the
      same function: medium; a write there is guarded with if x.supportsLuaData then ... end)
   A2 a keybind's .keyCode (.mouseButton ...) read with no check -> (key and key.keyCode)               fix
@@ -39,7 +40,9 @@ Rules (thresholds come from MWSE\\config\\mwguard.json when it exists - the same
      .mobile); the handler is found by event.register in the file or by its ---@param e <event>EventData
      annotation. In a condition: an and-guard; a local that holds the result of
      :getActiveMagicEffects(...): (... and ...) or {}; any other local only when its readers survive nil   fix
-     Nil guards (A1-A7): inside a condition, an and-guard: (x and x.y == z); a standalone call or
+  A8 <mobile>.animationController.<x> used without a check (not the player's): nil while the actor's
+     animation is not loaded -> guarded                                                                fix
+     Nil guards (A1-A8): inside a condition, an and-guard: (x and x.y == z); a standalone call or
      assignment: if x then ... end; a local's value: local v = (x and f(x.y)). Nothing changes while the
      value is there. Where none of these fits with certainty the finding stays a report, with the reason.
   B1 a UI element used after :destroy()                                                               report
@@ -287,6 +290,10 @@ _CAST = {"target"}
 # handler reading baseObject.head.id failed for every such NPC: Tamriel Data's fixVampireHeadAssignment)
 NULLABLE_OBJECT_FIELDS = {"head", "hair"}
 OBJECT_HOLDERS = {"baseObject", "object"}
+# A8: a mobile's fields that are nil while its actor's animation isn't loaded (Mechanics Remastered's spellCasted
+# handler set e.caster.mobile.animationController.animationData.castSpeed: "attempt to index field 'animationController'")
+NULLABLE_MOBILE_FIELDS = {"animationController"}
+PLAYER_MOBILES = {"tes3.mobilePlayer", "tes3.player.mobile"}
 # A6: a cell's region is nil in an interior and in an exterior cell no region covers (heat haze's startHaze read
 # cell.region.id on an infinite timer: "attempt to index field 'region' (a nil value)")
 CELL_LOOKUPS = {"tes3.getPlayerCell", "tes3.getCell"}
@@ -306,7 +313,8 @@ NULLABLE_EVENT_FIELDS = {
     "uiObjectTooltip": {"reference", "itemData"}, "itemTileUpdated": {"itemData"},
     "equip": {"itemData"}, "equipped": {"itemData"}, "unequipped": {"itemData"},
     "spellCast": _CAST, "spellCasted": _CAST, "spellCastedFailure": _CAST, "magicCasted": _CAST,
-    "leveledItemPicked": {"pick", "spawner"}, "leveledCreaturePicked": {"pick", "spawner"}}
+    "leveledItemPicked": {"pick", "spawner"}, "leveledCreaturePicked": {"pick", "spawner"},
+    "activate": {"activator"}}          # nil when a script calls Activate with no actor (Tamriel Data magic.lua:688)
 NIL_TMP = "localpatch_v"
 # rules that may repair a file LuaJIT rejects (with the exact Known Bugs repairs): Y1 fixes only syntax that never compiles
 SYNTAX_RULES = frozenset({"Y1"})
@@ -314,6 +322,9 @@ SYNTAX_RULES = frozenset({"Y1"})
 LOG_FUNC_NAMES = frozenset({"log", "debuglog", "debug_log", "dlog", "logmessage", "logdebug", "logger"})
 LOG_METHODS = frozenset({"trace", "debug", "info", "warn", "error"})
 # A1 at medium: a name REF_NAME doesn't recognise is a reference when the same function also reads one of these on it
+# A1: a reference's Lua tables, both nil on a reference that can't hold Lua data (Stealth Overhaul's stealingcheck read
+# e.target.tempData.StealthOverhaul on activate: "attempt to index field 'tempData' (a nil value)")
+LUA_DATA_FIELDS = frozenset({"data", "tempData"})
 REF_ONLY_FIELDS = frozenset({"baseObject", "mobile", "sceneNode", "supportsLuaData", "tempData", "modified"})
 # H4 fix: top-level captures of these are nil when the file loads and are read again where they are used
 LOAD_NIL_ROOTS = ("tes3.worldController", "tes3.player", "tes3.mobilePlayer")
@@ -427,9 +438,10 @@ REF_FIELDS = {"reference", "target", "mobile", "attacker", "attackerReference", 
               "targetReference", "targetMobile", "actor", "current", "previous"}
 NON_ACTOR_TYPES = {"activator", "alchemy", "ammunition", "apparatus", "armor", "book", "clothing", "container",
                    "door", "ingredient", "light", "lockpick", "miscItem", "probe", "repairItem", "static", "weapon"}
-RULES_REV = 9                  # bump when a rule changes, so cached findings are worked out again
+RULES_REV = 11                 # bump when a rule changes, so cached findings are worked out again
                                # (6: the I1 image-path rule is gone: icons and textures stay as the mod ships them)
                                # (9: HK1, the hotkey menu guard)
+                               # (10: A4 activate.activator, and annotated handlers)
 # console-only commands; replacement suggestions follow the guide's table where it has one
 CONSOLE_ONLY = {"togglepov": "tes3.togglePOV() (or tes3.force1stPerson() / tes3.force3rdPerson())",
                 "tcl": "console only (no script command)", "tai": "console only (no script command)",
@@ -1028,7 +1040,7 @@ class FileAnalysis:
     # --- rules
     def run(self):
         for r in (self.r_priority, self.r_per_frame, self.r_timers, self.r_one_shot, self.r_data_guard,
-                  self.r_keycode, self.r_lookups, self.r_event_fields, self.r_object_fields, self.r_cell_region, self.r_event_mobile, self.r_destroy, self.r_console, self.r_info_filter, self.r_reregister,
+                  self.r_keycode, self.r_lookups, self.r_event_fields, self.r_object_fields, self.r_cell_region, self.r_mobile_fields, self.r_event_mobile, self.r_destroy, self.r_console, self.r_info_filter, self.r_reregister,
                   self.r_reload_timers, self.r_globals, self.r_toplevel, self.r_loops, self.r_logger_level,
                   self.r_log_triggers, self.r_loggers, self.r_save_safe, self.r_while_caps, self.r_ui_lists, self.r_menu_exit, self.r_hotkey_menu,
                   self.r_vector_order, self.r_sound_query, self.r_frequent_lookups,
@@ -1851,7 +1863,7 @@ class FileAnalysis:
             while cur.kind == "Index" and cur.field is not None:
                 chain.append(cur)
                 cur = cur.obj
-            datas = [x for x in chain if x.field == "data" and x is not n]
+            datas = [x for x in chain if x.field in LUA_DATA_FIELDS and x is not n]
             if not datas:
                 continue
             dnode = datas[-1]
@@ -1870,8 +1882,9 @@ class FileAnalysis:
                 v = base.binding.value
                 if v is not None and L.dotted(v) in ("tes3.player", "tes3.mobilePlayer.reference"):
                     continue
+            fld = dnode.field
             f = L.enclosing_function(n)
-            if self._data_checked(f.body if f is not None else self.tree.body, bt):
+            if self._data_checked(f.body if f is not None else self.tree.body, bt, fld):
                 continue
             if not self._rvalue_slot(n):
                 lv = sorted((x for x in chain if x.e >= dnode.e and x is not n), key=lambda x: x.e)
@@ -1881,12 +1894,12 @@ class FileAnalysis:
                     g = f"{bt}.supportsLuaData"            # the write is skipped on a reference that can't hold it
                 if write or n.parent is not None and n.parent.kind in ("Index", "Method", "Call", "Table", "Binop",
                                                                         "Return", "Local", "Assign", "Unop", "Paren"):
-                    self._nil_fix("A1", n, g, f"{self.text(n)[:60]} used without checking {bt}.data (nil on "
+                    self._nil_fix("A1", n, g, f"{self.text(n)[:60]} used without checking {bt}.{fld} (nil on "
                                   f"references that can't hold Lua data)", conf)
                 continue
             levels = sorted((x for x in chain if x.e >= dnode.e), key=lambda x: x.e)
             rep = "(" + " and ".join(self.src[n.s:x.e] for x in levels) + ")"
-            self.add("A1", n, f"{self.text(n)[:60]} read without checking {bt}.data (nil on references that "
+            self.add("A1", n, f"{self.text(n)[:60]} read without checking {bt}.{fld} (nil on references that "
                      f"can't hold Lua data)", rep, conf, [(n.s, n.e, rep)])
 
     def _ref_evidence(self, f, bt):
@@ -1921,8 +1934,8 @@ class FileAnalysis:
             return any(c is p for c, _b in q.clauses)
         return q.kind == "While" and q.cond is p
 
-    def _data_checked(self, scope, bt):
-        want_d, want_s = bt + ".data", bt + ".supportsLuaData"
+    def _data_checked(self, scope, bt, fld="data"):
+        want_d, want_s = f"{bt}.{fld}", bt + ".supportsLuaData"
         for m in L.walk(scope):
             if m.kind != "Index":
                 continue
@@ -2148,7 +2161,10 @@ class FileAnalysis:
                          "is indexed inside a bigger expression", "report")
 
     def r_event_fields(self):
-        for c, ev, fn, harg, opts in self.registrations:
+        pairs = [(ev, fn) for _c, ev, fn, _h, _o in self.registrations]
+        # a handler registered from another file is found by its ---@param e <event>EventData comment
+        pairs += [(ev, f) for f in self.nodes if f.kind == "Function" for ev in self._annotated_events(f)]
+        for ev, fn in pairs:
             fields = NULLABLE_EVENT_FIELDS.get(ev or "")
             if not fields or fn is None or not fn.params:
                 continue
@@ -2242,6 +2258,25 @@ class FileAnalysis:
             if self._guard_checked(f.body if f is not None else self.tree.body, g):
                 continue
             self._nil_fix("A6", u, g, what)
+
+    def r_mobile_fields(self):
+        """A8: <mobile>.animationController.x with no check: nil while the actor's animation isn't loaded."""
+        for n in self.nodes:
+            if n.kind != "Index" or n.field not in NULLABLE_MOBILE_FIELDS or self._check_pos(n):
+                continue
+            u, g = self._uses_of(n), L.dotted(n)
+            if u is None or g is None:
+                continue
+            o = n.obj
+            if o.kind == "Name" and getattr(o, "binding", None) is not None and o.binding.value is not None:
+                o = o.binding.value
+            if L.dotted(o) in PLAYER_MOBILES:
+                continue                                     # the player's is always loaded in a game
+            f = L.enclosing_function(n)
+            if self._guard_checked(f.body if f is not None else self.tree.body, g):
+                continue
+            self._nil_fix("A8", u, g, f"{self.text(u)[:50]} - {g} is nil while the actor's animation is not "
+                                      f"loaded, and is never checked")
 
     def _annotated_events(self, fn):
         """The events named by a ---@param <first parameter> <event>EventData comment right above fn's statement."""

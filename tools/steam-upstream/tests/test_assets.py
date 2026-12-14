@@ -386,3 +386,27 @@ def test_I6_bug_report_strips_the_folder_rename_decision():
     message = ("non-ASCII file or folder name, named so by Other.esp; left as it is "
                "(renaming it would break that plugin)")
     assert ah.asset_bug_message(message) == "non-ASCII file or folder name"
+
+def test_tidy_strips_the_tag_from_the_file_that_has_it_when_an_ascii_twin_is_kept(tmp_path):
+    # café.mp3 (tagged) and cafe.mp3 (clean, different): both kept, so the strip stays on café.mp3 (Codex, 2026-12-10)
+    frame = b"\xff\xfb\x90\x00" + b"\x00" * 413                         # MPEG-1 layer 3, 128 kbps, 44.1 kHz
+    tag = b"ID3\x03\x00\x00" + bytes([0, 0, 40, 0]) + b"\x00" * 5120
+    sound = tmp_path / "mod" / "Sound" / "x"
+    sound.mkdir(parents=True)
+    (sound / "café.mp3").write_bytes(tag + frame * 3)
+    (sound / "cafe.mp3").write_bytes(frame * 5)
+    fixes = [("ascii", str(sound / "café.mp3"), "Sound\\x\\café.mp3", "Sound\\x\\cafe.mp3"),
+             ("snd", str(sound / "café.mp3"), "Sound\\x\\café.mp3", {"strip": len(tag)})]
+    ah.apply_folder(str(tmp_path / "mod"), fixes, m, str(tmp_path), "mod")
+    assert (sound / "cafe.mp3").read_bytes() == frame * 5
+    assert (sound / "café.mp3").read_bytes() == frame * 3
+
+
+def test_tidy_does_not_strip_a_tag_that_is_already_gone(tmp_path):
+    frame = b"\xff\xfb\x90\x00" + b"\x00" * 413
+    sound = tmp_path / "mod" / "Sound" / "x"
+    sound.mkdir(parents=True)
+    (sound / "a.mp3").write_bytes(frame * 20)
+    ah.apply_folder(str(tmp_path / "mod"), [("snd", str(sound / "a.mp3"), "Sound\\x\\a.mp3", {"strip": 5130})],
+                    m, str(tmp_path), "mod")
+    assert (sound / "a.mp3").read_bytes() == frame * 20

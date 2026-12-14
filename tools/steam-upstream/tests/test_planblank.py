@@ -429,3 +429,15 @@ def test_tidy_asset_repair_that_fails_stays_in_the_plan(tidy_assets, monkeypatch
     assert plan.startswith("# partially applied") and "ASSET CHECK" in plan
     plan = plan.replace("\\", "/")                          # the plan names files the way this OS writes them
     assert "repair dummy Meshes/empty.nif" in plan and "a.nif" not in plan and "readme.txt" not in plan
+
+
+def test_tidy_says_when_lua_scripts_have_medium_repairs_left_out(tidy, capsys, monkeypatch):
+    os.remove(tidy.mod / "readme.txt")
+    os.remove(tidy.mod / "notes.txt")
+    lres = {"n_ok": 0, "n_medium": 3, "body": ""}
+    monkeypatch.setattr(vt, "fresh_plan", lambda a: ("", [], [], lres, None))
+    monkeypatch.setattr(vt, "mwse_core_due", lambda _h: (False, "", ""))
+    assert vt.plan_main(type("A", (), {"no_assets": True})()) == 0
+    out = fold(capsys.readouterr().out)
+    assert "Lua scripts with medium fixes:" in out and "3 Lua script(s) have medium-confidence repairs" in out
+    assert "--lua-level medium" in out

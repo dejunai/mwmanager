@@ -324,14 +324,14 @@ def test_a_dry_run_disables_nothing_and_says_zero(tmp_path, monkeypatch, capsys)
     assert "was not written" in out
 
 
-def _cli_keeps(tmp_path, monkeypatch, spec, keep, lua=None):
+def _cli_keeps(tmp_path, monkeypatch, spec, keep, lua=None, files=None):
     """Run the real --redundant and return whether `keep` is still in the saved load order."""
     df, _p = game(tmp_path, spec)
-    if lua:
-        mod = os.path.join(df, "MWSE", "mods", "questmod")
-        os.makedirs(mod)
-        with open(os.path.join(mod, "main.lua"), "w", encoding="utf-8") as f:
-            f.write(lua)
+    for name, text in ({"main.lua": lua} if lua else files or {}).items():
+        path = os.path.join(df, "MWSE", "mods", "questmod", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
     monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
     run(tmp_path, "--redundant", "--no-interactive")
     return keep in order(tmp_path)
@@ -377,3 +377,30 @@ def test_a_record_an_mwse_lua_mod_names_stays_on(tmp_path, monkeypatch):
     other = tmp_path / "other"
     other.mkdir()
     assert not _cli_keeps(other, monkeypatch, spec, "Token.esp", lua='tes3.messageBox("hi")\n')
+
+
+def test_a_record_a_lua_mods_json_data_names_stays_on(tmp_path, monkeypatch):
+    """Immersive Travel names its boats in .json data beside its Lua (and a file's name can be the id)."""
+    spec = [BASE, ANCHOR, ("Token.esp", [misc("quest_token", 1)], MW, "")]
+    for what, files in (("value", {"services/boats.json": '{"mount": ["Quest_Token"]}'}),
+                        ("file name", {"mounts/quest_token.json": '{"speed": 4}'})):
+        d = tmp_path / what
+        d.mkdir()
+        assert _cli_keeps(d, monkeypatch, spec, "Token.esp", files=files), what
+    other = tmp_path / "other"
+    other.mkdir()
+    assert not _cli_keeps(other, monkeypatch, spec, "Token.esp", files={"data.json": '{"x": "hi"}'})
+
+
+def test_a_second_run_still_counts_the_plugins_still_off_as_unneeded(tmp_path, monkeypatch, capsys):
+    spec = [BASE, ANCHOR, ("Orph.esp", [scpt("s")], [], "")]
+    game(tmp_path, spec)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    run(tmp_path, "--redundant", "--no-interactive")
+    capsys.readouterr()
+    run(tmp_path, "--redundant", "--no-interactive")              # nothing new: Orph.esp is already off
+    assert summary_lines(fold(capsys.readouterr().out)) == ["1 mod disabled as unneeded"]
+    text = open(m.MP.state_path(str(tmp_path), m.UNNEEDED_REPORT), encoding="utf-8").read()
+    assert "Disabled as unneeded (0):" in text
+    assert "Disabled as unneeded by an earlier run, still off (1):\n  Orph.esp" in text
+    assert text.rstrip().endswith("1 mod disabled as unneeded")

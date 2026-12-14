@@ -401,6 +401,16 @@ def write_generated(data_dir, game_dir, items, log):
     return made
 
 
+GENERATED_KINDS = {"sound": "sounds", "music": "music", "textures": "textures", "icons": "icons",
+                   "meshes": "models", "video": "videos", "fonts": "fonts"}
+
+
+def generated_kind(rel):
+    """What a generated file is, by its top folder under Data Files ("sounds", "textures"...)."""
+    top = rel.replace("/", "\\").lstrip("\\").split("\\", 1)[0].lower()
+    return GENERATED_KINDS.get(top, "other")
+
+
 def run_remove_generated(args):
     """--remove-generated: delete the silent stand-in files --fix created."""
     data_dir = os.path.abspath(args.data_dir)
@@ -411,7 +421,7 @@ def run_remove_generated(args):
     except OSError:
         print("--remove-generated: nothing recorded.")
         return 0
-    gone, kept = 0, []
+    gone, kept, kinds = 0, [], Counter()
     for parts in {p[0].lower(): p for p in rels}.values():
         rel, size = parts[0].strip(), (int(parts[1]) if len(parts) > 1 and parts[1].strip().isdigit() else None)
         full = os.path.join(data_dir, rel)
@@ -425,10 +435,12 @@ def run_remove_generated(args):
         else:
             os.remove(full)
             gone += 1
+            kinds[generated_kind(rel)] += 1
     if kept:
         print(f"  Left {len(kept)} file(s) alone: they changed since --fix made them (now the real files), "
               f"e.g. {kept[0]}")
     if not args.dry_run:
         os.remove(rec_path)
-        print(f"  Deleted {gone} silent stand-in file(s).")
+        print(f"  {gone} previously generated file(s) removed"
+              + (": " + ", ".join(f"{n} {k}" for k, n in sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))) if kinds else "") + ".")
     return 0

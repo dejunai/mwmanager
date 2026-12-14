@@ -159,12 +159,12 @@ print("ok")
 """)
 
 
-def test_the_pairing_line_is_logged_once_a_session_not_on_every_cell_change():
+def test_cell_changes_log_nothing():
     run(r"""
 assert(patch.init())
 handlers.loaded()
 for _ = 1, 5 do handlers.cellChanged() end
-assert(logCount == 1, "one pairing line, not one per cell change: " .. logCount)
+assert(logCount == 0, "no trace lines: " .. logCount)
 print("ok")
 """)
 

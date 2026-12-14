@@ -27,6 +27,10 @@ function tes3.transferItem(p)
   fire({ item = p.item, itemData = "moved data" })   -- the engine unequips the worn piece mid-transfer
   return p.count
 end
+function tes3.removeItem(p)
+  fire({ item = p.item, itemData = "freed data" })   -- a merchant restock removes a piece the merchant wears
+  return p.count
+end
 local guard = dofile([[MODS\mwpluginpatches\patches\transferUnequipGuard.lua]])
 assert(guard.init() == true)
 assert(handlers[1].opt.priority >= 1000000, "runs before every other handler")
@@ -38,6 +42,8 @@ local ok, err = pcall(tes3.transferItem, { fail = true })
 assert(not ok and tostring(err):find("boom"), "an error still reaches the caller")
 fire({ item = "helm", itemData = "live data" })
 assert(seen[3] == "live data", "after a failed transfer the guard is off again")
+assert(tes3.removeItem({ item = "cuirass", count = 1 }) == 1, "the removal's result comes back")
+assert(seen[4] == false, "during a removal no handler sees the item data")
 print("ok")
 """
 

@@ -298,3 +298,27 @@ def test_only_new_asks_when_remembered_answer_no_longer_fits(tmp_path, monkeypat
     capsys.readouterr()
     assert prompts[0] == "  > "
     assert m.read_conflict_answers(game)["a.esp|b.esp"]["do"] == "order"
+
+
+def test_an_off_answer_still_fits_when_our_patches_name_the_plugin(tmp_path, monkeypatch, capsys):
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    x = len(plugin(data / "X.esp", [], [rec("STAT", sub("NAME", z("x_object")))]))
+    plugin(data / "Y.esp", [], [rec("STAT", sub("NAME", z("y_object")))])
+    plugin(data / m.PATCH_NAME, [("X.esp", x)], [])            # our patch lists it as a master
+    order = ["X.esp", "Y.esp", m.PATCH_NAME]
+    m.write_load_order(str(tmp_path), order, "test")
+    (tmp_path / "Morrowind.ini").write_text("[Game Files]\n", encoding="cp1252")
+    args = types.SimpleNamespace(data_dir=str(data), ini=str(tmp_path / "Morrowind.ini"),
+                                 dry_run=False, use_answers=False, only_new=True)
+    plugins = [(n, str(data / n)) for n in order]
+    masters = {"x.esp": [], "y.esp": [], m.PATCH_NAME.lower(): ["x.esp"]}
+    m.write_conflict_answers(str(tmp_path), {"x.esp|y.esp": {
+        "do": "off", "plugin": "X.esp", "affected": ["X.esp"], "pair": ["X.esp", "Y.esp"]}})
+    conflict = {"place": [], "refs": [(("i", "house"), 1, False)], "settings": [], "doubled": False}
+    monkeypatch.setattr(m, "IN_FULL", True)
+    monkeypatch.setattr(builtins, "input", lambda prompt="": pytest.fail("asked: " + prompt))
+    m._conflict_session(args, [(("x.esp", "y.esp"), conflict)], {n.lower(): n for n in order}, masters, 1, plugins)
+    out = fold(capsys.readouterr().out)
+    assert "last time's answer" in out and "no longer fits" not in out
+    assert "X.esp" not in m.read_load_order(args)

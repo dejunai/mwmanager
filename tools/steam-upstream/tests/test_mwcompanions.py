@@ -310,20 +310,38 @@ tick()
 check(tes3.player.data.mwcompanionsKnown.jiub and tes3.player.data.mwcompanionsKnown.waits, "followers kept in the save")
 w.package = { type = tes3.aiPackage.wander }          -- told to wait
 party(j, near)
+local clock = 0
+os.clock = function() return clock end
 tick()
-check(not tes3.player.data.mwcompanionsKnown.waits, "one told to wait is dropped")
+check(not (tes3.player.data.mwcompanionsWaiting or {}).waits, "a moment off its package is not enough")
+clock = 11
+handlers.loaded()                                     -- another save: the 10 s start over
+tick()
+check(not (tes3.player.data.mwcompanionsWaiting or {}).waits, "a load doesn't carry the waiting timer over")
+clock = 22
+tick()
+check(tes3.player.data.mwcompanionsKnown.waits and tes3.player.data.mwcompanionsWaiting.waits,
+    "one told to wait stays on the roster, marked waiting")
+w.reference.context.companion = 0                     -- dismissed, or a mod's script clears it
+tick()
+check(w.reference.context.companion == 0 and not tes3.player.data.mwcompanionsKnown.waits,
+    "companion set to 0: it leaves the roster, and the value is left as set")
 j.reference.data.mwcompanionsCollapsed = true         -- knocked out in a cave the player left
 j.reference.cell = { id = "cave", isInterior = true }
 j.reference.mobile = nil
+local ag = actor("ag", { companion = 1, package = "wander" })  -- unhired: companion = 1 but never followed
+ag.reference.cell = { id = "cave", isInterior = true }
+tes3.player.data.mwcompanionsKnown.ag = "ag"
 party(near)
 tick()
 check(tes3.player.data.mwcompanionsKnown.jiub, "an unloaded one is kept")
+check(ag.reference.cell.id == "cave", "the left-behind warp never brings an NPC that has not followed")
 positioned = {}
 handlers["mwcompanions:warpNow"]()
 check(#positioned == 0, "nothing moves until the menu closes")
 handlers.menuExit()
 check(#positioned == 1 and positioned[1].reference == j.reference and j.reference.cell == tes3.player.cell,
-  "only the one in another cell is brought to the player")
+  "only the one in another cell is brought to the player, never one that has not followed")
 ''')
 
 
@@ -1078,6 +1096,10 @@ party(j, ko, w)
 tick()                                                  -- seen following: kept in the save
 w.package = { type = tes3.aiPackage.wander }            -- told to wait
 party(j, ko)
+local clock = 0
+os.clock = function() return clock end
+tick()
+clock = 11
 tick()
 -- the player takes a door while Jiub is in a fight: he is not carried through, his cell unloads
 j.inCombat = true

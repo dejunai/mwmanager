@@ -30,15 +30,16 @@ def test_p2_of_two_orphans_copying_each_other_one_stays(tmp_path):
     assert len(got) == 1                                  # "a" = 7 stays in one active plugin
 
 
-def test_p3_undoing_an_orphan_is_remembered(tmp_path, monkeypatch):
+def test_p3_undoing_an_orphan_is_not_a_keep(tmp_path, monkeypatch):
     spec = [BASE, ANCHOR, ("Orph.esp", [scpt("s")], [], "")]
     game(tmp_path, spec)
     monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
     run(tmp_path, "--redundant", "--no-interactive")
     assert "Orph.esp" not in order(tmp_path)
     run(tmp_path, "--redundant-undo", "Orph.esp")
-    run(tmp_path, "--redundant", "--no-interactive")
     assert "Orph.esp" in order(tmp_path)
+    run(tmp_path, "--redundant", "--no-interactive")
+    assert "Orph.esp" not in order(tmp_path)              # the undo wiped the answer: decided again
 
 
 def test_p4_an_unreadable_plugin_keeps_its_masters_protected(tmp_path):

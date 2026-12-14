@@ -188,3 +188,17 @@ def test_mwfloatfix_checks_nothing_once_a_patch_changed_after_the_list(size_now,
     script = SCRIPT.replace("[[MOD]]", "[[" + MOD + "]]").replace("SIZE_NOW", str(size_now))
     out = subprocess.run([LUAJIT, "-"], input=script, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and out.stdout.strip().endswith(expect), out.stderr + out.stdout
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_full_early_cell_conflicts_leave_the_suite_data_to_the_last_step(tmp_path, monkeypatch, final):
+    """--full's cell-conflict step writes only the stranded list (Cell Fixes reads it); the rest is written once,
+    by the last --fix, from the final load order."""
+    data, _size, order = _chargen_dock(tmp_path)
+    monkeypatch.setattr(m, "IN_FULL", True)
+    monkeypatch.setattr(m, "FULL_FINAL_PASS", final)
+    args = m.parse_check_argv([str(data), "--cell-conflicts", "--no-interactive"])
+    m.run_cell_conflicts(args, [(n, str(data / n)) for n in ("Master.esm", "Squat.esp")])
+    cfg = data / "MWSE" / "config"
+    assert (cfg / m.STRANDED_DATA).exists()
+    assert (cfg / m.COLLIDE_DATA).exists() == final and (cfg / "mwfloatfix_data.json").exists() == final

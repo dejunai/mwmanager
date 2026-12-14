@@ -665,6 +665,97 @@ def dangling_overrides(world, plugins, recs):
     return out, masters, notes
 
 
+def moved_id(topic_key, key):
+    """The id a moved response gets in the Multipatch: the game changes a response it already has where it stands,
+    so a move is a delete plus a copy under a new id. Stable, so a rebuild writes the same records."""
+    return str(int(hashlib.sha1(f"mwmp|{topic_key}|{key}".encode("utf-8")).hexdigest()[:15], 16))
+
+
+def _info_copy(raw, iid=None, prev=None, delete=False):
+    """An INFO record with its id and previous link changed, its next link cleared, or marked deleted."""
+    subs = [(n, d) for n, d in iter_subs(raw[16:]) if n != "DELE"]
+    if iid is not None:
+        subs = [(n, (iid.encode(_T.ENC, "replace") + b"\0") if n == "INAM" else
+                 (prev.encode(_T.ENC, "replace") + b"\0") if n == "PNAM" else b"\0" if n == "NNAM" else d)
+                for n, d in subs]
+    if delete:
+        subs.append(("DELE", b"\0\0\0\0"))
+    body = b"".join(pack_sub(n, d) for n, d in subs)
+    return raw[:4] + struct.pack("<I", len(body)) + raw[8:16] + body
+
+
+def hidden_line_moves(world, plugins, entries):
+    """The scan's planned moves (World.hidden_moves): each response is deleted in the Multipatch and saved again under
+    moved_id, its previous link set to where it belongs, so the game inserts it there. A response whose previous link
+    named a moved one is saved too, linked to the response before it (the game leaves it where it stands; the link
+    would otherwise name a deleted response). A response the voice carry already re-saves is copied from that
+    version. Adds to entries; returns the fix-log notes."""
+    ours = MULTI_PATCH_NAME.lower()
+    paths = {n.lower(): p for n, p in plugins}
+    at = {(cstr(first_sub(d[16:], b"NAME") or b"").lower(), cstr(first_sub(i[16:], b"INAM") or b"").lower()): k
+          for k, (d, i) in enumerate(entries) if i is not None}
+    cache, notes = {}, []
+
+    def fetch(t, key):
+        """(entries index or None, raw INFO record) of the response as the scan saw it, or None."""
+        info = world._info(t, key, ours)
+        k = at.get((t.key, key))
+        if k is not None:
+            return info, k, entries[k][1]
+        path = paths.get(info.source.lower())
+        if path is None or info.off is None:
+            return None
+        data = cache.get(path) or cache.setdefault(path, read_plugin_bytes(path))
+        if info.off + 16 > len(data):
+            return None
+        size = struct.unpack_from("<I", data, info.off + 4)[0]
+        raw = data[info.off:info.off + 16 + size]
+        if raw[:4] != b"INFO" or cstr(first_sub(raw[16:], b"INAM") or b"").lower() != key:
+            return None                      # the plugin changed since the scan (an in-place --fix): left for next run
+        return info, None, raw
+
+    for t, moves in getattr(world, "hidden_moves", []) or []:
+        dial, new_ids = None, {}
+        for key, target in moves:
+            got = fetch(t, key)
+            if got is None:
+                continue
+            info, k, raw = got
+            if dial is None:
+                body = pack_sub("NAME", t.name.encode(_T.ENC, "replace") + b"\0") + pack_sub("DATA", bytes([t.dtype]))
+                dial = b"DIAL" + struct.pack("<III", len(body), 0, 0) + body
+            prev = new_ids.get(target) or world._info(t, target, ours).id
+            new_ids[key] = moved_id(t.key, key)
+            if k is not None:
+                entries[k] = (entries[k][0], _info_copy(raw, delete=True))
+            else:
+                entries.append((dial, _info_copy(raw, delete=True)))
+            entries.append((dial, _info_copy(raw, new_ids[key], prev)))
+            notes.append(f"[{t.name}] '{info.id}' ({info.source}) moved below '{prev}' as '{new_ids[key]}'")
+        if not new_ids:
+            continue
+        # the responses that followed a moved one: linked to the one before it, as the game already has them
+        order = world._merged_order(t, ours)
+        for key in order:
+            if key in new_ids:
+                continue
+            got = fetch(t, key)
+            if got is None or (got[0].prev or "").lower() not in new_ids:
+                continue
+            info, k, raw = got
+            i = order.index(key) - 1
+            while i >= 0 and order[i] in new_ids:
+                i -= 1
+            before = world._info(t, order[i], ours).id if i >= 0 else ""
+            copy = _info_copy(raw, info.id, before)
+            if k is not None:
+                entries[k] = (entries[k][0], copy)
+            else:
+                entries.append((dial, copy))
+            notes.append(f"[{t.name}] '{info.id}' ({info.source}) re-linked to '{before}': "
+                         f"its previous response '{info.prev}' was moved")
+    return notes
+
 def run_multipatch(args, plugins, world):
     """Build MULTI_PATCH_NAME: reverted cell names, fog-bugged cells, merged leveled lists, merged objects,
     the beast skeleton for beast-race NPCs (beast_skeleton_fixes) and voice add-on lines carried to the responses
@@ -792,6 +883,13 @@ def run_multipatch(args, plugins, world):
                 for n in voice.notes + [f"not carried: {t} #{i} ({w}): {why}" for t, i, w, why in voice.unmatched]:
                     print(f"      {n}")
 
+    moved = hidden_line_moves(world, plugins, voice.entries)
+    notes += moved
+    if moved:
+        print(f"  Responses moved to where they belong: {len(moved)} (listed in the fix log)")
+        if args.dry_run:
+            for n in moved:
+                print(f"      {n}")
     print(f"  {len(renamed)} cell name(s) protected, {len(fog)} fog-bugged cell(s), "
           f"{counts['LEVC']} creature and {counts['LEVI']} item list(s) merged, {len(mrecs)} object(s) several "
           f"mods change merged, {len(beasts)} beast-race NPC(s) given the beast skeleton")

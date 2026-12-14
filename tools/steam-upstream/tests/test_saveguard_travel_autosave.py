@@ -149,5 +149,5 @@ fireSave({ filename = "autosave", name = "Autosave" })
 flushFrames()
 """)
     assert "Immersive Travel was in progress" not in stdout
-    assert "MWSE.log: [mwsaveguard] Save 'autosave' was swallowed by another mod" in stdout
+    assert "MWSE.log: [mwsaveguard] ERROR: save 'autosave' was blocked by another mod" in stdout
     assert "another mod is holding saves back" not in stdout

@@ -6,7 +6,7 @@ list to the loaded plugins by name, so a moved plugin is fine; a plugin that is 
 changes. Scripts' saved locals are per type, in declaration order: mwdialog_scriptfix adds its locals after
 the author's, so a save short of locals for a script it rewrote can be padded with zeros.
 
-Repaired here: a renamed patch's name in the header, plugin sizes, plugins no longer loaded (taken out of the
+Updated here: a renamed patch's name in the header, plugin sizes, plugins no longer loaded (taken out of the
 header with their references, the later keys renumbered), the save's changes to references Cell Fixes now deletes,
 scriptfix's new locals, and the reference a running global script is attached to (RNAM). Every save is backed up first; --update-saves-undo puts
 the last run back. See docs/dev/No-Pack/UPDATE_SAVES_PLAN.md.
@@ -634,7 +634,7 @@ def report(path, a, log=print):
     if not (a["missing"] or a["resized"] or a["deleted"] or a["renamed"] or a["pad"] or a["more"] or a["other"]
             or a["gone_scripts"] or a["reordered"] or a["lost_objects"] or a["no_mesh"] or a["rnam_gone"]
             or a["rnam_stale"]):
-        log("  Nothing to repair.")
+        log("  Nothing to update.")
         return
     if a["renamed"]:
         log(f"  {len(a['renamed'])} renamed patch(es) to rename in the save: {names(a['renamed'].values())}")
@@ -690,7 +690,7 @@ def game_running():
 
 
 def update_saves(order, data_dir, game_dir, count, dry_run=False, log=print, archives=()):
-    """--update-saves. 0 done, 1 when any save couldn't be read or repaired, 2 refused."""
+    """--update-saves. 0 done, 1 when any save couldn't be read or updated, 2 refused."""
     if not dry_run and game_running():
         log("--update-saves: Morrowind.exe is running; close it first (a save it writes would be overwritten). "
             "Nothing was written.")
@@ -736,7 +736,7 @@ def update_saves(order, data_dir, game_dir, count, dry_run=False, log=print, arc
                 new, did, dropped = repair(f.read(), cur, a)
             write_save(p, new, backup, manifest)
         except (OSError, T.FormatError) as e:
-            log(f"  Not repaired: {e}")
+            log(f"  Not updated: {e}")
             failed += 1
             continue
         repaired += 1
@@ -752,15 +752,15 @@ def update_saves(order, data_dir, game_dir, count, dry_run=False, log=print, arc
                                                ("lost_refs", "reference(s) to gone objects taken out"),
                                                ("lost_states", "saved state(s) of gone objects taken out"),
                                                ("no_mesh", "object(s) without a mesh taken out")) if did[k]]
-        log("  Repaired: " + ", ".join(parts) + (f". Dropped: {names(dropped)}" if dropped else ""))
+        log("  Updated: " + ", ".join(parts) + (f". Dropped: {names(dropped)}" if dropped else ""))
     if repaired:
-        log(f"\n{repaired} save(s) repaired; the originals are in {backup}.zip (--update-saves-undo puts them back).")
+        log(f"\n{repaired} save(s) updated; the originals are in {backup}.zip (--update-saves-undo puts them back).")
     elif not dry_run:
-        log("\nNo save needed a repair this phase can make.")
-    log("Not repaired yet: merged plugins' references (dropped, not mapped to the merge), scripts whose locals "
+        log("\nNo save needed an update this phase can make.")
+    log("Not updated yet: merged plugins' references (dropped, not mapped to the merge), scripts whose locals "
         "changed other than by --scriptfix, renamed object IDs and topics.")
     if failed:
-        log(f"{failed} save(s) couldn't be read or repaired (above).")
+        log(f"{failed} save(s) couldn't be read or updated (above).")
     return 1 if failed else 0
 
 

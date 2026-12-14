@@ -159,3 +159,34 @@ def test_containers_owned_by_someone_elsewhere_are_reported_once_per_cell(tmp_pa
     w._check_ownership()
     (msg,) = [i[-1] for i in w.r.issues if "here owned by" in i[-1]]
     assert "2 container(s)" in msg and "'hermit'" in msg and "'kalir': --fix gives them to them" in msg
+
+
+def test_things_added_to_a_shared_or_faction_owned_place_take_the_nearest_official_owner(tmp_path):
+    def thing(n, x, owner=None, faction=None, rank=None):
+        b = sub("FRMR", struct.pack("<I", n)) + sub("NAME", z("zz_bowl"))
+        b += sub("ANAM", z(owner)) if owner else b""
+        b += sub("CNAM", z(faction)) + sub("INDX", struct.pack("<i", rank)) if faction else b""
+        return b + sub("DATA", struct.pack("<6f", x, 0, 0, 0, 0, 0))
+    g = tmp_path / "Morrowind"
+    df = g / "Data Files"
+    df.mkdir(parents=True)
+    (g / "Morrowind.ini").write_text("[Game Files]\n")
+    official = [thing(30 + i, 0, owner="priest") for i in range(6)] + \
+        [thing(40 + i, 1000, faction="temple", rank=2) for i in range(5)] + [thing(50, 3000)]
+    plugin(df / "Morrowind.esm", [], BASE + [npc("priest", "Priest"), rec("MISC", sub("NAME", z("zz_bowl"))),
+                                             cell("Town, Temple", ref(29, "priest"), *official)])
+    plugin(df / "Mod.esp", [("Morrowind.esm", (df / "Morrowind.esm").stat().st_size)],
+           [cell("Town, Temple", thing(60, 20), thing(61, 1010), thing(62, 2990), thing(63, 9000))])
+    m.main([str(df), "--plugins", "Morrowind.esm", "Mod.esp", "--no-vortex", "--no-archive-lookup", "--fix",
+            "--yes", "--fix-log", str(g / "mwdialog_fixes.log")])
+    got = {}
+    for _o, t, _f, body in m.iter_records((df / m.CELL_WINNER_PATCH).read_bytes()):
+        if t == "CELL":
+            for blk in m.split_cell(body, 0)[1] + m.split_cell(body, 0)[3]:
+                d = dict(blk)
+                x = struct.unpack_from("<f", d["DATA"])[0]
+                got[x] = (m.cstr(d["ANAM"]) if "ANAM" in d else None, m.cstr(d["CNAM"]) if "CNAM" in d else None,
+                          struct.unpack("<i", d["INDX"])[0] if "INDX" in d else None)
+    # 2990: nearest official thing is public; 9000: nothing official in reach - neither is written
+    assert got == {20.0: ("priest", None, None), 1010.0: (None, "temple", 2)}
+    assert "nearest official thing" in (g / m.DOOR_OWNERS_LIST).read_text(encoding="utf-8")

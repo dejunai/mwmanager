@@ -98,3 +98,26 @@ def test_apply_writes_a_mipmapped_dds_and_moves_the_original_to_off(tmp_path, na
     kept = ah.OL.find_original(str(mod), "Textures\\" + name)
     assert kept and open(kept, "rb").read() == data
     assert todds(ah.check_folder(str(mod), m, str(df), set())[1]) == {}
+
+
+def test_animation_frames_keep_their_format(tmp_path):
+    # open issue 10: Inscribed Enchantments' 192 rune frames are a flip-book, not a world surface
+    g, df = game(tmp_path)
+    mod = g / "staging" / "Runes"
+    frames = [f"ie\\azure\\rune{i:03d}.tga" for i in range(12)]
+    put(mod, "Meshes/ie/azure.nif", nif(*frames, "ie\\azure_base.tga"))
+    for f in frames + ["ie\\azure_base.tga"]:
+        put(mod, "Textures/" + f.replace("\\", "/"), tga(64, 64))
+    _issues, fixes = ah.check_folder(str(mod), m, str(df), set())
+    assert sorted(todds(fixes)) == ["Textures/ie/azure_base.tga"]
+
+
+def test_a_short_numbered_run_is_still_a_world_texture(tmp_path):
+    g, df = game(tmp_path)
+    mod = g / "staging" / "Rocks"
+    names = [f"rock{i:02d}.tga" for i in range(1, ah.ANIM_FRAMES_MIN)]
+    put(mod, "Meshes/r/rocks.nif", nif(*names))
+    for n in names:
+        put(mod, "Textures/" + n, tga(64, 64))
+    _issues, fixes = ah.check_folder(str(mod), m, str(df), set())
+    assert len(todds(fixes)) == len(names)

@@ -152,9 +152,16 @@ def test_auto_turns_off_and_undo_restores(tmp_path, capsys):
     run(tmp_path, "--redundant-undo")
     assert order(tmp_path) == ["Morrowind.esm", "Small.esp", "Big.esp"]
     off, both = m.read_redundant(str(tmp_path))
-    assert off == {} and both == {frozenset(("small.esp", "big.esp"))}     # the undo is remembered as a keep
+    assert off == {} and both == set()                        # the undo is not a keep: its answers are wiped
     run(tmp_path, "--redundant-auto", "--no-interactive")
-    assert "Small.esp" in order(tmp_path)                    # not turned off again by itself
+    assert "Small.esp" not in order(tmp_path)                # decided again
+
+
+def test_a_named_undo_forgets_that_plugins_keep_both_answers(tmp_path):
+    game(tmp_path, SPEC)
+    m.write_redundant(str(tmp_path), {}, {frozenset(("small.esp", "big.esp")), frozenset(("x.esp", "y.esp"))})
+    run(tmp_path, "--redundant-undo", "Small.esp")
+    assert m.read_redundant(str(tmp_path))[1] == {frozenset(("x.esp", "y.esp"))}
 
 
 def test_dry_run_turns_nothing_off(tmp_path):
@@ -275,3 +282,63 @@ def test_auto_turning_off_a_soft_master_takes_it_out_of_the_patch(tmp_path):
     # "redundant (keep Morrowind.esm)", so the soft master stays
     assert order(tmp_path) == ["Morrowind.esm", "Danae Vv.esp", "HulStop.esp"]
     assert m.read_header_masters(paths["hulstop.esp"]) == ["Morrowind.esm", "Danae Vv.esp"]
+
+
+# --- superseded: later plugins replace it (find_superseded) ---
+IDS = "abcdefghijklmnopqrst"                                 # 20 objects
+
+
+def td(tmp_path_df=None):
+    return ("TD.esm", [misc(i, 1) for i in IDS], MW, "")
+
+
+def test_a_plugin_whose_every_change_a_later_one_makes_again_has_no_effect(tmp_path):
+    """Brighter Torches under Glowing Flames: the later plugin changes the same field of every record, so neither
+    the game nor the Multipatch keeps anything of the earlier one."""
+    df, _p = game(tmp_path, [td(), ("Torches.esp", [misc(i, 5) for i in IDS[:6]], [("TD.esm", 0)], ""),
+                             ("Flames.esp", [misc(i, 9) for i in IDS[:6]], [("TD.esm", 0)], "")])
+    r = find(df, ["TD.esm", "Torches.esp", "Flames.esp"])
+    assert [(e["plugin"], e["keep"], e["older"]) for e in r["superseded"]] == [("torches.esp", "flames.esp", False)]
+
+
+def test_a_field_the_later_plugin_leaves_alone_is_kept_by_the_multipatch_so_it_stays(tmp_path):
+    df, _p = game(tmp_path, [td(), ("Names.esp", [misc(i, 1, "Renamed") for i in IDS[:6]], [("TD.esm", 0)], ""),
+                             ("Prices.esp", [misc(i, 9) for i in IDS[:6]], [("TD.esm", 0)], "")])
+    assert find(df, ["TD.esm", "Names.esp", "Prices.esp"])["superseded"] == []
+
+
+def older_game(tmp_path, new_made_for):
+    """Old.esp, made for an older TD.esm, has 20 records New.esp also has and one only it has."""
+    df = tmp_path / "Data Files"
+    df.mkdir()
+    size = os.path.getsize(write(str(df), "TD.esm", td()[1]))
+    old = [misc(i, 5, "Old name") for i in IDS] + [misc("gone_item", 5)]
+    new = [misc(i, 7) for i in IDS]
+    write(str(df), "Old.esp", old, [("TD.esm", size // 2)])
+    write(str(df), "New.esp", new, [("TD.esm", size if new_made_for == "installed" else size // 4)])
+    return str(df)
+
+
+def test_an_older_build_of_a_later_plugins_work_is_superseded(tmp_path):
+    """Price Balance for Tamriel (made for Tamriel_Data 10) under Price Balance TR (made for 14.9): the later one
+    has nearly all its records and was made for newer masters; what the old one still wins is listed."""
+    df = older_game(tmp_path, "installed")
+    r = find(df, ["TD.esm", "Old.esp", "New.esp"])
+    [e] = r["superseded"]
+    assert (e["plugin"], e["keep"], e["older"], e["shared"], e["records"]) == ("old.esp", "new.esp", True, 20, 21)
+    assert e["left"] == [("MISC", "gone_item")]
+
+
+def test_not_superseded_when_the_later_plugin_was_made_for_older_masters(tmp_path):
+    df = older_game(tmp_path, "older")
+    assert find(df, ["TD.esm", "Old.esp", "New.esp"])["superseded"] == []
+
+
+def test_an_older_build_that_still_wins_records_is_asked_not_turned_off_by_auto(tmp_path):
+    # Price Balance for Tamriel still wins 25 records (Sky_Main's) over Price Balance TR: losing them is a choice
+    df = older_game(tmp_path, "installed")
+    assert find(df, ["TD.esm", "Old.esp", "New.esp"])["superseded"][0]["confidence"] == "medium"
+    m.write_load_order(str(tmp_path), ["TD.esm", "Old.esp", "New.esp"])
+    (tmp_path / "Morrowind.ini").write_text("[Game Files]\n", encoding="cp1252")
+    run(tmp_path, "--redundant-auto", "--no-interactive")
+    assert order(tmp_path) == ["TD.esm", "Old.esp", "New.esp"]

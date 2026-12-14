@@ -2028,9 +2028,12 @@ def prune_empty_directories(staging):
     return removed
 
 
-def apply(moves, staging, progress=None, head_extra=None):
+def apply(moves, staging, progress=None, head_extra=None, renamed=None):
     """Make the moves, journaling each. progress (a list) gets the index of every move done, as it is done,
-    so an interrupted run knows what is left. Returns the moves that failed."""
+    so an interrupted run knows what is left. renamed (a list) gets the index of every entry that moved,
+    linked or merged something, as upstream does, so only mods whose files really changed are scanned
+    again; duplicate removals, empty-folder removals and max_path_too_long.txt lists are left out.
+    Returns the moves that failed."""
     done, failed, packing = 0, [], {}
     total = len(moves)
     if total and os.environ.get("MWMANAGER_GUI") == "1":
@@ -2049,6 +2052,10 @@ def apply(moves, staging, progress=None, head_extra=None):
 
     plugins = sorted({name for src, _dst, _why in moves if (name := package_of(src))}, key=str.casefold)
     last_reported, last_time = -1, time.monotonic()
+
+    def renamed_done(index):
+        if renamed is not None:
+            renamed.append(index)
 
     def mark(index, *, force=False, record=True):
         nonlocal last_reported, last_time
@@ -2134,6 +2141,7 @@ def apply(moves, staging, progress=None, head_extra=None):
                         packing.setdefault(package_of(src), []).append((src, dst, why))
                     done += 1
                     mark(i)
+                    renamed_done(i)
                     continue
                 if os.path.isdir(src) and os.path.isdir(dst) and not os.path.samefile(src, dst):
                     # a folder moving onto one that is already there (MW Containers Animated: Data Files\Docs ->
@@ -2145,6 +2153,7 @@ def apply(moves, staging, progress=None, head_extra=None):
                     moved_dirs.append((os.path.abspath(src), os.path.abspath(dst)))
                     done += 1
                     mark(i)
+                    renamed_done(i)
                     continue
                 # journaled (on disk) before the move: a crash between the two never leaves a move --undo can't see
                 j.write(json.dumps({"src": src, "dst": dst, "plugin": package_of(src)}) + "\n")
@@ -2157,6 +2166,7 @@ def apply(moves, staging, progress=None, head_extra=None):
                     packing.setdefault(package_of(src), []).append((src, dst, why))
                 done += 1
                 mark(i)
+                renamed_done(i)
                 if NO_DIFFUSE_WARNING in why:
                     print(f"  WARNING: moved {src} -> {dst}: {NO_DIFFUSE_WARNING}")
             except OSError as e:

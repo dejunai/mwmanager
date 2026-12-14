@@ -88,9 +88,11 @@ function this.tick()
     local ok, list = pcall(tes3.findActorsInProximity, { reference = tes3.player, range = this.RANGE })
     for _, mob in ipairs(ok and list or {}) do take(mob) end
     for _, mob in ipairs(tes3.mobilePlayer.hostileActors or {}) do take(mob) end
-    local here = tes3.player.position
+    -- right after a load the player or a held reference can lack a position for a moment
+    local here = tes3.player and tes3.player.position
     for ref in pairs(held) do
-        if not near[ref] and (not ref.mobile or here:distance(ref.position) > this.LEAVE) then
+        local there = here and ref.position
+        if not near[ref] and (not ref.mobile or (there and here:distance(there) > this.LEAVE)) then
             pcall(this.release, ref)
         end
     end

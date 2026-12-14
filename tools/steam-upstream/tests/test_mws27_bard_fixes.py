@@ -38,7 +38,7 @@ event.register("save", blocker, { priority = 9000 })
 event.trigger("save", { filename = "quiksave", name = "Quicksave" })
 nextFrame()
 local hit
-for _, l in ipairs(logged) do if l:find("swallowed by another mod") then hit = l end end
+for _, l in ipairs(suitelogged) do if l:find("swallowed by another mod") then hit = l end end
 assert(hit and hit:find("someone\\else.lua:1 (priority 9000)", 1, true), "the handler list is read: " .. tostring(hit))
 print("OK")
 ''')
@@ -59,7 +59,7 @@ event.register("save", function() if hold then return false end end, { priority 
 event.trigger("save", { filename = "quiksave", name = "Quicksave" })
 nextFrame()
 local no
-for _, l in ipairs(logged) do if l:find("swallowed by another mod") then no = l end end
+for _, l in ipairs(suitelogged) do if l:find("swallowed by another mod") then no = l end end
 assert(no and no:find("Renamers reached: no, a handler above priority 0", 1, true), tostring(no))
 -- 3. held back below it: renamed first
 hold = false
@@ -68,7 +68,7 @@ event.register("save", function() return false end, { priority = -500 })
 event.trigger("save", { filename = "quiksave", name = "Quicksave" })
 nextFrame()
 local yes
-for _, l in ipairs(logged) do if l:find("swallowed by another mod") then yes = l end end
+for _, l in ipairs(suitelogged) do if l:find("swallowed by another mod") then yes = l end end
 assert(yes and yes:find("Renamers reached: yes, it was renamed to 'sss_q_1795779230'", 1, true), tostring(yes))
 print("OK")
 ''')

@@ -130,7 +130,7 @@ def test_repair_backs_up_rewrites_and_undo_puts_it_back(tmp_path, monkeypatch, c
     assert struct.unpack("<f", MS.T.first_sub(cells[0], b"SLFD")[:4])[0] == 3.0   # saved values kept, in order
 
     assert MS.update_saves(order(df), str(df), str(tmp_path), 15) == 0       # nothing left this phase can do
-    assert "No save needed a repair" in capsys.readouterr().out
+    assert "No save needed an update" in capsys.readouterr().out
     assert MS.undo(str(tmp_path)) == 0
     assert p.read_bytes() == original
     assert MS.undo(str(tmp_path)) == 1                                       # that run is undone
@@ -359,3 +359,10 @@ def test_two_runs_in_one_second_keep_two_backups(tmp_path, monkeypatch):
     assert sorted(q.name for q in folder.glob("*.json")) == ["update-saves-20260101-000000-2.json",
                                                              "update-saves-20260101-000000.json"]
     assert MS.undo(str(tmp_path)) == 0 and p.read_bytes() == original     # the second run's
+
+
+
+def test_full_always_syncs_master_sizes(tmp_path):
+    from test_mwmanager_hooks import full_args
+    import mwdialog_check as m
+    assert "--sync-master-sizes" in m.full_common_args(full_args(tmp_path))

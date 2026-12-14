@@ -64,6 +64,7 @@ import math
 from array import array
 import copy
 import csv
+import itertools
 import os
 import hashlib
 import re
@@ -162,7 +163,8 @@ from mwdialog_generated import (  # noqa: E402,F401
 from mwdialog_restore import (  # noqa: E402,F401
     DATES_UNDO_FILE, restore_all, restore_backups, restore_dates, run_clean_up, run_clean_up_undo
 )
-from mwdialog_ownership import door_owner_verdicts, item_owner_verdicts, unowned_added_verdicts  # noqa: E402,F401
+from mwdialog_ownership import door_owner_verdicts, item_owner_verdicts, nearest_owner_verdicts, \
+    unowned_added_verdicts  # noqa: E402,F401
 from mwdialog_footing import (  # noqa: E402,F401
     ADRIFT_GAP, find_adrift, find_float_drops, find_footing, ModelShapes, Placements, RESCUE_DATA, SUNK as ACTOR_SUNK, write_rescue_data,
     ref_history)
@@ -410,7 +412,23 @@ def build_compatibility_guard(args, plugins):
     if cell_conflicts_interactive(prompt_args):
         check_args.no_interactive = False
         check_args.defer_follow_up = True
-    return run_cell_conflicts(check_args, plugins, incompatible_only=True)
+    keep = {}
+    rc = run_cell_conflicts(check_args, plugins, incompatible_only=True, keep=keep)
+    # the same read serves --fix's doubled-plugin check, if no plugin changes in between
+    args._guard_ctx = (plugin_stamps(plugins), keep["ctx"]) if "ctx" in keep else None
+    return rc
+
+
+def plugin_stamps(plugins):
+    """Which plugins, in which order, and each file's size and time: equal stamps mean an equal cell read."""
+    out = []
+    for n, p in plugins:
+        try:
+            st = os.stat(p)
+            out.append((n.lower(), st.st_size, st.st_mtime_ns))
+        except OSError:
+            out.append((n.lower(), None, None))
+    return out
 
 
 def off_label(kind):
@@ -476,7 +494,7 @@ class Info:
 
 
 class Topic:
-    __slots__ = ("name", "key", "dtype", "source", "deleted", "deleted_by", "infos", "file_links", "defined_by")
+    __slots__ = ("name", "key", "dtype", "source", "deleted", "deleted_by", "infos", "file_links", "defined_by", "events")
 
     def __init__(self, name, dtype, source):
         self.name, self.dtype, self.source = name, dtype, source
@@ -486,9 +504,16 @@ class Topic:
         self.infos = OrderedDict()   # lowercase info id -> Info
         self.file_links = defaultdict(dict)   # plugin lower -> {info id lower: (prev lower, Info)}
         self.defined_by = defaultdict(list)   # info id lower -> plugin names (lower) that contain it, in load order
+        self.events = []                      # (plugin lower, info id lower, prev lower, deleted) in load order
+
+
+SCRIPT_SOURCE_NOTE = " (script supplied by "
 
 
 def issue_label(topic, info, msg):
+    if "not declared in speaker's script" in msg:
+        # The report names the winning source, while saved fix answers retain their existing key.
+        msg = msg.partition(SCRIPT_SOURCE_NOTE)[0]
     return f"{'[' + topic + '] ' if topic else ''}{info + ': ' if info else ''}{msg}"
 
 
@@ -568,6 +593,7 @@ class World:
         self.script_src = {}               # script id -> (plugin, script name, source text)
         self.missing_objects = {}          # object id lower -> {id, arrow (used as X->), used_by}
         self.placed = defaultdict(int)     # object id lower -> placed copies in the world
+        self.hidden_moves = []             # [(Topic, [(info key, new previous key)])]: --multipatch moves these
         self.ref_gone = set()              # (owner, cell, index) of master references deleted so far
         self.unplaced_by = {}              # object id lower -> plugin that deleted a placed copy
         self.arrow_targets = {}            # object id lower -> {id, used_by} for "X->" in scripts
@@ -883,6 +909,11 @@ class World:
             k = v >> 24
             o = obj.lower()
             ref = (name.lower() if k == 0 else (masters[k - 1].lower() if k <= len(masters) else None), v & 0xFFFFFF)
+            if ref[0] is None:                # kept out of resolution, but not silently
+                shown = (label or "").strip() or str(key[1])
+                self.r.add("WARN", name, "", "",
+                           f"cell '{shown}': reference {v & 0xFFFFFF} ({obj or 'no object'}) names master index "
+                           f"{k}, but this plugin lists {len(masters)} master(s); the reference is ignored")
             if ref[0] is not None:            # the last version of each reference (for _check_dangling_refs)
                 self.ref_last[ref] = None if (deleted or cell_deleted) else (name, off, key, label, v, obj, fields)
             if ref[0] is not None:            # the last plugin to place, edit or delete a reference decides
@@ -2817,6 +2848,7 @@ class World:
         topic.infos[key] = info
         if name.lower() not in topic.defined_by[key]:
             topic.defined_by[key].append(name.lower())
+        topic.events.append((name.lower(), key, info.prev.lower(), info.deleted))
         if not info.deleted:
             topic.file_links[name.lower()][key] = (info.prev.lower(), info)
 
@@ -2946,6 +2978,7 @@ class World:
             if not live:
                 r.add("INFO", t.source, t.name, "", "topic has no live responses")
             self._check_chain(t)
+            self._check_hidden(t)
             stage_seen = {}
             for info in live:
                 self._check_info(info, t, quest_stages, sound_files)
@@ -3019,6 +3052,152 @@ class World:
                         r.add("ERROR", first.source, t.name, first.id,
                               f"this plugin's own previous-entry (PNAM) links form a loop of {len(loop)} response(s)",
                               fix=(first.off, ("relink", loop), "broke the loop by re-linking to a response outside it"))
+
+    @staticmethod
+    def _merged_order(t, skip=None):
+        """The topic's responses in the order the game ends up with (without plugin skip), record by record in load
+        order: a new response goes right after its previous one (PNAM), first when it names none, last when the one
+        it names isn't loaded (yet); a response already there is changed where it stands, whatever its new PNAM
+        says; a deleted one leaves. (Seen in game: Improved Inns Expanded's bed question, a vanilla response it
+        re-links below its new answers, still answers first, so every answer loops back to it.)"""
+        order, there = [], set()
+        for pl, key, prev, dele in t.events:
+            if pl == skip:
+                continue
+            if dele:
+                if key in there:
+                    order.remove(key)
+                    there.discard(key)
+                continue
+            if key in there:
+                continue
+            if not prev:
+                order.insert(0, key)
+            elif prev in there:
+                order.insert(order.index(prev) + 1, key)
+            else:
+                order.append(key)
+            there.add(key)
+        return order
+
+    @staticmethod
+    def _covers(a, b):
+        """Is response a always a match wherever response b is (so a, above b, is picked and b never)?"""
+        for f in ("actor", "race", "cls", "faction", "cell", "pcfaction"):
+            v = getattr(a, f).lower()
+            if v and v != getattr(b, f).lower():
+                return False
+        if a.sex != -1 and a.sex != b.sex or a.disp > b.disp:
+            return False
+        if a.rank != -1 and b.rank < a.rank or a.pcrank != -1 and b.pcrank < a.pcrank:
+            return False
+        return set(a.conditions) <= set(b.conditions)
+
+    def _check_hidden(self, t):
+        """A response from another plugin, above this one in the merged topic, that matches wherever this one does:
+        the game picks the first match, so this one is never shown. Shared topic names are normal; this is the
+        problem they can cause. Also plans what --multipatch moves (hidden_moves)."""
+        if t.dtype not in (0, 2, 3) or len(t.file_links) < 2:          # topics, greetings, persuasion
+            return
+        ours = MULTI_PATCH_NAME.lower()
+        for key, a in self._hiders(t, self._merged_order(t)):
+            b = t.infos[key]
+            if b.source.lower() == ours:                # our own moved copy: its original's report covers it
+                continue
+            self.r.add("WARN", b.source, t.name, b.id,
+                       f"never shown: '{a.id}' from {a.source} sits above it in this topic and matches "
+                       f"wherever it does (the game picks the first match)", related_plugins=(a.source,))
+        # planned on the order without our own Multipatch, so a rebuild makes the same moves
+        skip = ours if ours in t.file_links or any(pl == ours for pl, *_r in t.events) else None
+        pos = self._merged_order(t, skip=skip)
+        moves = self._relinks(t, pos, skip) + self._plan_moves(t, pos, skip)
+        if moves:
+            self.hidden_moves.append((t, moves))
+
+    def _info(self, t, key, skip=None):
+        """The response as the last plugin other than skip has it (our Multipatch deletes what it moves)."""
+        if skip:
+            for pl in reversed(t.defined_by.get(key, ())):
+                if pl != skip and key in t.file_links.get(pl, {}):
+                    return t.file_links[pl][key][1]
+        return t.infos[key]
+
+    def _speaks(self, x):
+        return not (x.actor and self.placed.get(x.actor.lower(), 0) <= 0)   # "dialog placeholder" markers don't
+
+    def _hiders(self, t, order, skip=None):
+        """[(hidden key, the Info above that hides it)] in merged order."""
+        # a covers b only when each filter field of a is empty or b's own: the responses above are grouped by
+        # those fields, and only the (at most 64) groups that can cover b are searched, not every line above it
+        # (comparing each with all above took 17 minutes a scan on a 900-plugin list)
+        fields = ("actor", "race", "cls", "faction", "cell", "pcfaction")
+        groups, mod_above, out, n = defaultdict(list), False, [], 0
+        for key in order:
+            b = self._info(t, key, skip)
+            if not self._speaks(b):
+                continue
+            sig = tuple(getattr(b, f).lower() for f in fields)
+            official = b.source.lower() in OFFICIAL_MASTERS
+            if not official or mod_above:                               # official lines among themselves are fine
+                src, best = b.source.lower(), None
+                for g in itertools.product(*((("", v) if v else ("",)) for v in sig)):
+                    for i, x in groups.get(g, ()):
+                        if best is not None and i >= best[0]:
+                            break
+                        if x.source.lower() != src and self._covers(x, b):
+                            best = (i, x)
+                            break
+                if best is not None:
+                    out.append((key, best[1]))
+            groups[sig].append((n, b))
+            n += 1
+            mod_above = mod_above or not official
+        return out
+
+    def _relinks(self, t, pos, skip=None):
+        """A plugin that changes an existing response and links it (PNAM) after a response newer than it (one first
+        added later in the load order, as by that plugin or its add-on) means to move it there; the game changes it
+        where it stands instead. [(key, new previous key)], applied to pos."""
+        first = {}
+        for i, (pl, k, _p, _d) in enumerate(t.events):
+            if pl != skip:
+                first.setdefault(k, i)
+        moves = []
+        for key in list(pos):
+            defs = [pl for pl in t.defined_by.get(key, ()) if pl != skip and key in t.file_links.get(pl, {})]
+            if len(defs) < 2:
+                continue
+            prev = t.file_links[defs[-1]][key][0]
+            if not prev or prev not in pos or prev == key or first.get(prev, -1) < first.get(key, -1):
+                continue
+            i = pos.index(key)
+            if i > 0 and pos[i - 1] == prev:
+                continue
+            pos.remove(key)
+            pos.insert(pos.index(prev) + 1, key)
+            moves.append((key, prev))
+        return moves
+
+    def _plan_moves(self, t, pos, skip=None):
+        """Catch-all responses to move right below the last line each one hides, [(key, new previous key)], only
+        when every line it passes is one it already beat (stricter or the same) or one that never speaks: the
+        lines it hid then get their turn and nothing else changes. Applied to pos."""
+        by_hider = defaultdict(list)
+        for key, a in self._hiders(t, pos, skip):
+            by_hider[a.id.lower()].append(key)
+        moves = []
+        for a_key in [k for k in pos if k in by_hider]:
+            i = pos.index(a_key)
+            j = max(pos.index(b) for b in by_hider[a_key])
+            a = self._info(t, a_key, skip)
+            if j <= i or not all(not self._speaks(self._info(t, k, skip)) or self._covers(a, self._info(t, k, skip))
+                                 for k in pos[i + 1:j + 1]):
+                continue
+            target = pos[j]
+            pos.remove(a_key)
+            pos.insert(pos.index(target) + 1, a_key)
+            moves.append((a_key, target))
+        return moves
 
     def _exists(self, tags, value):
         return any(value.lower() in self.ids[tg] for tg in tags)
@@ -3201,12 +3380,16 @@ class World:
                 else:
                     add("INFO", f"{label} condition on '{cname}', but speaker '{info.actor}' has no script")
             elif script in self.script_locals and n not in self.script_locals[script]:
+                message = f"{label} condition on '{cname}', which is not declared in speaker's script '{script}'"
+                script_source = self.script_src.get(script)
+                if script_source:
+                    message += f"{SCRIPT_SOURCE_NOTE}{script_source[0]})"
                 if ctype == "3":
-                    add("ERROR", f"Local condition on '{cname}', which is not declared in speaker's script '{script}'",
-                        ("delete",), f"deleted response: '{script}' has no variable '{cname}', so this Local condition can never pass",
+                    add("ERROR", message, ("delete",),
+                        f"deleted response: '{script}' has no variable '{cname}', so this Local condition can never pass",
                         related_plugins=self._bug_sources(info.actor, script))
                 else:
-                    add("INFO", f"{label} condition on '{cname}', which is not declared in speaker's script '{script}'")
+                    add("INFO", message)
 
     RESULT_TARGET = r'^\s*(?:(?:"[^"]+"|[^\s;"<>]+?)\s*->\s*)?'
     RE_ADDTOPIC = re.compile(RESULT_TARGET + r'AddTopic[\s,]+(?:"([^"]+)"|([^\s,;"]+))', re.I)
@@ -3869,6 +4052,15 @@ def plan_fixes(report, world, plugins, only, patch_esm):
     return esp_plans, esm_plans, skipped, manual
 
 
+def keeps_shared_info(world, topic, info_id, plugin):
+    """True when the writer keeps this response rather than deleting it from `plugin`: an earlier file has it
+    too, and deleting a link from the middle of the game's response chain can freeze it in a loop."""
+    t = world.topics.get((topic or "").lower())
+    users = t.defined_by.get(info_id.lower(), []) if t and info_id else []
+    pl = plugin.lower()
+    return pl in users and any(u != pl for u in users[:users.index(pl)])
+
+
 def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
     """Rewrite one plugin according to its plan. Returns number of changes made.
     With `collect` (a list), nothing is written: each changed INFO is appended as
@@ -3897,6 +4089,15 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
         else:
             current = None
 
+    # A response another file has too is kept, not deleted: it never takes part in re-linking either, or its
+    # neighbours' links would skip a response that is still there (GOG stress run, LDM - Context Matters).
+    for off in [o for o in deleted_offs if collect is None and o in meta]:
+        if not any(o[0] == ("delete", "local") for o in plan[off]) \
+                and keeps_shared_info(world, meta[off]["topic"], meta[off]["id"], plugin):
+            deleted_offs.discard(off)
+            msg = next(msg for op, _desc, msg in plan[off] if op[0] == "delete")
+            log.append((plugin, msg, "left in place, not deleted: other plugins have this response too, and "
+                                     "deleting it can freeze the game's response list (it still can never play)"))
     kept_ids = defaultdict(set)   # topic -> ids of INFOs that survive in this file
     for off, m in meta.items():
         if off not in deleted_offs and m["id"]:
@@ -3921,13 +4122,6 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
             return True
         i = t.infos.get(link.lower()) if t else None
         return i is not None and not i.deleted and i.source.lower() != pl
-
-    def earlier_copy(topic, info_id):
-        t = topic_obj.get(topic)
-        if not t or not info_id:
-            return False
-        users = t.defined_by.get(info_id.lower(), [])
-        return any(u != pl for u in users[:users.index(pl)] if pl in users) if pl in users else False
 
     def owns(topic, info_id):
         t = topic_obj.get(topic)
@@ -3986,26 +4180,12 @@ def apply_plan(path, plugin, plan, world, log, collect=None, backup=True):
         if off in deleted_offs:
             m = meta.get(off, {})
             local_only = any(o[0] == ("delete", "local") for o in plan[off])
-            if (tag == "INFO" and not local_only and collect is None
-                    and earlier_copy(m.get("topic"), m.get("id"))):
-                # Another file has this response too. Deleting it would take a link out of the middle of
-                # the game's chain of responses, and any plugin still pointing at it (now, or after an
-                # update) can turn that chain into a circle the game freezes in. A response that can never
-                # play does no harm left where it is: kept as it is.
-                for op, desc, msg in plan[off]:
-                    if op[0] == "delete":
-                        log.append((plugin, msg, "left in place, not deleted: other plugins have this response "
-                                                 "too, and deleting it can freeze the game's response list "
-                                                 "(it still can never play)"))
-                        break
-                out.append(data[off:off + 16 + len(body)])
-                continue
             for op, desc, msg in plan[off]:
                 if op[0] == "delete":
                     log.append((plugin, msg, desc))
                     break
             changes += 1
-            if tag == "INFO" and not local_only and (collect is not None or earlier_copy(m.get("topic"), m.get("id"))):
+            if tag == "INFO" and not local_only and collect is not None:
                 # A deleted marker, not removal: removing it would let an earlier file's copy play again.
                 keep = [pack_sub(n, d) for n, d in iter_subs(body, off) if n in ("INAM", "PNAM", "NNAM", "DATA")]
                 nb = b"".join(keep) + pack_sub("DELE", b"\0\0\0\0")
@@ -6090,12 +6270,14 @@ def write_suite_data(args, plugins, order, ref_hist, land_v, labels, name_of, de
     return 0
 
 
-def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, aux_only=False):
+def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, aux_only=False, keep=None):
     """--cell-conflicts: plugins that don't know about each other (neither is a master of the other)
     but work on the same cells: both add many new objects in the same spot, both change the same
     placed objects differently, or both change the same cell settings. Report only.
     aux_only: only (re)write the MWSE suite's data (mwfloatfix / mwcollide / mwstranded / distant land) from this
-    load order - --fix calls it last, on the final order, so Cell Fixes' moves and deletions are the last word."""
+    load order - --fix calls it last, on the final order, so Cell Fixes' moves and deletions are the last word.
+    keep (with incompatible_only): when none is found, keep["ctx"] gets what collect=True returns, from the same
+    read - only when no recorded merge is active, since collect leaves a merge out and reads what it was built from."""
     if not collect and not incompatible_only and not aux_only:
         print("\n" + "=" * 70 + "\nCELL CONFLICTS\n" + "=" * 70)
     min_new = getattr(args, "conflict_min", 5)
@@ -6444,6 +6626,13 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
             del pairs[(a, b)]
         elif best_n:
             c["patched_some"] = (partial, best_n, len(cells))
+    def cell_ctx():
+        return {"pairs": pairs, "name_of": name_of, "total_new": total_new, "pos": pos, "masters": masters,
+                "doubled": lambda: doubled_objects(args, order, new_objs, pos, name_of, deps, cells_of),
+                "overlaps": lambda: overlap_objects(order, new_objs, pos, name_of, deps, cells_of,
+                                                    doubled_objects(args, order, new_objs, pos, name_of, deps,
+                                                                    cells_of)),
+                "edits": edits, "ref_hist": ref_hist}
     if not collect:
         if master_errors and (incompatible_only or getattr(args, "only_incompatible", False)):
             print("ERROR: cannot check incompatible plugins until unreadable plugins are repaired.",
@@ -6481,6 +6670,9 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
         if incompatible_only:
             incompatible = [(a, b) for (a, b), c in pairs.items() if c.get("incompatible")]
             if not incompatible:
+                merged = OUR.generated_lower(read_merge_record(os.path.dirname(os.path.abspath(args.data_dir))))
+                if keep is not None and not (merged & set(pos)):
+                    keep["ctx"] = cell_ctx()
                 return 0
             if preserve_saves(args) == "strict":
                 print("WARNING: incompatible moved-land plugins are active (--preserve-saves=strict keeps them):",
@@ -6497,12 +6689,7 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
                       file=sys.stderr)
                 return 2
     if collect:
-        return {"pairs": pairs, "name_of": name_of, "total_new": total_new, "pos": pos, "masters": masters,
-                "doubled": lambda: doubled_objects(args, order, new_objs, pos, name_of, deps, cells_of),
-                "overlaps": lambda: overlap_objects(order, new_objs, pos, name_of, deps, cells_of,
-                                                    doubled_objects(args, order, new_objs, pos, name_of, deps,
-                                                                    cells_of)),
-                "edits": edits, "ref_hist": ref_hist}
+        return cell_ctx()
     doors_at, arrivals = defaultdict(list), defaultdict(list)
     for bk, (_pi, ckey, at, dest, to, dele) in door_final.items():
         if dele:
@@ -6516,6 +6703,16 @@ def run_cell_conflicts(args, plugins, collect=False, incompatible_only=False, au
 
     def write_auxiliary():
         if args.dry_run:
+            return
+        if IN_FULL and not FULL_FINAL_PASS:
+            # --full's last --fix rewrites all of this from the final load order; only the stranded objects are
+            # needed sooner (Cell Fixes reads them for doors that arrive among them)
+            print("  MWSE suite data (mwcollide, mwfloatfix, distant land, mwperformers, quests): written by --full's "
+                  "last step, from the final load order")
+            try:
+                write_stranded_data(args, order, lost)
+            except (OSError, ValueError) as e:
+                print(f"  (could not write {STRANDED_DATA}: {e})", file=sys.stderr)
             return
         try:
             write_collide_data(args, order, new_objs, labels, pos, name_of, deps, cells_of)
@@ -7033,11 +7230,12 @@ def _conflict_session(args, ranked, name_of, masters, total_new, plugins=(), lab
             got = next((k for k, (w, x, _y, _l) in opts.items() if w == last["do"] and x.lower() == want), "")
             if got and last["do"] == "off" and not synthetic:
                 affected = last.get("affected")
-                planned = set(off_plans[got])
+                # our generated patches come and go with each build and are rebuilt anyway: never part of the match
+                planned = {n for n in off_plans[got] if not is_our_patch(n)}
                 if not isinstance(affected, list) or not all(isinstance(n, str) for n in affected):
                     if len(planned) != 1:
                         return ""
-                elif {n.lower() for n in affected} != planned:
+                elif {n.lower() for n in affected if not is_our_patch(n)} != planned:
                     return ""
             return got
 
@@ -7143,7 +7341,8 @@ def _conflict_session(args, ranked, name_of, masters, total_new, plugins=(), lab
                         print(f"ERROR: could not save that {x} lost to {y}: {e}", file=sys.stderr)
         answered[pair_key] = {"do": what, "plugin": x, "pair": [A, B], "when": time.strftime("%Y-%m-%d %H:%M")}
         if what == "off":
-            answered[pair_key]["affected"] = [active_names.get(n, name_of.get(n, n)) for n in off_plans[ans]]
+            answered[pair_key]["affected"] = [active_names.get(n, name_of.get(n, n)) for n in off_plans[ans]
+                                              if not is_our_patch(n)]
         save_now(pair_key)
         if what == "cell":
             for k in rebuilt(c):
@@ -7492,6 +7691,16 @@ def fix_cell_winners(args, plugins, report=None):
     own_last, own_vanilla, door_ids = {}, {}, set()  # owned refs: ref key -> last version / official owner
     door_hist = defaultdict(list)                # ref key -> [(plugin, group, block, cell key)] of doors into them
     base_owners = defaultdict(Counter)           # official interior -> owners of the official master's takeable things
+    base_things = defaultdict(list)              # official interior -> [(ref key, owner)] of those things
+
+    def thing_owner(blk):
+        """A placed reference's owner: ("npc", id), ("faction", id, rank) or None."""
+        a = next((cstr(d).lower() for s_, d in blk if s_ == "ANAM"), "")
+        if a:
+            return ("npc", a)
+        c = next((cstr(d).lower() for s_, d in blk if s_ == "CNAM"), "")
+        r = next((struct.unpack_from("<i", d)[0] for s_, d in blk if s_ == "INDX" and len(d) >= 4), 0)
+        return ("faction", c, r) if c else None
     added_last = {}                              # ref key -> (plugin, group, block, cell key): mods' objects there
     carry_lights, scripted_ids, official_ids = set(), set(), set()   # object ids: carried lights / with a script /
                                                                      # an official master's
@@ -7625,6 +7834,7 @@ def fix_cell_winners(args, plugins, report=None):
                         if key[0] == "i" and low in OFFICIAL_MASTERS and bk[0] == low and (
                                 oid in item_ids or oid in cont_ids or oid in carry_lights):
                             base_owners[key][next((cstr(d).lower() for s_, d in blk if s_ == "ANAM"), "")] += 1
+                            base_things[key].append((bk, thing_owner(blk)))
                         elif key[0] == "i" and key in base_owners and bk[0] not in OFFICIAL_MASTERS:
                             added_last[bk] = (low, grp, blk, key)
                         if key[0] == "i" and (bk in own_last or any(s_ == "ANAM" for s_, _d in blk)):
@@ -7639,6 +7849,7 @@ def fix_cell_winners(args, plugins, report=None):
 
     def has(blk, sub):
         return any(s_ == sub for s_, _d in blk)
+
 
     def name_in(blk):
         return next((cstr(d) for s_, d in blk if s_ == "NAME"), "")
@@ -8694,6 +8905,50 @@ def fix_cell_winners(args, plugins, report=None):
     if unowned_fixed:
         print(f"  Owners of things mods added with none: {unowned_fixed} given to the person who owns the rest of "
               f"the place (listed in {DOOR_OWNERS_LIST})")
+    # the rest, where several people or a faction own the place: the owner of the nearest official thing
+    given = {bk for ck in out for bk, (_g, blk_) in out[ck].items() if any(s_ in ("ANAM", "CNAM") for s_, _d in blk_)}
+    near_added = defaultdict(list)
+    for ck, refs in added.items():
+        for bk in refs:
+            dd = next((d for s_, d in added_last[bk][2] if s_ == "DATA" and len(d) >= 12), None)
+            if bk not in given and dd is not None:
+                near_added[ck].append((bk, struct.unpack_from("<3f", dd)))
+    things_now = {ck: [(ipos[(ck[1], b)][1:4], o) for b, o in v
+                       if (ck[1], b) in ipos and not ipos[(ck[1], b)][4]]   # where they are now; deleted ones out
+                  for ck, v in base_things.items()}
+    by_cell = defaultdict(list)
+    for ck, bk, owner in nearest_owner_verdicts(things_now, near_added, list(npc_refs.values()), npc_class,
+                                                npc_dead):
+        by_cell[ck].append((bk, owner))
+    near_fixed = 0
+    for ck, members in sorted(by_cell.items(), key=repr):
+        refs = tuple(sorted(bk for bk, _o in members))
+        by_pl = Counter(name_of.get(added_last[b][0], added_last[b][0]) for b in refs)
+        names = sorted({o[1] for _b, o in members})
+        if not fix_review(args).approve(", ".join(sorted(by_pl)), ("assign-nearest-owner", ck, refs),
+                                        f"{len(refs)} unowned references in {ck[1]}",
+                                        f"give each the owner of the nearest official thing ({', '.join(names[:4])}"
+                                        f"{', ...' if len(names) > 4 else ''}) in {CELL_WINNER_PATCH}"):
+            continue
+        for bk, owner in members:
+            pl, grp, blk, _ck = added_last[bk]
+            base = out[ck][bk][1] if bk in out.get(ck, {}) else [list(x) for x in blk]
+            at = next((i for i, (s_, _d) in enumerate(base) if s_ not in ("FRMR", "NAME", "UNAM", "XSCL")),
+                      len(base))
+            own = ([["ANAM", owner[1].encode(ENC, MW_ERRORS) + bytes(1)]] if owner[0] == "npc" else
+                   [["CNAM", owner[1].encode(ENC, MW_ERRORS) + bytes(1)], ["INDX", struct.pack("<i", owner[2])]])
+            put(ck, grp, bk, base[:at] + own + base[at:])
+        out_heads.setdefault(ck, heads.get(ck))
+        for pl, n in sorted(by_pl.items()):
+            msg = (f"{n} thing(s) placed here with no owner, where the official game owns the things around them: "
+                   f"--fix gives each the owner of the nearest official thing ({', '.join(names)})")
+            owners_fixed.append(f"{pl}: cell {ck[1]}: {msg}")
+            if report is not None:
+                report.add("WARN", pl, f"cell {ck[1]}", names[0], msg, related_plugins=None)
+        near_fixed += len(refs)
+    if near_fixed:
+        print(f"  Owners of things mods added with none: {near_fixed} given the owner of the nearest official thing "
+              f"in a place several people or a faction own (listed in {DOOR_OWNERS_LIST})")
     if not args.dry_run:
         with open(MP.state_path(game_dir, DOOR_OWNERS_LIST), "w", encoding="utf-8") as f:
             f.write(f"; door owners, {time.strftime('%Y-%m-%d %H:%M:%S')}: changed in {CELL_WINNER_PATCH}, then the "
@@ -9490,7 +9745,12 @@ def _fix_doubled(args, plugins):
     game_dir = os.path.dirname(os.path.abspath(args.data_dir))
     print("\n" + "=" * 70 + "\nDOUBLED PLUGINS (the same objects placed twice)\n" + "=" * 70)
     print("  Looking for plugins that place the same objects twice...", file=sys.stderr)
-    ctx = run_cell_conflicts(args, plugins, collect=True)
+    kept = getattr(args, "_guard_ctx", None)
+    args._guard_ctx = None
+    if kept and kept[0] == plugin_stamps(plugins):
+        ctx = kept[1]                              # the incompatible-plugin check just read these same files
+    else:
+        ctx = run_cell_conflicts(args, plugins, collect=True)
     args._cell_ctx = ctx                           # fix_cell_winners deletes the doubled objects from it
     pairs, name_of, total, pos, masters = (ctx["pairs"], ctx["name_of"], ctx["total_new"], ctx["pos"],
                                            ctx["masters"])
@@ -9612,11 +9872,27 @@ def rollback_reenabled_moves(restored):
         os.replace(target, source)
 
 
+def _active_as(name, active):
+    """The active plugin that is `name` (lowercase), allowing for its mod renaming it to another plugin extension
+    (AnthologySolstheimPatched.esm shipped as .esp); None when none is active."""
+    low = name.lower()
+    if low in active:
+        return low
+    stem, ext = os.path.splitext(low)
+    if ext in PLUGIN_EXTS:
+        return next((stem + e for e in PLUGIN_EXTS if stem + e in active), None)
+    return None
+
+
 def release_lost_winners(args):
     """Each plugin in mwdialog_disabled.txt was turned off in favour of another (the "winner": doubled with
     it, or conflicting with it). When that winner is gone - not in Data Files, or no longer active (in the
-    load order or inside an active merge) - the plugin that lost is turned back on. Runs at the start of
-    every run that isn't a dry run."""
+    load order or inside an active merge) - the plugin that lost is turned back on. Not while the winner is
+    active under another plugin extension, and not while another decision still turns it off: a recorded
+    incompatible loss, or a saved --cell-conflicts "turn it off" answer, against a plugin that is still active
+    (Dallara Fort Frostmoth: turned off for AnthologySolstheimPatched.esm, renamed .esp, and also against Solstheim
+    Tomb of The Snow Prince.esm; brought back, it could not be turned off again while the AutoMerge held it).
+    Runs at the start of every run that isn't a dry run."""
     if getattr(args, "plugins", None) or getattr(args, "openmw_cfg", None) or args.dry_run:
         return 0
     data_dir = os.path.abspath(args.data_dir)
@@ -9626,15 +9902,29 @@ def release_lost_winners(args):
         return 0
     lookup = index_dir(data_dir)
     active = {n.lower() for n in (read_load_order(args) or [])} | merged_away(game_dir, data_dir)
+    held = defaultdict(set)                            # loser -> plugins it still loses to (active ones only)
+    for loser, winner in read_incompatible_losers(game_dir):
+        held[loser].add(winner)
+    for v in read_conflict_answers(game_dir).values():
+        off, pair = str(v.get("plugin", "")).lower(), [str(x).lower() for x in v.get("pair", ())]
+        if v.get("do") == "off" and off in pair:
+            held[off].update(x for x in pair if x != off)
     lost = []
     for loser, why in rec.items():
         m = WINNER_RE.search(why)
         if not m:
             continue
         winner = m.group("w").strip()
+        if _active_as(winner, active):
+            continue                                   # the same mod under another extension: still here
+        keeps = sorted(filter(None, (_active_as(w, active) for w in held.get(loser.lower(), ()))))
+        if keeps:
+            print(f"  {loser}: turned off for {winner}, which is gone, but it stays off: it also lost to "
+                  f"{', '.join(os.path.basename(lookup[k]) if k in lookup else k for k in keeps)}, still active")
+            continue
         if winner.lower() not in lookup:
             lost.append((loser, winner, "is no longer in Data Files"))
-        elif winner.lower() not in active:
+        else:
             lost.append((loser, winner, "is no longer in the load order"))
     lost = [x for x in lost if reenable_candidate_path(data_dir, x[0], lookup)]
     if not lost:
@@ -9771,6 +10061,38 @@ def redundant_exact_lines(e, res, vroot, paths):
     return out
 
 
+def superseded_why(e, N):
+    """The reason a superseded plugin is turned off, as the record and the fix log keep it."""
+    if e["older"]:
+        lost = len(e["left"])
+        return (f"an older build of {N[e['keep']]}'s work ({N[e['keep']]} has {e['shared']} of its "
+                f"{e['records']} records; " + (f"{lost} it still won are lost)" if lost else "it won none of them)"))
+    return f"replaced by later plugins: nothing of it reaches the game ({N[e['keep']]} wins most of it)"
+
+
+def redundant_superseded_lines(e, res, vroot, paths):
+    """The explanation of one superseded plugin: header, 'why:', what it still wins, and the two plugins."""
+    N = res["names"]
+    l, k = e["plugin"], e["keep"]
+    out = [f"\n  [{e['confidence']}] {N[l]}  ->  turn off, keep {N[k]}"]
+    wins = ", ".join(f"{N[x]}: {n}" for x, n in sorted(e["copies"].items(), key=lambda kv: -kv[1]))
+    if e["older"]:
+        out.append(f"    why: an older build of the same work. {N[k]} loads later and has {e['shared']} of its "
+                   f"{e['records']} records ({wins} win them), and it was saved with newer versions of the masters "
+                   f"they share.")
+        if e["left"]:
+            out.append(f"    lost with it ({len(e['left'])}, the records it still wins): "
+                       + ", ".join(_id_text(x) for x in e["left"][:8]) + (", ..." if len(e["left"]) > 8 else ""))
+    else:
+        out.append(f"    why: later plugins win all {e['records']} of its records ({wins}) and change every field it "
+                   f"changes, so neither the game nor the Multipatch keeps anything of it.")
+    for line in describe_plugin(res, l, vroot, paths) + describe_plugin(res, k, vroot, paths):
+        out.append("  " + line)
+    for line in describe_overlap(res, l, k):
+        out.append("  " + line)
+    return out
+
+
 COVERED_BY = "covered by "      # the start of the record's reason for a covered plugin; the covering plugins follow, " | "-separated
 
 
@@ -9892,7 +10214,16 @@ def orphan_why(e):
             "that is used.")
 
 
-def write_unneeded_report(game_dir, res, disabled, kept, dry_run=False):
+UNNEEDED_WHY = "adds only records nothing else uses"     # the reason mwdialog_redundant.txt keeps for them
+
+
+def unneeded_earlier(game_dir, disabled=()):
+    """Plugins an earlier run disabled as unneeded that are still off (mwdialog_redundant.txt), minus `disabled`."""
+    now = {d.lower() for d in disabled}
+    return [n for n, (_k, why) in read_redundant(game_dir)[0].items() if why == UNNEEDED_WHY and n.lower() not in now]
+
+
+def write_unneeded_report(game_dir, res, disabled, kept, dry_run=False, earlier=()):
     """The report of the orphan check, next to the other files --redundant keeps (the tools' generated folder):
     for each plugin disabled as unneeded, or that would be, its name, why, its records by type and the name hint;
     then the orphans that were kept and why. Returns the path."""
@@ -9919,13 +10250,15 @@ def write_unneeded_report(game_dir, res, disabled, kept, dry_run=False):
         out += entry(e, "would be disabled: dry run" if dry_run else "disabled")
     if not disabled:
         out.append("  none")
+    if earlier:
+        out += ["", f"Disabled as unneeded by an earlier run, still off ({len(earlier)}):"] + [f"  {n}" for n in earlier]
     out += ["", f"Kept ({len(kept)}):"]
     for e, why in kept:
         out += entry(e, "kept")
         out.append(f"    kept because: {why}")
     if not kept:
         out.append("  none")
-    out += ["", unneeded_line(0 if dry_run else len(disabled))]
+    out += ["", unneeded_line(0 if dry_run else len(disabled) + len(earlier))]
     with atomic_open(path, encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
     return path
@@ -9945,12 +10278,13 @@ def finish_unneeded(args, game_dir, res, disabled, kept, vroot, paths, dry_run=F
         print(f"\n  Dry run: the report of the plugins disabled as unneeded ({UNNEEDED_REPORT}) was not written.")
         UNNEEDED_RUN = 0
         return
+    earlier = unneeded_earlier(game_dir, [N[e["plugin"]] for e in disabled])
     try:
-        path = write_unneeded_report(game_dir, res, disabled, kept_rows)
+        path = write_unneeded_report(game_dir, res, disabled, kept_rows, earlier=earlier)
         print(f"\n  Report of the plugins disabled as unneeded: {path}")
     except OSError as e:
         print(f"\n  Could not write the report of the plugins disabled as unneeded ({e}).")
-    UNNEEDED_RUN = len(disabled)
+    UNNEEDED_RUN = len(disabled) + len(earlier)         # every plugin off as unneeded now, not only this run's
 
 
 def _run_redundant(args):
@@ -9991,8 +10325,13 @@ def _run_redundant_steps(args):
             except (OSError, FormatError, IndexError):
                 pass
     lua_plugins, lua_ids = lua_mentions(data_dir)
+    try:                                               # master sizes headers had before a size sync rewrote them
+        original = {pl: {m: v.get("original") for m, v in (rec.get("masters") or {}).items()}
+                    for pl, rec in (mastercheck_module().read_sizes_record(game_dir) or {}).items()}
+    except (OSError, ValueError, AttributeError):
+        original = {}
     res = find_redundant(plugins, lua=lua_plugins, keep_both=both, no_candidates=ours,
-                         soft_masters=soft, lua_ids=lua_ids)
+                         soft_masters=soft, lua_ids=lua_ids, original_sizes=original)
     if res.get("unreadable"):
         print("No plugins will be turned off: could not read the master lists of "
               + ", ".join(res["unreadable"]) + ".")
@@ -10005,6 +10344,7 @@ def _run_redundant_steps(args):
     N = res["names"]
     exact, variant = res["exact"], res["variant"]
     covered = res.get("covered", [])
+    superseded = res.get("superseded", [])
     orphan = res.get("orphan", [])
     master_itm = res.get("master_itm", [])
     if off_rec:
@@ -10020,7 +10360,7 @@ def _run_redundant_steps(args):
         for e in master_itm:
             for line in redundant_master_itm_lines(e, res, vroot, paths):
                 print(line)
-    if not exact and not covered and not variant and not orphan:
+    if not exact and not covered and not superseded and not variant and not orphan:
         if not master_itm:
             print("  None found.")
         finish_unneeded(args, game_dir, res, [], res.get("orphan_kept", []), vroot, paths)
@@ -10033,7 +10373,7 @@ def _run_redundant_steps(args):
         """Will this group be asked about (so its explanation belongs right before its prompt)?"""
         if not interactive:
             return False
-        if kind in ("exact", "covered"):
+        if kind in ("exact", "covered", "superseded"):
             return not (auto and g["confidence"] == "high" and g["plugin"].endswith(".esp"))
         if kind == "orphan":
             return False                               # never asked: disabled, or kept, in every mode
@@ -10059,6 +10399,15 @@ def _run_redundant_steps(args):
             continue                                   # explained right before its question
         for line in redundant_covered_lines(e, res, vroot, paths):
             print(line)
+    if superseded:
+        print(f"\n  Replaced by later plugins ({len(superseded)}): nothing of it reaches the game, or it is an older "
+              f"build of a later plugin's work (made for older versions of their masters).")
+    for e in superseded:
+        groups.append(("superseded", e))
+        if asked("superseded", e):
+            continue                                   # explained right before its question
+        for line in redundant_superseded_lines(e, res, vroot, paths):
+            print(line)
     if orphan:
         print(f"\n  Adding only records nothing else uses ({len(orphan)}): usually a patch for a mod that isn't "
               f"installed. Taking one out changes no record in the game and loses nothing that is used.")
@@ -10077,7 +10426,7 @@ def _run_redundant_steps(args):
             continue                                   # explained right before its question
         for line in redundant_variant_lines(v, res, vroot, paths):
             print(line)
-    sure = [g for kind, g in groups if kind in ("exact", "covered") and g["confidence"] == "high"
+    sure = [g for kind, g in groups if kind in ("exact", "covered", "superseded") and g["confidence"] == "high"
             and g["plugin"].endswith(".esp")]
     if not interactive:
         why = "--no-interactive was given" if console else why_not_console
@@ -10088,7 +10437,7 @@ def _run_redundant_steps(args):
         print(f"\n  --redundant-auto: the {len(sure)} high-confidence duplicate(s) are turned off without asking; "
               f"asking about the other {len(groups) - len(sure)}.")
     # orphans are disabled in every mode, before any question (a "q" to stop asking doesn't stop it)
-    turn_off = [(g["plugin"], "", "adds only records nothing else uses") for kind, g in groups
+    turn_off = [(g["plugin"], "", UNNEEDED_WHY) for kind, g in groups
                 if kind == "orphan" and not is_master_file(g["plugin"])]
     new_both = set()
     quit_asking = False
@@ -10097,7 +10446,7 @@ def _run_redundant_steps(args):
             break
         if kind == "orphan":
             continue                                   # already in turn_off
-        if kind in ("exact", "covered"):
+        if kind in ("exact", "covered", "superseded"):
             l, k = g["plugin"], g["keep"]
             if is_master_file(l):                      # never: find_redundant doesn't offer a master
                 print(f"  Not turned off (a master .esm is never turned off): {N[l]}")
@@ -10106,23 +10455,36 @@ def _run_redundant_steps(args):
                 cover = sorted(g["copies"], key=lambda x: (-g["copies"][x], res["pos"][x]))
                 why_off = COVERED_BY + " | ".join(N[x] for x in cover)
                 keep_text = "covered by " + ", ".join(N[x] for x in cover[:-1]) + " and " + N[cover[-1]]
+            elif kind == "superseded":
+                why_off = superseded_why(g, N)
+                keep_text = "keep " + N[k]
             else:
                 why_off = "doubles " + N[k] + (" (all ITM)" if g["itm"] == g["records"] else "")
                 keep_text = "keep " + N[k]
+            if k and k in {x for x, _k, _w in turn_off}:   # its kept plugin was just turned off ([r] earlier)
+                continue
             if auto and g["confidence"] == "high" and l.endswith(".esp"):
                 turn_off.append((l, k, why_off))
                 continue
             if not interactive:
                 continue
-            for line in (redundant_covered_lines if kind == "covered" else redundant_exact_lines)(g, res, vroot, paths):
+            for line in {"covered": redundant_covered_lines, "superseded": redundant_superseded_lines}.get(
+                    kind, redundant_exact_lines)(g, res, vroot, paths):
                 print(line)
-            ans = ask(f"\n  [{g['confidence']}] {N[l]}: [o] turn it off ({keep_text})  [k] keep both  "
-                      f"[s] skip (ask again next time)  [q] stop asking > ")
+            # the other way round, when one plugin stands in for it and no other turned-off plugin relies on that one
+            kept_for = {kk for _l, kk, _w in turn_off if kk} | {
+                keeper.lower() for removed, (keeper, _why) in off_rec.items() if keeper and removed.lower() not in paths}
+            swap = kind != "covered" and k and not is_master_file(k) and k not in kept_for
+            ans = ask(f"\n  [{g['confidence']}] {N[l]}: [o] turn it off ({keep_text})  "
+                      + (f"[r] keep it, turn off {N[k]}  " if swap else "")
+                      + "[k] keep both  [s] skip (ask again next time)  [q] stop asking > ")
             if ans is None or ans.startswith("q"):
                 quit_asking = True
                 continue
-            if ans.startswith("o"):
-                turn_off.append((l, k, why_off if kind == "covered" else "doubles " + N[k]))
+            if ans.startswith("r") and swap:
+                turn_off.append((k, l, "another version of " + N[l] + " (your choice)"))
+            elif ans.startswith("o"):
+                turn_off.append((l, k, why_off if kind != "exact" else "doubles " + N[k]))
             elif ans.startswith("k"):
                 new_both.add(frozenset((l, k)))
         else:
@@ -10260,21 +10622,22 @@ def run_undo_all(args):
 
 
 def run_redundant_undo(args):
-    """--redundant-undo [NAME...]: turn back on what --redundant turned off (all of it, and forget the
-    keep-both choices, with no name)."""
+    """--redundant-undo [NAME...]: turn back on what --redundant turned off and forget its answers about it
+    (with no name: all of it, and every keep-both choice). Not a choice to keep: the next --redundant decides
+    again."""
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     off_rec, both = read_redundant(game_dir)
     want = {x.lower() for x in args.redundant_undo} if args.redundant_undo else {n.lower() for n in off_rec}
     todo = [n for n in off_rec if n.lower() in want]
-    if not todo and not (not args.redundant_undo and both):
+    forget = {p for p in both if not args.redundant_undo or p & want}   # a named plugin's answers go too
+    if not todo and not forget:
         print("--redundant-undo: nothing to undo. Turned off by --redundant: " + (", ".join(off_rec) or "none"))
         return 1
     if args.dry_run:
         print("--redundant-undo would turn back on: " + (", ".join(todo) or "nothing")
-              + ("" if args.redundant_undo else f"; and forget {len(both)} keep-both choice(s)"))
+              + (f"; and forget {len(forget)} keep-both choice(s)" if forget else ""))
         return 0
-    new_keep = set()
     if todo:
         lookup = index_dir(data_dir)
         cur = read_load_order(args) or []
@@ -10309,23 +10672,16 @@ def run_redundant_undo(args):
                   + ", ".join(missing))
         todo = [n for n in todo if n not in missing]
     for n in todo:
-        keep = off_rec.pop(n)[0]
-        # your undo is a choice to keep it: --redundant doesn't turn it off again by itself (an orphan, or a
-        # --redundant-auto duplicate of the plugin it was turned off for)
-        new_keep.add(frozenset((n.lower(), keep.lower() if keep else ORPHAN_PARTNER)))
+        off_rec.pop(n)
         fix_log_line(args, game_dir, f"--redundant-undo: turned {n} back on")
     pending = read_merge_rebuild(game_dir)
     if pending and todo:                     # a merge waiting to drop it no longer needs to
         low = {n.lower() for n in todo}
         pending = OrderedDict((k, [i for i in v if i.lower() not in low]) for k, v in pending.items())
         write_merge_rebuild(game_dir, OrderedDict((k, v) for k, v in pending.items() if v))
-    if not args.redundant_undo and both:
-        print(f"  Forgot {len(both)} keep-both choice(s).")
-        both = set()
-    if new_keep:
-        print(f"  Remembered as kept ({REDUNDANT_RECORD}): --redundant won't turn "
-              f"{'it' if len(new_keep) == 1 else 'them'} off again by itself.")
-    write_redundant(game_dir, off_rec, both | new_keep)
+    if forget:
+        print(f"  Forgot {len(forget)} keep-both choice(s).")
+    write_redundant(game_dir, off_rec, both - forget)
     return 0
 
 
@@ -11379,6 +11735,27 @@ def run_sort(args, plugins):
 # Main
 # --------------------------------------------------------------------------
 
+def full_reset_held(args, game_dir, rec, lookup):
+    """The plugins --cell-conflicts turned off that --full's reset leaves off: your answers are replayed
+    (--use-answers), a remembered answer turned this one off, and the plugin it lost to is in Data Files and stays
+    off the list being turned back on. The replay would turn it off again; turning it on first only changed the
+    load order, which made --cell-conflicts scan every plugin a second time."""
+    if not getattr(args, "use_answers", False):
+        return []
+    off = {(e.get("plugin") or "").lower() for e in read_conflict_answers(game_dir).values()
+           if isinstance(e, dict) and e.get("do") == "off"}
+    names = {n.lower() for n in rec}
+    held = []
+    for n, why in rec.items():
+        mt = WINNER_RE.search(why or "")
+        if not (why or "").startswith("turned off by --cell-conflicts") or not mt or n.lower() not in off:
+            continue
+        w = mt.group("w").strip().lower()
+        if w in lookup and w not in names:
+            held.append(n)
+    return held
+
+
 def full_reset(args, game_dir):
     """--full starts from scratch: undo what earlier runs decided, so this run decides it all again.
     (Restored .bak copies are not part of it: plugins --fix repaired stay repaired.)
@@ -11397,20 +11774,25 @@ def full_reset(args, game_dir):
         with open(gen_path, encoding="utf-8", errors="replace") as f:
             return any(l.strip() and not l.startswith(";") for l in f)
     has_gen = os.path.exists(gen_path) and has_gen_lines()
-    print(f"  plugins turned off by earlier runs, back on: {', '.join(rec) or 'none'}")
+    lookup = index_dir(os.path.abspath(args.data_dir))
+    held = full_reset_held(args, game_dir, rec, lookup)
+    back = [n for n in rec if n not in held]
+    print(f"  plugins turned off by earlier runs, back on: {', '.join(back) or 'none'}")
+    if held:
+        print(f"  kept off (your remembered conflict answer turns them off again, against a plugin still there): "
+              f"{', '.join(held)}")
     print(f"  [Order] rules from earlier --cell-conflicts runs removed: {len(earlier)}")
     print(f"  stand-in files from earlier asset checks removed: {'yes' if has_gen else 'none recorded'}")
     print(f"  rebuilt-interior choices from earlier --cell-conflicts runs removed: {len(read_cell_winners(game_dir))}")
-    lookup = index_dir(os.path.abspath(args.data_dir))
     order = read_load_order(args) or []
     gone = [n for n in order if n.lower() not in lookup]
     print(f"  plugins in the load order but not in Data Files, taken out: {', '.join(gone) or 'none'}")
     if args.dry_run:
         print("  (dry run: nothing changed)")
         return 0
-    if rec:
+    if back:
         a2 = copy.copy(args)
-        a2.reenable = []                     # all of them
+        a2.reenable = back
         run_reenable(a2)
     if earlier:
         shutil.copy2(rules_path, backup_path(rules_path))
@@ -11565,6 +11947,8 @@ def _classify_errors(args, scanned=None):
     esp_plans, esm_plans, _skipped, _manual = plan_fixes(report, world, plugins, None, True)
     planned = {(p.lower(), x[2]): (x[0][0], x[1]) for plans in (esp_plans, esm_plans)
                for p, pp in plans.items() for items in pp.values() for x in items}
+    planned_ops = {(p.lower(), x[2]): x[0] for plans in (esp_plans, esm_plans)
+                   for p, pp in plans.items() for items in pp.values() for x in items}
     item_plugins = {fx["plugin"].lower() for fx in getattr(world, "item_fixes", [])
                     if fx["plugin"].lower() not in world.unfixable}
     item_plugins |= {c["plugin"].lower() for c in getattr(world, "dangling_cells", [])}    # the Multipatch fixes these
@@ -11600,7 +11984,9 @@ def _classify_errors(args, scanned=None):
         label = issue_label(topic, info, msg)
         pl = plugin.lower()
         route = None
-        if (pl, label) in planned:
+        if (pl, label) in planned and not (          # a delete the writer will refuse stays unresolved
+                planned_ops[(pl, label)] == ("delete",) and pl.endswith(FIXABLE_EXT)
+                and keeps_shared_info(world, topic, info, plugin)):
             route = ("plan", planned[(pl, label)])
         elif (pl, msg) in pointer_msgs:
             route = ("item", pointer_msgs[(pl, msg)][:2])
@@ -11740,17 +12126,15 @@ def multipatch_aside(args, game_dir):
 
 
 def full_redundant_step(args, common):
-    """--full's redundant-plugins step: in a console, --redundant asks about every group (with the
-    descriptions and the overlap), --yes or not; with --redundant-auto the sure ones go without asking and
-    the rest is asked. With nobody to ask (no console, or --no-interactive) the high-confidence duplicates
-    are turned off and the rest is reported, saying why. --dry-run (in `common`) only reports."""
-    # --yes doesn't answer these: turning a mod off is asked about whenever someone is there to answer;
-    # only --redundant-auto turns the sure ones off without asking in a console
+    """--full's redundant-plugins step: the sure ones (high confidence) are turned off without asking, as
+    --redundant-auto does; in a console the rest is asked (with the descriptions and the overlap), --yes or not.
+    With nobody to ask (no console, or --no-interactive) the rest is reported, saying why. --dry-run (in `common`)
+    only reports."""
+    # --yes doesn't answer the questions: a mod that isn't a sure case is asked about whenever someone can answer
     console, _why = console_interactive()
-    auto = getattr(args, "redundant_auto", False)
     if console and not getattr(args, "no_interactive", False):
-        return ("redundant plugins (asks about each)",
-                ["--redundant"] + (["--redundant-auto"] if auto else []) + [c for c in common if c != "--no-interactive"])
+        return ("redundant plugins (sure ones turned off; asks about the rest)",
+                ["--redundant", "--redundant-auto"] + [c for c in common if c != "--no-interactive"])
     return ("redundant plugins (nobody to ask: sure ones turned off, the rest reported)", ["--redundant-auto"] + common)
 
 
@@ -11826,11 +12210,12 @@ FULL_COMMON_FLAGS = ("dry_run", "sync_master_sizes", "no_sounds", "no_mlox_rules
 
 def full_common_args(args):
     """The arguments --full adds to each step's mwdialog_check run: --fix-log, --encoding, --no-interactive, --yes,
-    the FULL_COMMON_FLAGS that are set, --collide-radius (not the default), --ini, --vortex-dir and
+    the FULL_COMMON_FLAGS that are set (--sync-master-sizes always), --collide-radius (not the default), --ini, --vortex-dir and
     --preserve-saves. For wrappers that run --full's steps themselves; run_full uses it."""
     common = ["--fix-log", args.fix_log, "--encoding", args.encoding, "--no-interactive"] + (["--yes"] if args.yes else [])
     for flag in FULL_COMMON_FLAGS:
-        if getattr(args, flag, False):
+        # --full always syncs master sizes: saves are updated right after it, against the headers as they are now
+        if getattr(args, flag, False) or flag == "sync_master_sizes":
             common.append("--" + flag.replace("_", "-"))
     if getattr(args, "collide_radius", COLLIDE_SWAP_RADIUS) != COLLIDE_SWAP_RADIUS:
         common += ["--collide-radius", f"{args.collide_radius:g}"]
@@ -12345,7 +12730,7 @@ def check_parser():
     tc.add_argument("--discard-fix-answers", action="store_true",
                     help=f"discard {FIX_ANSWERS_FILE}: changes answered keep in an earlier version are applied too")
     tc.add_argument("--sync-master-sizes", action="store_true",
-                    help="with --fix or --full: update compatible third-party ESP master sizes")
+                    help="with --fix: update compatible third-party ESP master sizes (--full always does)")
     tc.add_argument("--use-answers", action="store_true",
                     help="with --cell-conflicts: take every answer remembered in " + CONFLICT_ANSWERS_FILE
                          + " (a pair with none is asked in a console; skipped with --no-interactive or when "
@@ -12427,8 +12812,8 @@ def check_parser():
                     help="with --full: skip the redundant-plugins step (by default it runs early, so plugins doing "
                          "nothing another doesn't already do are turned off before anything else reads them)")
     tc.add_argument("--redundant-undo", nargs="*", metavar="NAME",
-                    help="turn back on plugins --redundant turned off (all of them, and forget the keep-both "
-                         "choices, with no name)")
+                    help="turn back on plugins --redundant turned off and forget its answers about them (all of "
+                         "them, and every keep-both choice, with no name); the next --redundant decides again")
     tc.add_argument("--trace", nargs="+", metavar="ID",
                     help="follow object IDs through the load order: who defines, places, deletes or scripts them")
     tc.add_argument("--clean", action="store_true",
@@ -12890,6 +13275,10 @@ def _main(argv=None):
     only = {o.lower() for o in args.only} if args.only else None
     if args.clean:
         run_clean(args, plugins, only)        # cleaned files are what the checks below see
+        if IN_FULL and not (args.fix or args.multipatch or args.patch_esm):
+            # --full's clean-only step: its last --fix scans, reports and syncs master sizes after every write
+            print("  (--full: no report here; the last step scans the final load order)")
+            return 0
 
     world = scan(args, plugins, bsas, data_dirs, report)
     if FULL_CHECK_SCANS is not None:

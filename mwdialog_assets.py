@@ -596,6 +596,23 @@ MIP_EXEMPT_DEFAULTS = {
 }
 _MIP_RULES = {}
 
+ANIM_FRAMES_MIN = 8                    # numbered textures of one stem in one model: an animation's frames
+_FRAME_RE = re.compile(r"^(.*?)(\d+)$")
+
+
+def animation_frames(tn):
+    """The textures in tn (one model's texture paths) that are frames of an animation: at least
+    ANIM_FRAMES_MIN names in one folder that differ only in a trailing number (Inscribed Enchantments'
+    rune000..rune191, Enhanced Detection's "hum 000051"). Flip-book frames are drawn as authored: no
+    conversion and no mipmaps (a world model names one texture per surface, not a numbered run)."""
+    groups = {}
+    for t in tn or ():
+        stem = os.path.splitext(t)[0]
+        mm = _FRAME_RE.match(stem)
+        if mm:
+            groups.setdefault(mm.group(1).rstrip(" _-"), []).append(t)
+    return {t for g in groups.values() if len(g) >= ANIM_FRAMES_MIN for t in g}
+
 
 def mip_rules(game_dir=None):
     """{kind: tuple of globs}: the defaults, changed by mwdialog_mip_exempt.txt in game_dir (read once)."""
@@ -2413,7 +2430,8 @@ def check_folder(root, m, data_dir=None, bsa_meshes=None, stats=None):
 
     def note_model(rel, tn):
         if rel.lower().endswith(".nif") and tn and not mip_exempt_mesh(rel, rules):
-            world_tex.update(tex_stem(t) for t in tn)
+            frames = animation_frames(tn)
+            world_tex.update(tex_stem(t) for t in tn if t not in frames)
 
     def want_mips(rel):
         p = _dfrel(rel)
@@ -2702,6 +2720,22 @@ def ascii_name(rel):
     return "".join(out)
 
 
+def _differing_files(old, new):
+    """Paths (under old) of files whose same-named counterpart under new has different bytes; files with no
+    counterpart, or the same bytes, are not listed."""
+    import filecmp
+    if os.path.isfile(old):
+        return [os.path.basename(old)] if os.path.isfile(new) and not filecmp.cmp(old, new, shallow=False) else []
+    out = []
+    for d, _dirs, files in os.walk(old):
+        for fn in files:
+            a = os.path.join(d, fn)
+            b = os.path.join(new, os.path.relpath(a, old))
+            if os.path.isfile(b) and not filecmp.cmp(a, b, shallow=False):
+                out.append(os.path.relpath(a, old))
+    return sorted(out)
+
+
 def rename_ascii(root, full, rel, new_rel, log, data_dir=None, run_id=None, journal=None):
     """Rename a file or folder (and the folders on its way) to its ASCII name, and change the name in the
     mod's own plugins (Windows-1252, as Morrowind writes them; same length, so changed in place)."""
@@ -2711,6 +2745,13 @@ def rename_ascii(root, full, rel, new_rel, log, data_dir=None, run_id=None, jour
         os.makedirs(dest_dir, exist_ok=True)
     same = (os.path.exists(full) and os.path.exists(new_full)
             and os.path.normcase(os.path.abspath(full)) == os.path.normcase(os.path.abspath(new_full)))
+    differ = [] if same or not os.path.exists(new_full) else _differing_files(full, new_full)
+    if differ:
+        # the mod ships both names with different content (Tamriel Rebuilt's Nord and Orc voices): both stay,
+        # and so do the plugins' names for them
+        shown = ", ".join(differ[:3]) + (f" and {len(differ) - 3} more" if len(differ) > 3 else "")
+        log(f"WARN {rel}: not renamed; {new_rel} already exists with different content ({shown}); both kept")
+        return False
     if not os.path.exists(new_full):
         os.replace(full, new_full)
     elif os.path.exists(full) and not same:
@@ -2971,9 +3012,10 @@ def apply_folder(root, fixes, m, game_dir, plugin_name, data_dir=None, run_id=No
     for kind, full, rel, job in fixes:
         if kind == "ascii":
             try:
-                rename_ascii(root, full, rel, job, lambda t: print("  " + t),
-                             data_dir=data_dir, run_id=run_id, journal=journal)
-                renamed[full] = (os.path.join(root, job), job)
+                # both kept (different content): the file's other repairs stay on it, not on the ASCII one
+                if rename_ascii(root, full, rel, job, lambda t: print("  " + t),
+                                data_dir=data_dir, run_id=run_id, journal=journal) is not False:
+                    renamed[full] = (os.path.join(root, job), job)
                 done += 1
             except OSError as e:
                 skipped.append(f"{rel} ({e})")
@@ -3101,6 +3143,9 @@ def apply_folder(root, fixes, m, game_dir, plugin_name, data_dir=None, run_id=No
                     os.remove(out)
             elif kind == "snd":
                 if job.get("strip") and set(job) == {"strip"}:
+                    # the tag must still be there: an identical copy renamed onto this file may have taken it off
+                    if data[:3] != b"ID3" or m.mp3_first_frame(data[job["strip"]:job["strip"] + 8192]) != 0:
+                        continue
                     new = data[job["strip"]:]
                 else:
                     if not ff:

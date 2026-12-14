@@ -98,14 +98,14 @@ def test_no_redundant_skips_the_step(staged, tmp_path):
     assert "Small.esp" in order(tmp_path)
 
 
-def test_console_asks_instead(staged, tmp_path, monkeypatch):
+def test_console_runs_auto_for_sure_ones(staged, tmp_path, monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
     import builtins
     monkeypatch.setattr(builtins, "input", lambda p="": "k")
     m.run_full(full_args(tmp_path))
     red = next(c[0] for c in staged if c[0][0] in ("--redundant", "--redundant-auto"))
-    assert red[0] == "--redundant" and "--no-interactive" not in red
-    assert "Small.esp" in order(tmp_path)                       # kept both, as answered
+    assert red[0] == "--redundant" and "--redundant-auto" in red and "--no-interactive" not in red
+    assert "Small.esp" not in order(tmp_path)                   # a sure duplicate: turned off, not asked
 
 
 def test_non_interactive_full_only_turns_off_sure_duplicates(staged, tmp_path):

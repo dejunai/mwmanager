@@ -13,7 +13,8 @@ pytestmark = pytest.mark.skipif(not os.path.isfile(LUAJIT), reason="LuaJIT not a
 
 BOOT = r"""
 handlers = {}
-package.loaded["suitelog"] = { info = function() end }
+logs = 0
+package.loaded["suitelog"] = { info = function() logs = logs + 1 end }
 package.loaded["mwpluginpatches.config"] = { enabled = true, intruderKeyholderEnabled = true }
 intruder = { blacklist = { ["Balmora, Guild of Mages"] = true } }
 package.loaded["Syanide.Intruder.config"] = intruder
@@ -77,5 +78,22 @@ handlers.cellChanged()
 handlers.menuEnter()
 assert(intruder.blacklist[quarters.id] == true, "the player's own entry is never taken out")
 assert(intruder.blacklist["Balmora, Guild of Mages"] == true)
+print("ok")
+""")
+
+
+def test_the_key_line_is_logged_once_per_cell_not_on_every_menu_close():
+    run(r"""
+carried[attic] = true
+cell = quarters
+handlers.cellChanged()
+for _ = 1, 5 do handlers.menuEnter() handlers.menuExit() end
+assert(logs == 1, "logged " .. logs .. " times")
+assert(intruder.blacklist[quarters.id], "still welcome")
+cell = shop
+handlers.cellChanged()
+cell = quarters
+handlers.cellChanged()
+assert(logs == 2, "back in the cell after leaving: logged again")
 print("ok")
 """)

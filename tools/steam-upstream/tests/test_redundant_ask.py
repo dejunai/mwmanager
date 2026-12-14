@@ -25,15 +25,14 @@ def console(monkeypatch, answers):
     return asked
 
 
-def test_full_with_yes_still_asks_in_a_console(staged, tmp_path, monkeypatch):
-    """The user's run: --add-all-esp --full --yes in PowerShell. --yes must not turn mods off unasked."""
-    asked = console(monkeypatch, ["s"] * 10)
+def test_full_in_a_console_turns_off_sure_ones_without_asking(staged, tmp_path, monkeypatch):
+    """--full runs --redundant-auto: Small.esp, an exact copy of part of Big.esp, goes without a question."""
+    asked = console(monkeypatch, ["n"] * 10)
     m.run_full(full_args(tmp_path, yes=True))
-    asked = [a for a in asked if "turn it off" in a]
     red = next(c[0] for c in staged if c[0][0] in ("--redundant", "--redundant-auto"))
-    assert red[0] == "--redundant" and "--redundant-auto" not in red and "--no-interactive" not in red
-    assert len(asked) == 1 and "Small.esp" in asked[0]
-    assert "Small.esp" in order(tmp_path)                       # skipped, as answered
+    assert "--redundant-auto" in red and "--no-interactive" not in red
+    assert not [a for a in asked if "turn it off" in a]
+    assert "Small.esp" not in order(tmp_path)
 
 
 def test_full_redundant_auto_in_console_turns_off_sure_ones_and_asks_the_rest(staged, tmp_path, monkeypatch):
@@ -161,3 +160,25 @@ def test_no_console_at_all(monkeypatch):
     monkeypatch.setattr(sys, "stdout", io.StringIO())
     ok, why = m.console_interactive()
     assert not ok and "output isn't on screen" in why
+
+
+def test_r_keeps_the_plugin_asked_about_and_turns_off_the_other(tmp_path, monkeypatch):
+    # Small.esp doubles Big.esp: [r] keeps Small and turns Big off instead, remembered as the user's choice
+    game(tmp_path, [BASE, ("Small.esp", [misc("a", 7)], MW, ""), ("Big.esp", [misc("a", 7), misc("b", 9)], MW, "")])
+    asked = console(monkeypatch, ["r"])
+    run(tmp_path, "--redundant")
+    assert len(asked) == 1 and "[r] keep it, turn off Big.esp" in asked[0]
+    assert order(tmp_path) == ["Morrowind.esm", "Small.esp"]
+    off, _both = m.read_redundant(str(tmp_path))
+    assert off["Big.esp"][0] == "Small.esp" and "your choice" in off["Big.esp"][1]
+
+
+def test_r_keeps_an_older_build_and_turns_off_the_newer_one(tmp_path, monkeypatch):
+    from test_redundant import older_game
+    df = older_game(tmp_path, "installed")
+    m.write_load_order(str(tmp_path), ["TD.esm", "Old.esp", "New.esp"])
+    (tmp_path / "Morrowind.ini").write_text("[Game Files]\n", encoding="cp1252")
+    asked = console(monkeypatch, ["r"])
+    run(tmp_path, "--redundant", "--redundant-auto")
+    assert len(asked) == 1 and "[r] keep it, turn off New.esp" in asked[0]
+    assert order(tmp_path) == ["TD.esm", "Old.esp"]
