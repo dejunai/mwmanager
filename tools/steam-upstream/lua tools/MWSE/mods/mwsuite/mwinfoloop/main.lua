@@ -27,6 +27,7 @@ local logInfo = require("suitelog").info
 
 local VERSION = "2.0.0"
 local CACHE_VERSION = 2
+local CHOICE_LOOP_LIMIT = 3 -- default for choiceLoopLimit; the Settings text and the log read it, so they cannot drift
 local CACHE_NAME = "mwinfoloop_cache" -- Data Files\MWSE\config\mwinfoloop_cache.json
 local LOG_DIR = "Data Files\\MWSE\\logs"
 local LOG_PATH = LOG_DIR .. "\\mwinfoloop.log"
@@ -44,7 +45,7 @@ local config = mwse.loadConfig("mwinfoloop", {
     breakWithLine = true,    -- let one line through when a walk goes round in a circle
     liveTrace = false,       -- log every picked response (id lookups hit the disk; human speed only)
     breakChoiceLoops = false, -- skip a response picked choiceLoopLimit times in a row via Choice answers
-    choiceLoopLimit = 3,
+    choiceLoopLimit = CHOICE_LOOP_LIMIT,
     scanBudgetMs = 20,       -- time spent checking per frame while the pop-up is up
 })
 M.config = config
@@ -583,7 +584,7 @@ event.register(tes3.event.dialogueFiltered, function(e)
         else
             answer.info, answer.repeats = e.info, 1
         end
-        local limit = tonumber(config.choiceLoopLimit) or 3
+        local limit = tonumber(config.choiceLoopLimit) or CHOICE_LOOP_LIMIT
         if answer.repeats == limit then
             log("conversation loop? topic '%s': response %s (%s) picked %d times in a row via Choice answers%s",
                 dialId(e.dialogue), infoId(e.info), infoSource(e.info), limit,
@@ -636,8 +637,9 @@ event.register(tes3.event.modConfigReady, function()
         description = "When a loop is found, lets one line through so the conversation can end. This is the only way "
             .. "to stop it. Off = only log it, and the game will freeze." })
     page:createOnOffButton({ label = "Skip responses repeated through Choice answers", configKey = "breakChoiceLoops",
-        description = "If the same reply comes up 8 times in a row through answer choices, it is skipped for the "
-            .. "rest of that conversation. Off = only log it." })
+        description = "If the same reply comes up " .. (tonumber(config.choiceLoopLimit) or CHOICE_LOOP_LIMIT)
+            .. " times in a row through answer choices, it is skipped for the rest of that conversation. "
+            .. "Off = only log it." })
     page:createOnOffButton({ label = "Log every picked response", configKey = "liveTrace",
         description = "For troubleshooting: writes every reply shown to the log. Slightly slower." })
     page:createButton({

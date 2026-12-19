@@ -36,6 +36,8 @@ OBJECT_TAGS = {t.encode() for t in ("ACTI", "ALCH", "APPA", "ARMO", "BOOK", "CLO
                                      "LEVC", "LEVI", "LIGH", "LOCK", "MISC", "NPC_", "PROB", "REPA", "STAT", "WEAP")}
 STATE_TAGS = ("NPCC", "CREC", "CNTC")       # a save's state of one object (inventory, AI): keyed by the object's id
 LOCALS = (("SLSD", 2), ("SLLD", 4), ("SLFD", 4))   # shorts, longs, floats: subrecord and bytes per value
+MAX_LOCAL_COUNT = 4096                     # per kind (short/long/float): far above any real script
+MAX_LOCAL_PAD_BYTES = 64 * 1024            # most bytes one script's padding may add
 
 
 def frmr(b):
@@ -298,10 +300,16 @@ def current_state(order, data_dir, game_dir, script_ids, object_ids=(), archives
 
 
 def paddable(sid, saved, cur):
-    """True when scriptfix rewrote the script and it only gained locals (it adds them after the author's)."""
+    """True when scriptfix rewrote the script and it only gained locals (it adds them after the author's). A count
+    above MAX_LOCAL_COUNT or padding above MAX_LOCAL_PAD_BYTES is refused: a tiny malformed header must not ask
+    for gigabytes of zero bytes."""
     now = cur["counts"].get(sid)
-    return (now is not None and now != saved and sid in cur["scriptfix"]
-            and all(a >= b for a, b in zip(now, saved)))
+    if now is None or now == saved or sid not in cur["scriptfix"]:
+        return False
+    if not all(b <= a <= MAX_LOCAL_COUNT for a, b in zip(now, saved)):
+        return False
+    added = sum(w * (a - b) for (_n, w), a, b in zip(LOCALS, now, saved))
+    return added <= MAX_LOCAL_PAD_BYTES
 
 
 def renames(masters, cur):
@@ -443,8 +451,13 @@ def pad_locals(subs, saved, now):
     if at is None:
         return None
     for (n, w), c in zip(LOCALS, saved):
-        if len(vals[n]) != w * c:
+        if not (0 <= c <= MAX_LOCAL_COUNT) or len(vals[n]) != w * c:
             return None
+    for (n, w), c0, c1 in zip(LOCALS, saved, now):
+        if not (0 <= c0 <= c1 <= MAX_LOCAL_COUNT):
+            return None
+    if sum(w * (c1 - c0) for (_n, w), c0, c1 in zip(LOCALS, saved, now)) > MAX_LOCAL_PAD_BYTES:
+        return None
     out[at - 1] = ("SLCS", struct.pack("<3I", *now))
     out[at:at] = [(n, vals[n] + b"\0" * (w * (c1 - c0))) for (n, w), c0, c1 in zip(LOCALS, saved, now) if c1]
     return out

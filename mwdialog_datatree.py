@@ -453,18 +453,31 @@ class ModelAssets:
         if f is None:
             ah = asset_health_module()
             tn, stems = {}, set()
+            parsed = {}                            # (offset, size) -> shared texture-ref tuple, or None
             try:
                 idx = bsa_index(bsa)
                 items = sorted((v[0], v[1], name[7:]) for name, v in idx.items() if name.startswith("meshes\\"))
                 print(f"Reading the models in {os.path.basename(bsa)} ({len(items)})...", file=sys.stderr)
+                file_size = st.st_size if st is not None else os.path.getsize(bsa)
                 with open(bsa, "rb") as fh:
                     for off, n, rel in items:
-                        fh.seek(off)
-                        data = fh.read(n)
-                        t = nif_texture_refs(data)
+                        if off < 0 or n < 0 or off + n > file_size:
+                            continue               # a bad index entry: never read past the archive
+                        rng = (off, n)
+                        if rng in parsed:
+                            t = parsed[rng]        # another name for the same bytes: share the parsed facts
+                        else:
+                            fh.seek(off)
+                            data = fh.read(n)
+                            if len(data) != n:
+                                t = None
+                            else:
+                                refs = nif_texture_refs(data)
+                                t = refs if refs else None      # shared between aliases: callers never change it
+                                stems.update(x for x, _e in ah.names_by_ext(data, (b"dds", b"tga", b"bmp")))
+                            parsed[rng] = t
                         if t:
                             tn[rel] = t
-                        stems.update(x for x, _e in ah.names_by_ext(data, (b"dds", b"tga", b"bmp")))
             except (OSError, struct.error, FormatError) as e:
                 print(f"  note: couldn't read the models in {os.path.basename(bsa)} ({e})", file=sys.stderr)
             f = {"tn": tn, "stems": sorted(stems)}

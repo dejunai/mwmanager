@@ -442,6 +442,7 @@ RULES_REV = 11                 # bump when a rule changes, so cached findings ar
                                # (6: the I1 image-path rule is gone: icons and textures stay as the mod ships them)
                                # (9: HK1, the hotkey menu guard)
                                # (10: A4 activate.activator, and annotated handlers)
+                               # (11: A1 ref.tempData and A8 mobile.animationController guards)
 # console-only commands; replacement suggestions follow the guide's table where it has one
 CONSOLE_ONLY = {"togglepov": "tes3.togglePOV() (or tes3.force1stPerson() / tes3.force3rdPerson())",
                 "tcl": "console only (no script command)", "tai": "console only (no script command)",
@@ -4819,16 +4820,56 @@ def sha(b):
     return hashlib.sha1(b, usedforsecurity=False).hexdigest()
 
 
-def write_in_place(path, data):
+def _default_write_root(path):
+    """The folder a write to `path` must stay inside when no staged root is active: the mod folder above
+    MWSE\\mods, the MWSE\\core folder, else None (then only a link at the file itself is checked)."""
+    p = os.path.abspath(os.fspath(path))
+    m = re.search(r"(?i)[\\/]mwse[\\/](mods|core)(?=[\\/])", p)
+    if not m:
+        return None
+    return p[:m.end()] if m.group(1).lower() == "core" else p[:m.start()]
+
+
+def _write_root(path, root=None):
+    if root:
+        return root
+    if MS.active():
+        hit = MS.staging_root_of(path)
+        if hit:
+            return hit
+    return _default_write_root(path)
+
+
+def write_in_place(path, data, root=None):
     """Rewrite the file through the same handle (r+b, then truncate): the file keeps its identity, so a Vortex
     hard link between staging and Data Files stays shared and both copies receive the patch. During a staged run
     a write whose path is under Data Files is still refused (check_write). Replacing the staged file used to
     break the link, leave the live copy unpatched, and a later Vortex repair put the old staged file back.
+    A symbolic link or junction at the target, or a folder between the approved root (the staged folder, or the
+    mod folder above MWSE\\mods / MWSE\\core) and it, is refused; hard links stay allowed (same file, another
+    name). The opened handle must still be the file the checks saw (same device and file number) before any
+    byte changes.
     An in-place write can't be atomic: if it fails, the original bytes are written straight back before the error
     is raised, so neither name is left half written (the journal's backup covers a failure of that too)."""
     if MS.active():
         MS.check_write(path)
+    base = _write_root(path, root)
+    why = MS.link_target_problem(path, base)
+    if why:
+        raise OSError(f"{path}: refusing to write through a link ({why})")
+    try:
+        before = os.stat(path)
+    except OSError as e:
+        raise OSError(f"{path}: {e}")
     with open(path, "r+b") as f:
+        st = os.fstat(f.fileno())
+        if before.st_ino and st.st_ino and (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino):
+            raise OSError(f"{path}: the file changed identity before the write")
+        if not os.path.samestat(os.stat(path), st):
+            raise OSError(f"{path}: the file changed before the write")
+        why = MS.link_target_problem(path, base)
+        if why:
+            raise OSError(f"{path}: refusing to write through a link ({why})")
         old = f.read()
         try:
             f.seek(0)
@@ -5116,8 +5157,8 @@ def check_paths(paths, cfg, include_own=False, checker=None, level="high", data_
             own_rules = set(OWN_FIX_RULES) if include_own and \
                 key.split("/", 1)[0].lower() in own_mod_names(cfg) else None
             if log_exempt(cfg, key):
-                with open(p, encoding="latin-1") as fh:
-                    old_text = unbrand(fh.read())
+                with open(p, "rb") as fh:            # bytes: keep the file's own line endings (CRLF stays)
+                    old_text = unbrand(fh.read().decode("latin-1"))
                 new_text = remove_log_shim(old_text)
                 if new_text is not None:
                     ent["patch"] = verify_patch(old_text, new_text, ["F1"], checker, key, rel, cfg, level, own_rules)
@@ -5419,7 +5460,7 @@ def run_backup_dir(backup_root=BACKUP_ROOT):
 
 
 def apply_report(rep, journal=JOURNAL, backup_root=BACKUP_ROOT, head_extra=None, log=print, bdir=None, done=None,
-                 *, backup_relative_to=None):
+                 *, backup_relative_to=None, root=None):
     """Write every verified patch in place, after copying the file to backup_root\\<run>\\ (or bdir). Every write
     is journaled first; backup_relative_to keeps package-local backups free of host paths. done (a list) gets each
     path as it is written, so an interrupted run knows what is left.
@@ -5450,6 +5491,11 @@ def apply_report(rep, journal=JOURNAL, backup_root=BACKUP_ROOT, head_extra=None,
         j.write(json.dumps(head) + "\n")
         for p, e in todo:
             try:
+                base = _write_root(p, root)
+                why = MS.link_target_problem(p, base)
+                if why:
+                    refused.append((p, f"refusing to write through a link ({why})"))
+                    continue
                 with open(p, "rb") as f:
                     b = f.read()
                 if e.get("sha") and sha(b) != e["sha"]:
@@ -5473,8 +5519,11 @@ def apply_report(rep, journal=JOURNAL, backup_root=BACKUP_ROOT, head_extra=None,
                     f.flush()
                     os.fsync(f.fileno())                # the backup and its journal line are on disk before
                 new = e["patch"]["text"].encode("latin-1")   # the original changes: --undo always has both
-                j.write(json.dumps({"luafix": p, "backup": bpath, "before": sha(b), "after": sha(new),
-                                    "rules": e["patch"]["rules"]}) + "\n")
+                rec = {"luafix": p, "backup": bpath, "before": sha(b), "after": sha(new),
+                       "rules": e["patch"]["rules"]}
+                if base:
+                    rec["root"] = os.path.abspath(base)
+                j.write(json.dumps(rec) + "\n")
                 j.flush()
                 os.fsync(j.fileno())
                 write_in_place(p, new)
@@ -5488,8 +5537,13 @@ def apply_report(rep, journal=JOURNAL, backup_root=BACKUP_ROOT, head_extra=None,
 
 
 def restore_op(op, force=False):
-    """Put one journaled file back, in place. (True, msg) when it is as it was, else (False, why)."""
+    """Put one journaled file back, in place. (True, msg) when it is as it was, else (False, why). The recorded
+    path must still be inside the root it was approved for and free of links that could redirect the write."""
     p = op["luafix"]
+    base = op.get("root") or _write_root(p)
+    why = MS.link_target_problem(p, base)
+    if why:
+        return False, f"{p}: refusing to put it back through a link ({why})"
     try:
         with open(p, "rb") as f:
             cur = f.read()

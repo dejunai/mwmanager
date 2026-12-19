@@ -154,6 +154,9 @@ USE_OBJ_TAGS = {"ACTI", "ALCH", "APPA", "ARMO", "BOOK", "CLOT", "CONT", "CREA", 
 _OBJECT_USE = {}
 
 
+MAX_HEADER_BODY = 64 * 1024 * 1024        # a TES3 header is a few KB; a larger declared body is malformed
+
+
 def read_checked_masters(path):
     """Read a complete TES3 header or fail instead of treating a damaged plugin as masterless."""
     with open(path, "rb") as f:
@@ -161,6 +164,12 @@ def read_checked_masters(path):
         if len(head) != 16 or head[:4] != b"TES3":
             raise FormatError("missing or truncated TES3 header")
         size = struct.unpack_from("<I", head, 4)[0]
+        try:
+            total = os.fstat(f.fileno()).st_size
+        except OSError:
+            total = None
+        if size > MAX_HEADER_BODY or (total is not None and 16 + size > total):
+            raise FormatError("truncated TES3 header body")
         body = f.read(size)
         if len(body) != size:
             raise FormatError("truncated TES3 header body")
@@ -345,18 +354,23 @@ def _text_words(text):
     return {(q or w).lower() for q, w in SCRIPT_REF_RE.findall(text)}
 
 
+MAX_CELL_ID = 64        # Morrowind ids are 31 characters + NUL; anything larger is not a reference name
+
+
 def _cell_uses(body, out):
     """Objects a cell places (every FRMR's NAME), and the records they name (key, trap, owner, soul...): raw names added to `out`
-    (a set of bytes; decoded once per plugin, since a cell repeats the same few ids over and over)."""
+    (a set of bytes; decoded once per plugin, since a cell repeats the same few ids over and over). A length field
+    larger than MAX_CELL_ID, or one that runs past the cell body, is ignored: it is not a real reference field."""
     n = len(body)
-    for mo in _CELL_REF_RE.finditer(body):
-        p = mo.end()
-        if p + 4 <= n:
-            out.add(body[p + 4:p + 4 + struct.unpack_from("<I", body, p)[0]])
-    for mo in _CELL_KEY_RE.finditer(body):
-        p = mo.end()
-        if p + 4 <= n:
-            out.add(body[p + 4:p + 4 + struct.unpack_from("<I", body, p)[0]])
+    for pattern in (_CELL_REF_RE, _CELL_KEY_RE):
+        for mo in pattern.finditer(body):
+            p = mo.end()
+            if p + 4 > n:
+                continue
+            ln = struct.unpack_from("<I", body, p)[0]
+            end = p + 4 + ln
+            if ln <= MAX_CELL_ID and end <= n:
+                out.add(body[p + 4:end])
 
 
 def _record_uses(tag, body, own):
@@ -461,7 +475,8 @@ def lua_mentions(data_dir):
         pass
     for path in files:
         try:
-            text = open(path, "r", encoding="utf-8", errors="replace").read()
+            # utf-8-sig: a byte order mark (many Windows editors write one) must not make a JSON file unreadable
+            text = open(path, "r", encoding="utf-8-sig", errors="replace").read()
         except OSError:
             continue
         for mt in pat.finditer(text):
@@ -469,16 +484,18 @@ def lua_mentions(data_dir):
         if path.lower().endswith(".lua"):
             ids.update((a or b).lower() for a, b in _LUA_STRING_RE.findall(text))
         elif path.lower().endswith(".json"):
+            ids.add(os.path.splitext(os.path.basename(path))[0].lower())    # a file's name can be the id
             try:
                 _json_strings(json.loads(text), ids)
             except ValueError:
                 continue
-            ids.add(os.path.splitext(os.path.basename(path))[0].lower())
     return names, ids
 
 
 def _json_strings(v, out):
-    """Every string in a JSON value (keys too, lowercase, up to 64 characters: the length of an id)."""
+    """Every string value in a JSON value (lowercase, up to 64 characters: the length of an id). Keys are field
+    names ("id", "mount", "speed"), not record ids, so they don't count: a data mod's field names must not make
+    every record of that name look used."""
     stack = [v]
     while stack:
         x = stack.pop()
@@ -486,7 +503,7 @@ def _json_strings(v, out):
             if len(x) <= 64:
                 out.add(x.lower())
         elif isinstance(x, dict):
-            stack += list(x.keys()) + list(x.values())
+            stack += list(x.values())
         elif isinstance(x, list):
             stack += x
 
@@ -528,12 +545,18 @@ def find_orphans(low, recs, info, versions, gone, blocked, why_not, pos, keep_bo
     """Plugins that add only records nothing else uses. [{"plugin", "keep": "", "records", "itm", "copies": {},
     "confidence": "high", "kind": "orphan", "orphans": [record keys]}], in load order. Reads what plugin_summary
     already collected (info["uses"] ...): no plugin is read again.
+    "pending": the plugins found redundant (not turned off yet) that use its records: it is unused only if all of them
+    are turned off, so --redundant turns it off after the answers, and not when one stays on.
     `kept`: a list, when given, that gets the orphans that are not offered because something protects them
     ({"plugin", ..., "kept": why}): one another plugin needs as a master, one an MWSE Lua mod names, or one you
     chose to keep. A master and this tool's own plugins are never orphans at all, so they are not listed. They stay on.
     `lua_ids`: string literals in MWSE Lua code (lua_mentions): a record whose id Lua names is used."""
     generated = _generated_plugins(blocked)
     live = [x for x in low if x not in gone and x not in generated]
+    # plugins found redundant but not turned off yet: the user may answer keep, or nobody is asked. What only they
+    # use is not unused for certain, so it is recorded in "pending" and the caller turns the orphan off only
+    # when every one of them really goes.
+    pool = [x for x in low if x in gone and x not in generated]
     protected = {}
 
     def shape(l, gone=gone):
@@ -588,6 +611,19 @@ def find_orphans(low, recs, info, versions, gone, blocked, why_not, pos, keep_bo
     for x in live:
         for t in info[x].get("topics", ()):
             topics[t].add(x)
+    used_by_pool = defaultdict(set)              # the same, for the plugins that may still stay on
+    topics_pool = defaultdict(set)
+    for x in pool:
+        inf = info[x]
+        if "uses" not in inf:
+            continue
+        for ids in inf["uses"].values():
+            for i in ids & want:
+                used_by_pool[i].add(x)
+        for i in inf["cell_uses"] & want:
+            used_by_pool[i].add(x)
+        for t in inf.get("topics", ()):
+            topics_pool[t].add(x)
 
     def speaker_elsewhere(l, who):
         return any(x != l and ((tag, who) in recs[x]) for x in live for tag in ("NPC_", "CREA"))
@@ -600,23 +636,27 @@ def find_orphans(low, recs, info, versions, gone, blocked, why_not, pos, keep_bo
                 continue
             cand[l] = r
         itm, new = cand[l]
-        lonely = []
+        lonely, pending = [], set()
         for k in new:
             if k[1] in lua_ids:
                 break                                      # an MWSE Lua mod names it
             if k[0] == "DIAL":
                 if topics.get(k[1], set()) - {l}:
                     break                                  # someone else has dialogue under this topic
+                pending |= topics_pool.get(k[1], set()) - {l}
             elif k[0] == "INFO":
                 who = info[l]["infos"].get(k, ("", ""))[1]
                 if not who or speaker_elsewhere(l, who):
                     break                                  # no speaker named, or a speaker that exists
+                pending |= {x for x in pool if x != l and any((tag, who) in recs[x] for tag in ("NPC_", "CREA"))}
             elif used_by.get(k[1], set()) - {l}:
                 break
+            else:
+                pending |= used_by_pool.get(k[1], set()) - {l}
             lonely.append(k)
         else:
             e = {"plugin": l, "keep": "", "records": len(recs[l]), "itm": itm, "copies": {},
-                 "confidence": "high", "kind": "orphan", "orphans": lonely}
+                 "confidence": "high", "kind": "orphan", "orphans": lonely, "pending": sorted(pending)}
             if l in protected:
                 if kept is not None:
                     kept.append(dict(e, kept=protected[l]))
@@ -662,7 +702,8 @@ def _changed_fields(body, parent):
 def find_superseded(paths, low, recs, info, versions, gone, why_not, pos, keep_both=(), original_sizes=None,
                     sizes=None):
     """Plugins later plugins replace: [{"plugin", "keep", "records", "itm": 0, "copies": {winner: records},
-    "confidence": "high" ("medium" for an older build that still wins records), "kind": "superseded", "older": bool,
+    "confidence": "high" (only when it has no effect: "medium" for an older build that still wins records or still
+    changes a field the later plugin leaves alone), "kind": "superseded", "older": bool,
     "left": [keys it still wins]}], latest first.
       no effect (older False) - it only changes its masters' objects (one adding objects another plugin adds
               too is two versions of one mod: a choice, never this), and every record of it is won by later plugins
@@ -673,7 +714,9 @@ def find_superseded(paths, low, recs, info, versions, gone, why_not, pos, keep_b
               SUPERSEDED_LEFT of them, and that plugin was saved with newer versions of the masters they share
               (for every shared master this one's size differs from the installed file, the other's is closer):
               an older build of the same work (Price Balance for Tamriel 1.2, made for Tamriel_Data 10, under
-              Price Balance TR 2.0). What it still wins is lost with it, and listed.
+              Price Balance TR 2.0). What it still wins is lost with it, and listed. Being older is never enough to
+              turn it off unasked: it must also have no effect (the no-effect test above, field by field), or its
+              changes the later plugin leaves alone would be lost.
     A plugin with a record merged entry by entry (ENTRY_MERGED), a master, or one why_not protects never is.
     original_sizes: {plugin lower: {master lower: size}} kept from before a size sync rewrote its header."""
     original_sizes, sizes = original_sizes or {}, sizes or {}
@@ -712,10 +755,14 @@ def find_superseded(paths, low, recs, info, versions, gone, why_not, pos, keep_b
             idx = index.get(x)
             if idx is None:
                 idx = index[x] = _record_index(paths[x])
-            data = read_plugin_bytes(paths[x]) if any(k in idx for k in miss) else b""
             for k in miss:
-                at = idx.get(k)
-                got[k] = data[at[0]:at[1]] if at else None
+                got[k] = None
+            wanted = [(k, idx[k]) for k in miss if k in idx]
+            if wanted:                                 # read only those records, by offset: never the whole file again
+                with open(paths[x], "rb") as fh:
+                    for k, (a, b) in wanted:
+                        fh.seek(a)
+                        got[k] = fh.read(b - a)
         return got
 
     def parent_in(k, x, before):
@@ -774,13 +821,17 @@ def find_superseded(paths, low, recs, info, versions, gone, why_not, pos, keep_b
         if any(frozenset((l, x)) in keep_both for x in set(top) | {keep}):
             continue
         older = n >= SUPERSEDED_SHARE * len(own) and len(left) <= SUPERSEDED_LEFT * len(own) and newer(keep, l)
-        if not older and (left or not no_effect(l, winner)):
+        # no effect: nothing it still wins, and every field it changes is changed again by the plugin that wins it
+        sure = not left and no_effect(l, winner)
+        if not older and not sure:
             continue
         if not older:
             keep = max(top.items(), key=lambda kv: (kv[1], pos[kv[0]]))[0]
         out.append({"plugin": l, "keep": keep, "records": len(own), "itm": 0, "copies": dict(top), "shared": n,
-                    # an older build that still wins records loses them: asked, never turned off unasked
-                    "confidence": "medium" if older and left else "high", "kind": "superseded", "older": older,
+                    # an older build is sure only when it has no effect either. Otherwise it still changes something
+                    # the later plugin leaves alone (field by field, the Multipatch would merge it): asked, never
+                    # turned off unasked
+                    "confidence": "high" if sure else "medium", "kind": "superseded", "older": older,
                     "left": sorted(left)})
         gone.add(l)
     return out
@@ -962,9 +1013,11 @@ def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), s
             # plugin. Never paired with the master, which is never turned off either way.
             master_itm.append(e)
             continue
+        if any(frozenset((e["plugin"], x)) in keep_both for x in [e["keep"]] + list(e["copies"])):
+            master_done.add(e["plugin"])          # answered "keep both": it stays on, so it is no more "gone" than a master
+            continue
         gone.add(e["plugin"])
-        if not any(frozenset((e["plugin"], x)) in keep_both for x in [e["keep"]] + list(e["copies"])):
-            (covered if e["kind"] == "covered" else exact).append(e)
+        (covered if e["kind"] == "covered" else exact).append(e)
 
     sizes = {}
     for n, p in plugins:
@@ -1018,7 +1071,7 @@ def find_redundant(plugins, needed=(), lua=(), keep_both=(), no_candidates=(), s
     variant.sort(key=lambda v: -v["same"] / max(1, min(len(recs[v["a"]]), len(recs[v["b"]]))))
     return {"exact": exact, "covered": covered, "superseded": superseded, "orphan": orphan, "orphan_kept": orphan_kept, "variant": variant,
             "master_itm": master_itm, "recs": recs, "info": info,
-            "versions": versions,
+            "versions": versions, "why_not": why_not,       # why_not(plugin, gone): why it may not be turned off, or None
             "dependents": dependents, "soft": soft, "pos": pos, "names": dict(zip(low, names)),
             "unreadable": unreadable}
 

@@ -25,6 +25,7 @@ Version 1 of GROK_RECOMPILE_SOUND_SCRIPTS_PLAN.MD (v4):
     it is, still guarded by mwsoundguard, and listed in the report with the reason.
 The originals are never edited. Nothing is saved in the game beyond the new locals and MWSF_Epoch.
 """
+import bisect
 import json
 import os
 import re
@@ -34,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_paths as MP  # noqa: E402
@@ -48,12 +50,17 @@ REPORT_FILE = "mwdialog_scriptfix_report.txt"
 OLD_NAME, OLD_DATA = OUR.OLD_SCRIPTFIX_NAME, "mwsoundfix_data.json"   # before the rename
 EPOCH = "MWSF_Epoch"
 MIN_ONESHOT = 0.10                                  # seconds: the shortest replay interval written
+MAX_GUARD_PLAYS = 10000                             # guard/play pairs a rewrite may examine (nested guards)
+MAX_SOUND_BYTES = 128 * 1024 * 1024                 # largest archived sound copied out to measure
 PLAYS = ("playloopsound3dvp", "playloopsound3d", "playsound3dvp", "playsound3d", "playsoundvp", "playsound")
 _SND = r'"[^"]*"|[^\s,;()"]+'
 _REF = r'(?:("[^"]*"|[A-Za-z0-9_\-.\']+)\s*->\s*)?'
-PLAY_RE = re.compile(r"^\s*" + _REF + r"(" + "|".join(PLAYS) + r")\b\s*,?\s*(" + _SND + r")(.*)$", re.I)
-STOP_RE = re.compile(r"^\s*" + _REF + r"StopSound\b\s*,?\s*(" + _SND + r")\s*$", re.I)
-GSP_RE = re.compile(r"^\s*" + _REF + r"GetSoundPlaying\b\s*,?\s*(" + _SND + r")\s*(?:(==|!=|<=|>=|<|>|=)\s*(-?\d+(?:\.\d*)?))?\s*$", re.I)
+# one deterministic separator: spaces, then an optional comma and spaces. Two adjacent whitespace
+# repetitions (the old separator) let the engine repartition the same spaces many ways on bad input.
+_SEP = r"\s*(?:,\s*)?"
+PLAY_RE = re.compile(r"^\s*" + _REF + r"(" + "|".join(PLAYS) + r")\b" + _SEP + r"(" + _SND + r")(.*)$", re.I)
+STOP_RE = re.compile(r"^\s*" + _REF + r"StopSound\b" + _SEP + r"(" + _SND + r")\s*$", re.I)
+GSP_RE = re.compile(r"^\s*" + _REF + r"GetSoundPlaying\b" + _SEP + r"(" + _SND + r")(?:\s*(==|!=|<=|>=|<|>|=)\s*(-?\d+(?:\.\d*)?))?\s*$", re.I)
 COND_RE = re.compile(r"^(\s*)(if|elseif)\b(.*)$", re.I)
 DECL_RE = re.compile(r"^\s*(short|long|float)\b", re.I)
 NUM_RE = re.compile(r"^-?(\d+\.?\d*|\.\d+)$")
@@ -184,8 +191,16 @@ def rewrite(text, length_of, loop_mode="flag"):
     codes = [split_comment(ln)[0] for ln in lines]
     level, ends = structure(codes)
 
-    # 1. the groups: each guard that asks whether a sound is NOT playing, with the plays inside its branch
-    groups, by_key, guards = [], {}, []
+    # 1. the groups: each guard that asks whether a sound is NOT playing, with the plays inside its branch.
+    # Match each line's play command once; a guard then looks only at the play lines inside its branch (bisect),
+    # and a work budget stops deeply nested guards from multiplying the scans.
+    play_m = {}
+    for j, code in enumerate(codes):
+        p = PLAY_RE.match(code)
+        if p:
+            play_m[j] = p
+    play_lines = sorted(play_m)
+    groups, by_key, guards, pairs = [], {}, [], 0
     for i, code in enumerate(codes):
         m = COND_RE.match(code)
         g = m and guard_kind(m.group(3))
@@ -195,13 +210,16 @@ def rewrite(text, length_of, loop_mode="flag"):
         end = ends.get(i)
         if end is None:
             raise Skip(f"line {i + 1}: guard without an end")
+        lo, hi = bisect.bisect_right(play_lines, i), bisect.bisect_left(play_lines, end)
+        pairs += hi - lo
+        if pairs > MAX_GUARD_PLAYS:
+            raise Skip("too many nested guard/play pairs to rewrite safely")
         plays = []
-        for j in range(i + 1, end):
-            p = PLAY_RE.match(codes[j])
-            if p:
-                if _unquote(p.group(1)) != ref:
-                    raise Skip(f"line {j + 1}: plays on another reference than its guard checks")
-                plays.append((j, p.group(2).lower(), _unquote(p.group(3)), play_args(p.group(2).lower(), p.group(4))))
+        for j in play_lines[lo:hi]:
+            p = play_m[j]
+            if _unquote(p.group(1)) != ref:
+                raise Skip(f"line {j + 1}: plays on another reference than its guard checks")
+            plays.append((j, p.group(2).lower(), _unquote(p.group(3)), play_args(p.group(2).lower(), p.group(4))))
         if not plays:
             continue
         loops = {k.startswith("playloop") for _j, k, _s, _p in plays}
@@ -270,7 +288,7 @@ def rewrite(text, length_of, loop_mode="flag"):
                 note = f"; MWScriptFix: was {m.group(3).strip()}" + (f"  {comment}" if comment else "")
                 replace[i] = f"{m.group(1)}{m.group(2)} {test}    {note}"
             continue
-        p = PLAY_RE.match(code)
+        p = play_m.get(i)
         if p:
             grp = group_of(_unquote(p.group(1)), _unquote(p.group(3)))
             if grp is None:
@@ -501,8 +519,20 @@ def only_spans_differ(shipped, compiled, spans):
     if len(shipped) != len(compiled):
         return False
     inside = lambda k: any(a <= k < b for a, b in spans)   # noqa: E731
-    return all(x == y or inside(k) for k, (x, y) in enumerate(zip(shipped, compiled))) and \
-        all(sorted(shipped[a:b]) == sorted(compiled[a:b]) for a, b in spans)
+    if not all(x == y or inside(k) for k, (x, y) in enumerate(zip(shipped, compiled))):
+        return False
+    # inside an expression: the same operands in the same order (a digit swap, swapped locals or a reversed
+    # subtraction is not "the same tokens reordered") and the same operators and comparison, only moved
+    for a, b in spans:
+        old, new = _expr_tokens(shipped[a:b]), _expr_tokens(compiled[a:b])
+        if old is None or new is None:                 # not made only of locals, globals, numbers and operators
+            return False
+        operators = ARITH | COMPARE
+        if [t for t in old if t not in operators] != [t for t in new if t not in operators]:
+            return False
+        if Counter(t for t in old if t in operators) != Counter(t for t in new if t in operators):
+            return False
+    return True
 
 
 def script_owners(plugins):
@@ -582,13 +612,23 @@ class SoundLengths:
                 continue
             if hit:
                 off, size = hit
-                with open(b, "rb") as f:
-                    f.seek(off)
-                    data = f.read(size)
+                try:
+                    total = os.path.getsize(b)
+                except OSError:
+                    continue
+                if size > MAX_SOUND_BYTES or off < 0 or off + size > total:
+                    continue                       # outside the archive, or too big to copy out safely
                 fd, tmp = tempfile.mkstemp(suffix=os.path.splitext(fn)[1] or ".wav")
                 try:
-                    with os.fdopen(fd, "wb") as f:
-                        f.write(data)
+                    with open(b, "rb") as f, os.fdopen(fd, "wb") as out:
+                        f.seek(off)
+                        left = size
+                        while left > 0:
+                            chunk = f.read(min(left, 1 << 20))
+                            if not chunk:
+                                raise OSError("archived sound is cut short")
+                            out.write(chunk)
+                            left -= len(chunk)
                     return self.SC.sound_duration(tmp, self.ffprobe)
                 except (OSError, ValueError):
                     return None

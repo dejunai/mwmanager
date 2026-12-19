@@ -463,3 +463,30 @@ Behaviour changes:
 - Refreshed the shared Python files, snapshot tests, and Lua mirrors from the published tag.
 - MWManager Tidy extracts loose loading screens from mixed wrappers, keeps FOMOD declarations intact, and uses two-digit suffixes for splash name collisions.
 - MWManager's `--scriptfix-report` reads the selected game's saved order without switching profiles or writing to the game. It reports missing inputs using the upstream report writer and runs separately from write actions.
+
+## Conflict Tools sync to v0.100.1-beta, `f4a1763` (2026-12-16, Pacific)
+
+- Refreshed the vendored copies from the published tag. New upstream modules `mwdialog_assetjournal.py`,
+  `mwdialog_cellfix.py` and `mwdialog_dummies.py` (root and `tools\steam-upstream\`) are synced with it.
+- Cell conflicts and Cell Fixes moved into `mwdialog_cellfix.py`, which calls back into the scanner through its
+  host module. `conflict_choice`, `conflict_rule_backup_path`, `rollback_conflict_moves` and
+  `write_missing_door_data` are still re-exported by `mwdialog_check.py`, so the overrides in
+  `mwmanager_overrides.py` reach both modules unchanged.
+- New `--remove-unused-masters` (masters an .esp lists but never uses; .esp only, backed up first). MWManager's own
+  parser now offers it, runs it before `--clean` like upstream, keeps it going after `--sort`, counts it as an action
+  beside `--play`, and `--full` runs it as a step after the old Multipatch is set aside, as upstream does.
+  `--dry-run` lists what it would remove, so it is not in the list of actions `--dry-run` refuses.
+- `mwdialog_luafix.apply_report` gained an optional `root=`. MWManager Tidy's calls patch files under
+  `MWSE\mods` or `MWSE\core`, which the new default write root already covers, so they stay as they are.
+- `--cell-conflicts` writes `mwdialog_cell_conflicts.txt` through `state_path`, which MWManager routes to its
+  outputs folder, so nothing new lands in the game folder. MWManager's own `--full` prints its steps unfiltered;
+  the GUI reads the closing `--full summary` block, which is unchanged.
+- Upstream `lua_fingerprint.py` now keeps its cache in `generated\` beside the tools. MWManager keeps its own root
+  copy, whose cache stays in `%LOCALAPPDATA%\MWManager`, and `mwguard.json` stays MWManager's copy.
+
+## Conflict Tools sync to v0.100.2-beta, `fa0d55c` (2026-12-19, Pacific)
+
+- Fix release; no MWManager changes needed. `--clean` keeps an empty CELL override that changes the cell's
+  settings (lighting, region, water), and `--remove-unused-masters` also sees dialogue result scripts, every
+  dialogue condition's name and script cell names matched by prefix.
+- `tests/test_unified_menu.py` skips the menu's second-page entries (`mwpluginpatches/2`), which are not mods.

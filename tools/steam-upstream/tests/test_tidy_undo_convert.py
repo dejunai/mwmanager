@@ -818,7 +818,9 @@ def test_whole_package_move_is_planned_in_the_plan_and_is_idempotent(env, capsys
     assert vt.main() == 0
     out = " ".join(capsys.readouterr().out.split())
     assert "WARNING: Foo-1-0: omw2mwse says Foo cannot run" in out
-    assert "textures -> " + os.path.join("Off", "Foo", "OpenMW", "textures") in out
+    assert "Foo-1-0 requires" in out                                                   # the console counts per mod
+    plan = " ".join(open(vt.PLAN, encoding="utf-8").read().split())                   # the plan file has each move
+    assert "textures -> " + os.path.join("Off", "Foo", "OpenMW", "textures") in plan
     assert os.path.exists(mod / "textures")                                          # a dry run touches nothing
     env.apply()
     first = snap(mod)

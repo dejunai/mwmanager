@@ -82,6 +82,10 @@ def _bsa_index(path):
     d = _bsa_directory(path)
     if d is None:
         return out
+    try:
+        total = os.path.getsize(path)
+    except OSError as e:
+        raise FormatError(f"{os.path.basename(path)}: cannot read the BSA size ({e})")
     count, hash_off, block = d
     sizes_offs = [struct.unpack_from("<II", block, 8 * i) for i in range(count)]
     name_offs = struct.unpack_from(f"<{count}I", block, 8 * count)
@@ -92,5 +96,8 @@ def _bsa_index(path):
             raise FormatError(f"{os.path.basename(path)}: a file name lies outside the BSA directory")
         end = names.find(b"\0", no)
         nm = names[no:end].decode("latin-1", "ignore").replace("/", "\\").lower().strip("\\")
-        out[nm] = (data_start + off, size)
+        start = data_start + off
+        if start + size > total:
+            raise FormatError(f"{os.path.basename(path)}: member {nm!r} lies outside the BSA ({size} bytes at {start}, file {total} bytes)")
+        out[nm] = (start, size)
     return out

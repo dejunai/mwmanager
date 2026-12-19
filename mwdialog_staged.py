@@ -24,6 +24,7 @@ deploys) instead.
 Python 3.9+.
 """
 import os
+import tempfile
 
 CORE_BSAS = ("morrowind.bsa", "tribunal.bsa", "bloodmoon.bsa")
 CORE_MASTERS = ("morrowind.esm", "tribunal.esm", "bloodmoon.esm")
@@ -245,14 +246,65 @@ def check_write(path):
                                   f"(tidy and luafix work on staged files only)")
 
 
+def staging_root_of(path):
+    """The active staging folder that holds `path` (as stored in _STATE), or None."""
+    for s in _STATE["staging"]:
+        if _under(path, s):
+            return s
+    return None
+
+
+def _is_link(path):
+    """True for a symbolic link or (on Windows) a junction at `path`. A hard link is not a link here."""
+    try:
+        if os.path.islink(path):
+            return True
+        isjunction = getattr(os.path, "isjunction", None)
+        if isjunction is not None and isjunction(path):
+            return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def link_target_problem(path, root=None):
+    """Why a write to `path` through links is refused ("" when it may go ahead). With `root`: `path` must be
+    inside it, and neither `path` nor a folder between root and it may be a symbolic link or junction. Without
+    root, only a symbolic link or junction at `path` itself is refused. Hard links stay allowed: a Vortex
+    deployment is a hard link to the staged file (same file, another name), not a link that can point
+    elsewhere."""
+    full = os.path.abspath(os.fspath(path))
+    if _is_link(full):
+        return "it is a symbolic link or junction"
+    if not root:
+        return ""
+    base = os.path.abspath(os.fspath(root))
+    rel = os.path.relpath(full, base)
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        return f"it is outside the approved folder {base}"
+    cur = base
+    for part in rel.split(os.sep):
+        if part in ("", "."):
+            continue
+        cur = os.path.join(cur, part)
+        if _is_link(cur):
+            return f"it goes through a symbolic link or junction ({cur})"
+    if not _under_key(_real(full), _real(base)):
+        return f"it resolves outside the approved folder {base}"
+    return ""
+
+
 def replace_bytes(path, data, keep_times=None):
-    """Write data as a NEW file at path (path.ctstmp, flushed, read back, then os.replace): a hard link to Data
-    Files is broken, never written through. keep_times: a stat result whose dates are put back."""
+    """Write data as a NEW file at path (a fresh temporary file next to it, flushed, read back, then
+    os.replace): a hard link to Data Files is broken, never written through. The temporary file is created
+    exclusively under an unpredictable name (tempfile.mkstemp), so a link planted at a fixed temporary name
+    cannot capture the write. keep_times: a stat result whose dates are put back."""
     check_write(path)
     data = bytes(data)
-    tmp = os.fspath(path) + ".ctstmp"
+    folder = os.path.dirname(os.path.abspath(os.fspath(path)))
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(os.fspath(path)) + ".", suffix=".ctstmp", dir=folder)
     try:
-        with open(tmp, "wb") as f:
+        with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())

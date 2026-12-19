@@ -317,7 +317,7 @@ def name_matcher(entry):
     out, i = "", 0
     while i < len(entry):
         if entry[i:i + 5].lower() == "<ver>":
-            out += r"[_v]?\d+(?:[-_.]?\d+)*[a-z]?"
+            out += r"[_v]?\d+(?:[-_.]\d+)*[a-z]?"
             i += 5
             continue
         c = entry[i]

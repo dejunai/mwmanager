@@ -23,8 +23,37 @@ print = MT.printer()  # noqa: A001
 NORMAL_MAP_RE = re.compile(r"_(n|nm|normal|nrm)\.(dds|tga|bmp)$", re.I)
 
 
-def read_generated_record(rec_path):
-    """{path lower: (path, size, plugin)} from GENERATED_RECORD ("[plugin]" lines start each plugin's files)."""
+GENERATED_TOPS = frozenset(("sound", "music", "textures", "icons", "meshes", "video", "fonts",
+                            "bookart", "splash"))
+
+
+def generated_rel_problem(rel, require_asset_folder=False):
+    """Why `rel` is not a safe generated-asset path under Data Files ("" when it is): empty, control
+    characters, drive or NTFS alternate-stream syntax, rooted, empty/'.'/'..' components, a component ending
+    in a dot or space (Windows strips those), and (with require_asset_folder) a top folder the tool never
+    generates files in."""
+    if not isinstance(rel, str) or not rel.strip():
+        return "empty path"
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in rel):
+        return "control character in path"
+    if ":" in rel:
+        return "drive or stream syntax in path"
+    norm = rel.replace("/", "\\")
+    if norm.startswith("\\"):
+        return "rooted path"
+    parts = norm.split("\\")
+    if any(p in ("", ".", "..") for p in parts):
+        return "empty, '.' or '..' path component"
+    if any(p != p.rstrip(" .") for p in parts):
+        return "path component ends with a dot or space"
+    if require_asset_folder and parts[0].lower() not in GENERATED_TOPS:
+        return f"not in a generated asset folder ({parts[0]})"
+    return ""
+
+
+def read_generated_entries(rec_path):
+    """{path lower: (path, size, plugin, sha256)} from GENERATED_RECORD ("[plugin]" lines start each plugin's
+    files). Entries with an unsafe path are dropped; a missing size and hash stays empty so cleanup refuses it."""
     out, plugin = {}, ""
     if not os.path.exists(rec_path):
         return out
@@ -40,29 +69,49 @@ def read_generated_record(rec_path):
                 continue
             parts = line.split("\t")
             rel = parts[0].strip()
-            out[rel.lower()] = (rel, parts[1].strip() if len(parts) > 1 else "", plugin)
+            if generated_rel_problem(rel):
+                continue
+            size = parts[1].strip() if len(parts) > 1 else ""
+            sha = parts[2].strip().lower() if len(parts) > 2 else ""
+            if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha):
+                sha = ""
+            if size and not size.isdigit():
+                size = ""
+            out[rel.lower()] = (rel, size, plugin, sha)
     return out
+
+
+def read_generated_record(rec_path):
+    """{path lower: (path, size, plugin)} from GENERATED_RECORD ("[plugin]" lines start each plugin's files)."""
+    return {k: (rel, size, plugin) for k, (rel, size, plugin, _sha) in read_generated_entries(rec_path).items()}
 
 
 def write_generated_record(rec_path, entries):
     """GENERATED_RECORD grouped by the plugin that needs each file; normal maps (_n/_nm: Morrowind itself
-    never draws them) in one group at the end."""
+    never draws them) in one group at the end. Each entry is path<TAB>size[<TAB>sha256]; unsafe paths are
+    never written."""
     groups, normals = defaultdict(list), []
-    for rel, size, plugin in entries.values():
-        (normals if NORMAL_MAP_RE.search(rel) else groups[plugin]).append((rel, size))
+    for entry in entries.values():
+        rel, size, plugin = entry[0], entry[1], entry[2]
+        sha = entry[3] if len(entry) > 3 else ""
+        if generated_rel_problem(rel):
+            continue
+        (normals if NORMAL_MAP_RE.search(rel) else groups[plugin]).append((rel, size, sha))
     with _T.atomic_open(rec_path, encoding="utf-8") as f:
         f.write("; Files mwdialog_check.py --fix put in Data Files: copies of files found in Vortex mod folders but\n"
                 "; never deployed, silent stand-ins for sounds and music, and placeholder textures, under the plugin\n"
-                "; that needs them (indented: path<TAB>size). --remove-generated deletes them.\n")
+                "; that needs them (indented: path<TAB>size<TAB>sha256). --remove-generated deletes them.\n")
         for plugin in sorted(groups, key=lambda p: (p == "", p.lower())):
             f.write(f"[{plugin or 'earlier runs (plugin not recorded)'}]\n")
-            for rel, size in sorted(groups[plugin], key=lambda t: t[0].lower()):
-                f.write(f"  {rel}\t{size}\n" if size else f"  {rel}\n")
+            for rel, size, sha in sorted(groups[plugin], key=lambda t: t[0].lower()):
+                tail = f"\t{size}\t{sha}" if sha else (f"\t{size}" if size else "")
+                f.write(f"  {rel}{tail}\n")
         if normals:
             f.write("[normal maps - Morrowind itself never draws these; placeholders only stop the missing-file "
                     "warnings]\n")
-            for rel, size in sorted(normals, key=lambda t: t[0].lower()):
-                f.write(f"  {rel}\t{size}\n" if size else f"  {rel}\n")
+            for rel, size, sha in sorted(normals, key=lambda t: t[0].lower()):
+                tail = f"\t{size}\t{sha}" if sha else (f"\t{size}" if size else "")
+                f.write(f"  {rel}{tail}\n")
 
 
 CELL_WINNER_PATCH = OUR.CELL_WINNER_PATCH

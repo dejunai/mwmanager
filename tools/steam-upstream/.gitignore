@@ -129,3 +129,6 @@ gather_steam_lua.py
 
 # release.py output
 dist/
+
+# Local working issue notes, not part of the package.
+OPEN_ISSUES.MD

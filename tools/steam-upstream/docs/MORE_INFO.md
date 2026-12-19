@@ -1,805 +1,533 @@
-# Morrowind Conflict Tools: Comprehensive Architecture & Function Reference (MORE_INFO.md)
+# Morrowind Conflict Tools: Architecture and Function Reference
 
-This document provides a low-level architectural analysis of the **Morrowind Conflict Tools** suite. It covers the Python modules in the package, describes how the major subsystems operate, lists the command-line switches that trigger them, and documents concrete empirical fix examples drawn from the historical fix archive (`fixes.archive.txt`), the active fix log (`mwdialog_fixes.log`), and third-party MWSE Lua repair records (`docs/dev/LUA_MOD_BUGS.md` in the repository). Function names in the tables are the real entry points in the current code. Helper functions and internal scanners are omitted. The tools are by dej (dejunai).
+This file explains how the Python tools and the Lua suite are built: which module owns each job, the main entry points, and the switches that trigger them. The full switch reference is in [README.md](../README.md). Real fix examples and totals from a test install are in [FIELD_GUIDE.md](FIELD_GUIDE.md). Third-party Lua bugs are in [dev/LUA_MOD_BUGS.md](dev/LUA_MOD_BUGS.md).
 
----
+The tools are by dej (dejunai). Python 3.9 or newer, standard library only.
 
-## Table of Contents
+## Contents
 
-1. [Architectural Overview & Subsystem Map](#1-architectural-overview--subsystem-map)
-2. [Plugin Integrity, Cleaning, and Binary Record Repairs](#2-plugin-integrity-cleaning-and-binary-record-repairs)
-3. [Dialogue Logic, INFO Linked Lists & Topic Graph Healing](#3-dialogue-logic-info-linked-lists--topic-graph-healing)
-4. [Cell Conflicts, Landscape Shifts, and 3D NIF Collision Footing Rescue](#4-cell-conflicts-landscape-shifts-and-3d-nif-collision-footing-rescue)
-5. [AutoMerge & Conflict Multipatch Engine](#5-automerge--conflict-multipatch-engine)
-6. [Performer & Bard Deduplication](#6-performer--bard-deduplication)
-7. [Audio Script Recompilation & Sound Asset Repair](#7-audio-script-recompilation--sound-asset-repair)
-8. [Asset Validation, DDS Textures, Mipmaps & Stand-ins](#8-asset-validation-dds-textures-mipmaps--stand-ins)
-9. [Vortex Staging Normalization & File Organization](#9-vortex-staging-normalization--file-organization)
-10. [MWSE Lua AST Static Analysis, Hardening & Targeted KnownBugs](#10-mwse-lua-ast-static-analysis-hardening--targeted-knownbugs)
-11. [Load Order Sorting, Rule Management & Master Integrity](#11-load-order-sorting-rule-management--master-integrity)
-12. [State Management, Safety Guards, Backups & Rollback](#12-state-management-safety-guards-backups--rollback)
-13. [MWSE Suite Notes (CR-18)](#13-mwse-suite-notes-cr-18)
-14. [Files, Exit Codes & Environment](#14-files-exit-codes--environment)
-15. [Keeping a Game in Progress (`--preserve-saves`)](#15-keeping-a-game-in-progress---preserve-saves)
-16. [Bringing Saves Up to Date (`--update-saves`)](#16-bringing-saves-up-to-date---update-saves)
-
----
-
-## 1. Architectural Overview & Subsystem Map
-
-The Morrowind Conflict Tools suite operates across two distinct scopes:
-- **Staging Scope (`vortex_tidy.py`)**: Interacts directly with the mod manager staging directory (Vortex), restructuring mod archives before deployment, standardizing asset trees, generating missing texture mipmaps, downscaling oversized assets, and performing static AST analysis on MWSE Lua scripts.
-- **Runtime Scope (`mwdialog_check.py`)**: Interacts with the active Morrowind installation (`Data Files`, `Morrowind.ini`, and the intended load order in `generated\mwdialog_load_order.txt`). It parses binary ESM/ESP records, evaluates cell references, resolves dirty edits, links dialogue graphs, computes topological load orders, and builds dynamic conflict-resolution plugins.
-
-```text
-                              +---------------------------------------+
-                              |         vortex_tidy.py                |
-                              |  - Mod Staging Directory Sanitizer    |
-                              |  - Documentation & Asset Relocation   |
-                              |  - DDS Header & Mipmap Optimization   |
-                              +---------------------------------------+
-                                                  |
-                                                  v
-+-----------------------+              +---------------------+              +----------------------+
-|    mwdialog_lua.py    | <----------> |  mwdialog_luafix.py | <----------> |  Targeted KnownBugs  |
-|  Pure-Python Lexer &  |              |  AST Static Checker |              |  KB1-50, KB52-53, KR1-3 |
-|  Parser for LuaJIT    |              |  & In-Place Patcher |              |  & Nil Guards        |
-+-----------------------+              +---------------------+              +----------------------+
-                                                  |
-                                                  v
-+--------------------------------------------------------------------------------------------------+
-|                                    mwdialog_check.py                                             |
-|                             Main Conflict & Patching Engine                                      |
-+--------------------------------------------------------------------------------------------------+
-          |                                       |                                      |
-          v                                       v                                      v
-+-------------------+                   +-------------------+                  +-------------------+
-| Plugin Integrity  |                   | Cell & Landscape  |                  | Patch Generation  |
-| - mwdialog_records|                   | - mwdialog_cellmods|                 | - mwdialog_multipatch |
-| - mwdialog_tes3   |                   | - mwdialog_footing|                  | - mwdialog_mergeplan |
-| - mwdialog_patchfile |                | - mwdialog_anthology_override |      | - mwdialog_scriptfix |
-+-------------------+                   +-------------------+                  +-------------------+
-```
-
-The remaining modules, not drawn above, are:
-
-- `mwdialog_bugreports.py` - author-facing findings for one plugin and its declared master chain, never unrelated mod interactions (`--bug-reports`, also run by `--fix` and `--asset-check`).
-- `mwdialog_datatree.py` - the Data Files tree and its BSAs: which models and assets exist on disk.
-- `mwdialog_generated.py` - stand-ins and other files `--fix` puts in Data Files or changes there.
-- `mwdialog_media.py` - DDS, NIF, and sound file formats: reading, reducing, placeholders, and silent stand-ins.
-- `mwdialog_ownership.py` - ownership checks shared by the scanner and the Cell Fixes patch builder.
-- `mwdialog_pathgrid.py` - for `--fix` (Cell Fixes): pathgrids that walk people into what a later mod built.
-- `mwdialog_sortcheck.py` - for `--sort`: tells whether a new load order changes which version of any record wins, so `--fix --multipatch` can be skipped when it doesn't.
-- `mwdialog_voicecarry.py` - for `--multipatch` and `--fix` (Cell Fixes): carries a voice add-on's lines onto responses a later plugin re-saved or a copied companion speaks, and deletes the original's placed reference where both stand in one cell; reads `companion_copies.txt`.
-- `mwdialog_seams.py` - for `--fix` (Cell Fixes): closes terrain seams between neighbouring cells' land; objects, door arrivals and pathgrid points on changed land follow it.
-- `mwdialog_paths.py` - shared path helpers (no hardcoded absolute paths) and the run lock (`mwdialog.lock`).
-- `mwdialog_ourplugins.py` - the plugins these tools generate (Multipatch, Cell Fixes, MWScriptFix, AutoMerge...), declared once with the order they load at the end of the load order; every other module reads it, and nothing generated is ever input to a scan, merge or redundant check. Imports nothing.
-- `mwdialog_state.py` - the small record files the tools keep beside themselves (merged plugins, disabled plugins, cell winners, and so on).
-- `mwdialog_mgeghosts.py` - MGE XE distant-land overrides for the objects `mwcollide` hides as exterior cells load: `mge3\Conflict Tools Ghost Statics.toml` (by object ID) when `mgeXE.toml` is in the game folder (the G7 fork), else `mge3\Conflict Tools Ghost Statics.ovr` (by mesh); removed when nothing needs excluding. An object is excluded only when every exterior copy of it is hidden.
-- `mwdialog_masters.py` - a plugin's master list: adding and removing a master (the masters `--sort` adds to patches, recorded in `mwdialog_added_masters.json`), whether an added one is still used, which plugins a set of patches covers, and `check_masters_for_play` (the master check `--play` runs first).
-- `mwdialog_console.py` - questions with a default, the window title, and rotation of `mwdialog_fixes.log`.
-
-Alongside the Python modules: `vortex_tidy.bat` and `mwdialog_check.bat` (Windows runners; `mwdialog_check.bat` with no arguments writes `generated\mwdialog_report.txt` and opens it), `Play Morrowind.bat` (runs `mwdialog_check.bat --play`; see section 11), `tests\` (pytest; `MW_SRC` points the tests at another copy of the scripts; run them as `pytest tests`, since a plain `pytest` also collects old copies under `_backup\...\tests` and fails on duplicate test names; e.g. `tests\test_dialogue.py` covers the dialogue checks and the plugin limit, `tests\test_tidy_undo_assets.py` the tidy `--undo` of asset repairs, `tests\test_tidy_dummies.py` tidy's broken-asset dummies, `tests\test_audit_fixes.py` `--clean-up` and `--clean-up-undo`, among others). A local `diag\` folder, if present, holds one-off diagnostic scripts for a single record or merge question; it is not part of the package and not part of any workflow.
-
-Python: the tools need Python 3.9 or newer (standard library only). Python 3.9 minimum; tested on 3.9 and the latest 3.x. The luafix tests that use `lupa` run on 3.14.
+1. [Overview and module map](#1-overview-and-module-map)
+2. [Plugin integrity and cleaning](#2-plugin-integrity-and-cleaning)
+3. [Dialogue and INFO chains](#3-dialogue-and-info-chains)
+4. [Cell conflicts, land moves and footing](#4-cell-conflicts-land-moves-and-footing)
+5. [AutoMerge and Multipatch](#5-automerge-and-multipatch)
+6. [Performers](#6-performers)
+7. [ScriptFix and sound repair](#7-scriptfix-and-sound-repair)
+8. [Asset checks and stand-ins](#8-asset-checks-and-stand-ins)
+9. [Vortex staging (vortex_tidy)](#9-vortex-staging-vortex_tidy)
+10. [Lua analysis and KnownBugs](#10-lua-analysis-and-knownbugs)
+11. [Load order, rules and --play](#11-load-order-rules-and---play)
+12. [State, backups and undo](#12-state-backups-and-undo)
+13. [MWSE suite notes](#13-mwse-suite-notes)
+14. [Files, exit codes and environment](#14-files-exit-codes-and-environment)
+15. [Keeping a game in progress](#15-keeping-a-game-in-progress)
+16. [Bringing saves up to date](#16-bringing-saves-up-to-date)
 
 ---
 
-## 2. Plugin Integrity, Cleaning, and Binary Record Repairs
+## 1. Overview and module map
 
-### Architectural Narrative
-Morrowind plugins (`.esp`, `.esm`) use a hierarchical binary chunk format consisting of 4-character record headers (e.g. `CELL`, `INFO`, `ACTI`), record lengths, flags, and sequences of subrecords. Due to bugs in the original Bethesda Construction Set, plugins frequently ship with 'dirty edits': accidental GMST overrides (evil GMSTs that break game settings), identical-to-master (ITM) records that revert earlier fixes, duplicate object placements, junk test cells (such as empty `ToddTest` cells), and out-of-order subrecords.
+The suite has three scopes:
 
-The cleaning subsystem (`mwdialog_records.py`, `mwdialog_tes3.py`, `mwdialog_patchfile.py`, and `mwdialog_check.py`) parses binary plugin streams losslessly. It decodes strings using a custom CP1252 codec handler (`_mw_bytes_errors`) that ensures arbitrary byte sequences can round-trip without corruption. When `--clean` or `--fix` is triggered, the engine evaluates records against their master definitions. Duplicate object references in identical coordinates are dropped, evil GMSTs are removed, and out-of-order `XSCL` (scale) subrecords placed after `DATA/DELE` tags are restored to their legal positions. `.esm` files are never rewritten; master issues go into `mwdialog_check - ESM fixes.esp`.
+- **Staging (`vortex_tidy.py`)**: works on Vortex mod folders before deploy. It sorts files, repairs assets, and runs the Lua checker on staged mods.
+- **Plugins (`mwdialog_check.py`)**: works on `Data Files` and the load order. It checks plugins, fixes records and dialogue, sorts, builds patches, and starts the game.
+- **Lua (`mwdialog_luafix.py`)**: parses MWSE Lua into a syntax tree, finds risky patterns, and patches them.
 
-### Function & Switch Reference Table
+`mwdialog_check.py` and `vortex_tidy.py` are the entry points. Most logic lives in helper modules, and the main scripts import the helper names back so tests and other modules can still call them by their old names.
 
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `run_clean` | `--clean`, `--all`, `--full` | `mwdialog_check.py` | Cleans dirty records in place on `.esp` files: evil GMSTs, ITM junk cells, duplicate references. Masters are not rewritten. | `Blood and Gore.esp: cleaned Evil GMST steleportdisabled` |
-| `clean_cell` | `--clean`, `--fix` | `mwdialog_records.py` | Scans one `CELL` record against masters; strips ITM content and empty junk cells such as `ToddTest`. | `The Doors of Oblivion 1.4.esp: cleaned [cell ToddTest] junk cell (nothing new compared to its master)` |
-| `rewrite_cell_refs` | `--clean`, `--fix` | `mwdialog_records.py` | Rebuilds a `CELL` record body; strips reference blocks whose `FRMR` IDs are flagged for removal or deduplication. | `Ald-Ruhn X.esp: cleaned [cell Ald-ruhn (-1, 6)] duplicate object instance ex_velothi_temple_01 (#4495 from morrowind.esm)` |
-| `drop_cell_refs` | `--clean`, `--fix` | `mwdialog_records.py` | Drops placed reference copies duplicated across multiple exterior cells. | `Odai River Upper Overhaul.esp: [cell (0, 0)] flora_tree_ai_02: dropped reference #481796 duplicate` |
-| `misplaced_duplicates` | `--clean` | `mwdialog_records.py` | Identifies identical reference instances placed in two different exterior cells where one belongs to an adjacent cell. | (same class of clean as the dropped-reference example above) |
-| `late_scales` | `--fix`, `--clean` | `mwdialog_records.py` | Relocates out-of-order `XSCL` (scale) subrecords that appear after `DATA/DELE` blocks back to the reference header. | `Cleaned out-of-order XSCL scale subrecord in Great House Fliggerty Armor.esp` |
-| `write_patch` | `--fix` | `mwdialog_patchfile.py` | Writes `mwdialog_check - ESM fixes.esp` containing non-destructive overrides for master bugs. | `mwdialog_check - ESM fixes.esp: 'bs_rockbridge_mw' is placed by Daedric Shrine Overhaul FULL.esp before The Doors of Oblivion` |
-| `apply_item_fixes` | `--fix`, `--multipatch` | `mwdialog_patchfile.py` | Rewrites broken item definitions in place (broken model links). For references to records that don't exist it only collects corrected copies for the Multipatch (`dangling_overrides`); the mod is not changed. | `Privileges&Services 1.1.esp: BODY 'IndorilPaulUa1': model 'AnPr\Arm\IndorilPaulUA1.nif' doesn't exist -> use 'bam\a_indoril_pauldron_ua.nif'` |
-| `read_td_renames` | `--fix` | `mwdialog_patchfile.py` | Ingests Tamriel Data `Translation.txt` ID mappings and remaps legacy object references to current IDs. | `Remapped legacy TR item 'T_IngMine_Emerald_01' to 'T_IngMine_Emerald'` |
-| `read_plugin_bytes` | *(internal)* | `mwdialog_tes3.py` | Fast cached binary reader with file modification and size validation. | Verified integrity of `Morrowind.esm` (79,836,375 bytes) |
-| `iter_records` | *(internal)* | `mwdialog_tes3.py` | Binary generator yielding 4-character record tags, body bytes, flags, and offsets. | Streamed 45,000 records from `TR_Mainland.esm` |
-| `pack_sub` / `set_link` | `--fix` | `mwdialog_tes3.py` | Rebuilds or replaces a 4-byte subrecord tag while the writer recalculates parent record header lengths. | `MCA - Khajiit Diversity Revamped Addon.esp: cleaned [cell Sadrith Mora, Dirty Muriel's Cornerclub] redundant WHGT` |
-| `_check_headers` | scan, `--fix` | `mwdialog_check.py` | Like `tes3cmd header --synchronize`, but only the master sizes are synced in place. A header record count that doesn't match the file is reported as INFO and not rewritten (the game uses it only for the loading bar, and rewriting a released plugin just for it makes it differ from the mod's release); the true count is written whenever `--fix` rewrites the plugin for a real repair. | `No Fires in Bad Weather.esp: header says 1 record(s), the file has 2 (cosmetic: ...)` |
+| Module | Job |
+| --- | --- |
+| `mwdialog_tes3.py` | Read, check and write plugin bytes; record and subrecord parsing; safe writes |
+| `mwdialog_records.py` | Cell, reference and land helpers; record merging; clean checks |
+| `mwdialog_patchfile.py` | Build and write generated patches (`mwdialog_check - ESM fixes.esp`, placeholders) |
+| `mwdialog_multipatch.py` | Build `mwdialog_check Multipatch.esp` |
+| `mwdialog_mergeplan.py` | Suggest plugin merges (`--merge-plan`) |
+| `mwdialog_scriptfix.py` | Rewrite and recompile bad scripts (`--scriptfix`) |
+| `mwdialog_lua.py` | Pure-Python Lua 5.1/LuaJIT lexer and parser |
+| `mwdialog_luafix.py` | Rules, KnownBugs and patching for MWSE Lua |
+| `mwdialog_luafix_kb.py` | KnownBugs rules KB23 and KB29-KB50 (data only) |
+| `mwdialog_cellfix.py` | Cell conflict analysis, the conflict session, suite data writers and the Cell Fixes builder (`fix_cell_winners`); used by `mwdialog_check.py` |
+| `mwdialog_footing.py` | 3D collision raycasting, footing rescue, float drops, adrift objects |
+| `mwdialog_crosscell.py` | References moved between outdoor cells |
+| `mwdialog_cellmods.py` | Data files for the in-game suite (`mwcollide`, `mwfloatfix`, `mwstranded`, `mwperformers`) |
+| `mwdialog_cellorder.py` | Load-order rules from dialogue cell filters |
+| `mwdialog_anthology_override.py` | Detect moved land between incompatible landscape mods |
+| `mwdialog_ownership.py` | Ownership checks shared by the check and Cell Fixes |
+| `mwdialog_pathgrid.py` | Pathgrid repairs for `--fix` |
+| `mwdialog_seams.py` | Close land seams between neighbouring cells |
+| `mwdialog_voicecarry.py` | Carry voice add-on lines to re-saved responses; companion copy rules |
+| `mwdialog_bsa.py` | Read BSA archive file lists |
+| `mwdialog_media.py` | DDS, NIF and sound checks; placeholders; stand-in files |
+| `mwdialog_assets.py` | Asset checks, texture reduction, dummy rules for staged mods |
+| `mwdialog_dummies.py` | Stand-in files for broken assets (made in code, or core game file copies) and core game file lookups; used by `vortex_tidy.py` |
+| `mwdialog_assetjournal.py` | Keep asset originals before repairs and put them back on `--undo`; used by `vortex_tidy.py` |
+| `mwdialog_staged.py` | Read a Vortex staging folder and its mod files |
+| `mwdialog_offlayout.py` | Off folder layout and reason names |
+| `mwdialog_loadorder.py` | Rule parsing, ini game files, load order file, sort snapshot |
+| `mwdialog_sortcheck.py` | Does a new order change which version of a record wins? |
+| `mwdialog_masters.py` | Master lists, added masters, master check for `--play` |
+| `mwdialog_redundant.py` | Find redundant plugins and unneeded records |
+| `mwdialog_restore.py` | Restore, clean-up and date restore commands |
+| `mwdialog_generated.py` | Files `--fix` puts in or changes in Data Files |
+| `mwdialog_datatree.py` | Data Files tree and archive lookup |
+| `mwdialog_bugreports.py` | Author bug reports (`<plugin>.bugreport.txt`) |
+| `mwdialog_hashes.py` | Hashes of core files and our patches; patch hash hook |
+| `mwdialog_quests.py` | Quest data for the suite |
+| `mwdialog_mgeghosts.py` | MGE XE distant-land overrides for hidden objects |
+| `mwdialog_console.py` | Console questions, window title, fix log rotation |
+| `mwdialog_text.py` | Line formatting, printing |
+| `mwdialog_planfile.py` | Atomic plan file writes |
+| `mwdialog_logcapture.py` | Archive game logs after `--play` (`--capture-logs`) |
+| `mwdialog_fullreport.py` | Per-step summary of `--full` |
+| `mwdialog_ascii_journal.py` | Journal of ASCII renames for patch rebuilds |
+| `mwdialog_longpaths.py` | Shorten paths over MAX_PATH |
+| `mwdialog_ourplugins.py` | Names and load slots of generated plugins |
+| `mwdialog_state.py` | Small record files: merged, disabled, winners, answers |
+| `mwdialog_backup.py` | Backup paths and lookup |
+| `mwdialog_paths.py` | Path helpers, run lock, Vortex folders, Lua deploy |
+| `mwdialog_report.py` | Report output and `--pack-report` zipping |
 
----
-
-## 3. Dialogue Logic, INFO Linked Lists & Topic Graph Healing
-
-### Architectural Narrative
-Dialogue in Morrowind is organized into dialogue topics (`DIAL` records) representing conversations, rumors, greetings, and journal entries. Responses under each topic are stored in `INFO` records. The responses of a topic form a doubly linked list: each `INFO` stores its own ID (`INAM`), the response before it (`PNAM`) and the response after it (`NNAM`). The checker reads and checks both links but places responses by `PNAM`: its model is that the game puts each response after its `PNAM` as it loads, file by file, and treats `NNAM` as a hint.
-
-When multiple mods edit the same dialogue topic, the list can break:
-1. **Broken `PNAM` links**: a response points to itself, to a response the topic doesn't have, or to one a later plugin deleted. These are errors.
-2. **Broken `NNAM` links**: the same cases for the next link. These are reported as notes and left alone, except a self-pointing `NNAM`, which is cleared.
-3. **Loops**: only a loop made entirely of one plugin's own `PNAM` links is an error. Links from different plugins are placed in load order and can't deadlock that way, and a plugin re-ordering its master's responses is normal.
-4. **Bad structure**: a response outside any topic, with no ID, or duplicated (the game uses only the last copy).
-5. **Invalid Script Triggers & Missing Audio**: Responses that trigger non-existent topics (`AddTopic`) or reference missing voice files (`Sound\Vo\...`).
-
-`mwdialog_check.py` builds each topic's responses inside `scan`. `plan_fixes` groups the proposed repairs; `apply_plan` / `run_fix` enact them:
-- A broken `PNAM` is re-linked past deleted responses to the slot they held, else to the response before it in the same plugin, else to the end of the topic from earlier files, else to the top.
-- A loop is broken by re-linking one of its responses to a response outside it.
-- When a response is deleted, every `PNAM` and `NNAM` in that file that pointed at it is re-pointed to the deleted response's own link.
-- Responses outside any topic, with no ID, or the earlier copy of a duplicate are deleted, and invalid `AddTopic` script commands are commented out.
-
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `scan` | `--fix`, *(default)* | `mwdialog_check.py` | Builds the dialogue graph across all active plugins; flags loops, broken pointers, missing voice lines, and speaker/script issues. | `MaiqMainland.esp: [Greeting 1] 29926225161036723252: result script adds topic 'Bleakrock', which does not exist -> commented out result-script line` |
-| `_check_hidden` | `--fix`, *(default)* | `mwdialog_check.py` | In topics, greetings and persuasion that two or more plugins share: works out the order the game merges the responses into (each after its previous link, plugin by plugin) and warns about a response that can never play because a line from another plugin sits above it and matches everywhere it does (speaker, race, class, faction, cell, PC faction, sex, lower or equal disposition, ranks, a subset of its conditions). Official lines among themselves and lines for an actor placed nowhere (section markers) are skipped. | `Djangos Dialogue - Patch for Purists.esp: [Background] 10139124263002322256: never shown: '666731499111789993' from Friends & Frens - Vvardenfell.ESP sits above it in this topic and matches wherever it does` |
-| `nearest_owner_verdicts` | `--fix` | `mwdialog_ownership.py`, `mwdialog_check.py` | An unowned thing a mod added to an interior where at least 10 things stand and at least 75% are owned takes the owner of the nearest owned thing within 384 units: an NPC (not a guard, living in that cell) or a faction with its rank. Written in Cell Fixes and listed in `mwdialog_door_owners.txt`. | `LB_TempleBalmora: 138 of 189 unowned things given the nearest owner` |
-| `plan_fixes` | `--fix` | `mwdialog_check.py` | Groups proposed repairs by plugin into in-place `.esp` plans and ESM-patch plans (masters are never rewritten). | `Djangos Dialogue - Patch for Purists.esp: [latest rumors] 1469412633283572447: previous-entry (PNAM) chain loops back on itself through 2 response(s) -> broke loop` |
-| `apply_plan` | `--fix` | `mwdialog_check.py` | Rewrites one plugin (or collects changed INFO records for the ESM patch) according to its plan: relink `PNAM`, delete orphans, drop missing sound references. | `Tribunal.esm: [Asciene Rane] 23404284612240822214: previous (PNAM) link points to '1392327964637821771', which has been deleted -> relinked` (written into the ESM fixes patch) |
-| `run_fix` | `--fix`, `--patch-esm` | `mwdialog_check.py` | Applies the plan, rebuilds `mwdialog_check - ESM fixes.esp`, and continues with ScriptFix and the MWSE suite data unless those steps are skipped. | `AATL Mini Integration - Static Encounters.ESP: INFO record at offset 130191 is not preceded by a DIAL topic (orphaned response) -> deleted orphaned response` |
-| `run_fix` (sounds / speakers) | `--fix` | `mwdialog_check.py` | The same pass validates voice paths against Data Files and BSAs, and drops local-variable conditions on placeholder speakers with no script. | `TheGardenOfDreams.esp: [Hello] 1784624959263039984: sound file 'Sound\Vo\x32\deg\deg_proper.mp3' not found in Data Files or BSA -> deleted sound reference` |
-
----
-
-## 4. Cell Conflicts, Landscape Shifts, and 3D NIF Collision Footing Rescue
-
-### Architectural Narrative
-Worldspace conflicts in Morrowind fall into three primary categories:
-1. **Conflicting Cell Attributes**: Disagreeing exterior cell names, regional associations, and ambient lighting parameters.
-2. **Moved Land & Macro Landscape Shifts**: Massive overhauls (e.g. Anthology Solstheim, Tomb of the Snow Prince, Tamriel Rebuilt) shift entire island or coastline coordinates. Scripts, pathgrids, and objects targeting original coordinates become invalid.
-3. **Footing Loss (Drowned / Hovering NPCs)**: When mod A places an NPC on a dock, pier, or natural cliff, and mod B later modifies the coastline or removes the dock, the NPC is left floating in mid-air or submerged underwater.
-
-The conflict engine employs a sophisticated solution:
-- `mwdialog_anthology_override.py` scans literal coordinates in compiled scripts (`SetPos`, `PositionCell`) and pathgrids to detect hard landscape moves and prompts the user for mutually exclusive resolution choices.
-- `mwdialog_footing.py` implements a 3D raycasting engine. It parses the actual collision geometry (`RootCollisionNode`, `AvoidNode`, `NiTriShape`) directly from binary NIF files (`nif_triangles`) and landscape heightmaps (`land_heights`). When an actor is found suspended over water (`SUNK = -64.0`), `find_footing` first searches 128 units around in 8-unit rings, then up to 4096 units across cell borders, for dry, level footing at most 64 units above or below the old height (`SAME_LEVEL`), with probes at most 24 units uneven (`LEVEL`). This runs during `--fix` inside `fix_cell_winners`, not as a standalone `--cell-conflicts` writer. The same step also lowers loose exterior items onto what is under them now (`find_float_drops`).
-- For an ordinary (not INCOMPATIBLE) conflict, `--cell-conflicts` also offers `[7] <A> always loses` and `[8] <B> always loses`. They are numbers because `a` already means "use last time's answers". The choice applies at once for the rest of the run (the plugin's other conflicts are dropped) and is saved as one line, with the date, in `generated\mwdialog_check.conflict.blacklist.txt`. That file is tool-managed and is made by the first `[7]` / `[8]` pick, not before (reading a missing file makes nothing): a `GENERATED` header (naming the file's own name), then the pick. Nothing is pre-decided: with no file, or an empty one, no plugin always loses, and no plugin is built into the code. A hand-written file is only read until a pick is added to it; that pick converts it once (entries and notes kept, the old file backed up). A dry run or replayed answers neither ask nor save. A listed plugin is left out of `--cell-conflicts` (no report, no question), `--sort` loads it as early as its masters allow (an `.esm` among the masters, an `.esp` right after the `.esm` files), and `mwcollide` hides its objects where two sit on top of each other. Editing the list is done by hand only: delete a line to take a plugin back. Don't list a compatibility patch, which must load after the mods it patches.
-- A plugin turned off to settle an INCOMPATIBLE pair is recorded, with the plugin it lost to, in `generated\mwdialog_incompatible_losers.txt` (`loser<TAB>lost to<TAB>when`; names compare without regard to case). While the plugin it lost to is still active (installed, not turned off, not merged away), `--cell-conflicts` turns the loser off again without asking in every other incompatibility it is in, even when a saved answer for that pair picks the other side. When the winner is gone the line lapses and the loser is judged afresh; the existing re-enable of a plugin whose winner is gone is unchanged. This record is separate from the always-loses list, which also changes the load order and drops the plugin's conflicts, and that is wrong for a plugin that is turned off. Delete a line to take one back.
-
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `fix_cell_winners` | `--fix` | `mwdialog_check.py` | Rebuilds `mwdialog_check Cell Fixes.esp`: doubled objects, footing moves, terrain seams (LAND, with the LTEX it uses), exterior float drops, and pathgrid repairs. | Rescued fishermen and harbor guards left over water after a Seyda Neen dock overhaul |
-| `find_footing` | `--fix` | `mwdialog_footing.py` | Raycasts 3D collision geometry to locate stable dry ground for NPCs left over water; returns updated positions. | `Footing: N people whose footing was taken away moved to footing beside it` |
-| `find_float_drops` | `--fix` | `mwdialog_footing.py` | Exterior-only z pass: loose items hanging over what a later mod took away are put down on what is under them now, into Cell Fixes. Interiors stay with in-game `mwfloatfix`. A second pass does the same for small statics (at most 256 units across) that rested on something where their author put them, at most 64 units down, so hanging ropes, signs and chimneys are never touched. | A bucket on the Seyda Neen dock dropped from z 107.9 to 84.0; the chargen dock's oar the same way |
-| `find_adrift` | `--fix` | `mwdialog_footing.py` | Every outdoor cell: an object whose model's lowest point is more than a cell (8192 units) over the highest thing under it (the land, the sea, or another object's collision) is deleted in Cell Fixes and listed. 2048 to 8192 up is only listed ("check them in the game"): ropes under Baar Dau hang there on purpose. Left alone: markers, objects with a script or named by any script or dialogue, actors, objects moved between cells, and stashes (4 or more of one plugin's objects at one height). | A tree at z 19057 over the sea off the Ascadian Isles |
-| `find_cross_cell` | `--fix`, `--cross-cell`, `--cross-cell-unmove`, `--cross-cell-moves` | `mwdialog_crosscell.py` | Outdoor references a later plugin put in another cell, listed on every `--fix`. Things scripts or dialogue name that a plugin other than their owner moves to another cell (MVRF/CNDT), ranked HIGH when a script names them and it is their only outdoor reference (MEDIUM for one of the two, LOW for neither; the load order slot is shown, not ranked on), running scripts first; `--cross-cell-moves` (in `--all` and `--full`) deletes the moved reference and places an equal one of the patch's own in the target cell without a move record, `--cross-cell-unmove` writes the reference back in its source cell without the move (both unproven: check in the game; not together). References put outside their cell without a move record; `--cross-cell=clamp` pulls them inside (64 units in, at most 1024 over), `--cross-cell=move` files them where they stand. Parked at the origin (0, 0): left. | `[HIGH] 'relyn sarano' (morrowind.esm #0x2f4ae) moved by concept_arts_plantations.esp (slot 396) from (2, -6) to (2, -7) at (18351, -49671)` |
-| `nif_triangles` | `--fix` | `mwdialog_footing.py` | Extracts triangle vertex collision coordinates from NIF `RootCollisionNode` blocks. | Parsed collision triangles from `docks\dock_wood_01.nif` |
-| `to_world` | `--fix` | `mwdialog_footing.py` | Transforms model local-space collision triangles into worldspace coordinates using reference translation and rotation. | Transformed pier collision bounds into the exterior cell |
-| `incompatible_land_plugins` | `--cell-conflicts`, `--full` | `mwdialog_anthology_override.py` | Detects incompatible landscape shifts between conflicting land overhauls; prompts the user for load-order branch isolation. | Detected incompatible Solstheim land coordinates between `Anthology Solstheim.esp` and `TOTSP.esp` |
-| `absolute_script_positions` | `--cell-conflicts` | `mwdialog_anthology_override.py` | Extracts literal `SetPos` / `PositionCell` coordinates from compiled scripts to detect hardcoded travel destinations. | Identified a hardcoded travel target in a ferry travel script |
-| `add_conflict_blacklist` / `read_conflict_blacklist` / `migrate_conflict_blacklist` | `--cell-conflicts`, `--sort` | `mwdialog_state.py` | Choices `[7]` / `[8]` append the plugin as one dated line to the tool-managed `mwdialog_check.conflict.blacklist.txt`; the first pick makes it (header, the pick) or converts a hand-written one once, backed up first; reading never makes or changes it, and with no file the list is empty. Listed plugins are left out of `--cell-conflicts` and loaded early by `--sort`. | Chose `[7]` for one side of a pair: the plugin left its other conflicts for the rest of the run |
-| `add_incompatible_loser` / `read_incompatible_losers` | `--cell-conflicts`, `--full` | `mwdialog_state.py` / `mwdialog_check.py` | Records the plugin turned off in an INCOMPATIBLE pair with the plugin it lost to; while that winner is active the loser is turned off again, unasked, wherever else it is incompatible. | `Himmelryn.esp`, turned off in favour of The Snow Prince, was not asked about again against Anthology Solstheim |
-| `cell_filter_rules` | `--sort` | `mwdialog_cellorder.py` | Generates load-order rules ensuring plugins whose dialogue filters on a cell name load after the plugin that defines that cell. | Ordered a councilors patch after `TR_Mainland.esm` because of a cell filter on `Port Telvannis` |
-| `write_collide_data` | `--cell-conflicts`, `--fix` | `mwdialog_cellmods.py` | Writes overlapping placements for `mwcollide` (`mwcollide_data.json`). Pairs one to one, never across record types: the same id within 64 units, the same model under another id within `--collide-radius` (default 8 units, `COLLIDE_SWAP_RADIUS`) at the same turn and scale, or another object of the same kind at the very same spot. Also lists (`spread`) loose, unscripted items within 64 units of an unrelated mod's visible object (never ivy, webs, banners, rugs and other mostly empty shapes), for `mwcollide` to move aside in the game when their bounding boxes really clip. | Overlapping statics in a Balmora city overhaul written for `mwcollide` to hide as the cell loads |
-| `write_float_data` | `--cell-conflicts`, `--fix` | `mwdialog_cellmods.py` | Writes `MWSE\config\mwfloatfix_data.json`: the loose items that could float, so in-game `mwfloatfix` checks only those. Stamped with size and an FNV-1a hash of Cell Fixes (`patch_sources` / `fnv1a_file`), not the plugin's file time. | Mapped loose bowls, cups, and gold coins in tavern overhauls |
-| `write_rescue_data` | `--fix` | `mwdialog_footing.py` | Writes `mwfloatfix_rescue.json` for people who may be under water in saves made before the footing pass. | Listed actors for `mwfloatfix` to put back once per save |
+Other files: `.bat` launchers run the Python tools. `tests\` holds the pytest suite; run it as `pytest tests` (a plain `pytest` also finds old copies under `_backup\`). `MW_SRC` points the tests at another copy of the scripts. `diag\` is local, untracked, and not part of any workflow.
 
 ---
 
-## 5. AutoMerge & Conflict Multipatch Engine
+## 2. Plugin integrity and cleaning
 
-### Architectural Narrative
-Morrowind's original engine loads at most 255 plugins, and MWSE / MGE XE at most 1024. `--add-all-esp` and `--sort` note a list over 255 (MWSE is needed to load them all); over 1024, they and `--play` warn that the last plugins won't load, and a scan reports a WARN on plugin #1025 (not with `--openmw-cfg`: OpenMW has no such limit). Turn some off or merge them (`--auto-merge`). Furthermore, when multiple plugins modify the same record type, the last-loaded plugin completely overwrites earlier changes, destroying balance patches, stat tweaks, and creature edits.
+Morrowind plugins hold records (`CELL`, `INFO`, `ACTI`...) with subrecords. Dirty edits are common: evil GMSTs, identical-to-master records, duplicate placements, junk cells and out-of-order `XSCL` subrecords.
 
-The patching engine provides two complementary solutions:
-1. **AutoMerge (`mwdialog_check AutoMerge.esp`)**: Finds active `.esp` plugins with no cell, land, or pathgrid edits that can move together without changing what wins against any other plugin, merges them into one patch, and deactivates the inputs. Plugins listed in `mwdialog_auto-merge.blacklist.txt` are never merged. If that file is missing it is created with `XE Sky Variations.esp`; an existing file is never overwritten or added to.
-2. **Multipatch (`mwdialog_check Multipatch.esp`)**: Like tes3cmd multipatch: merged leveled lists, fog-bugged interiors (fog density 0 is set to 0.01), and reverted exterior cell names. By default it also merges objects several mods change, field by field (like TES3Merge) (an NPC whose race, head and hair merge into a look no plugin has, with a head or hair that doesn't fit the race or sex, keeps the race and female flag from the last plugin that changed them and takes head and hair from the last plugin whose parts fit that race and sex; a second wearable item for one slot that only the merge produced is dropped), unless `--no-merge-objects` is passed. Beast-race NPCs (the winning race record's beast flag) with no model or a humanoid skeleton (`base_anim.nif`, `base_anim_female.nif`) get the beast skeleton `base_animkna.nif`, unless `--no-beast-skeleton` (see `beast_skeleton_fixes` below); beast-race NPCs with a mod's pose model whose drawn file lacks the beast bones get a copy of the pose with them grafted (see `beast_pose_fixes`). Load it last. The Multipatch also carries a voice add-on's lines onto responses a later plugin re-saved or a copied companion speaks (`carry_voices`); Cell Fixes deletes the original where both stand in one cell (`placed_copies`). `--no-voice-carry` and `--no-copy-dedupe` turn the two off; `companion_copies.txt` lists exceptions. A catch-all response that hides others (`_check_hidden`) is deleted in the Multipatch and added again under a new id right below the last line it hid (the game leaves a changed response where it stands), so those lines get their turn; only when every line it passes is one it already beat everywhere or one that never speaks. A response a plugin re-links after one of its own new responses is moved there the same way (`_relinks`, `hidden_line_moves`).
+`mwdialog_tes3.py` reads and writes plugin bytes without loss. Strings use a CP1252 codec that round-trips any byte. `mwdialog_records.py` holds the record checks. `mwdialog_patchfile.py` writes fixes for masters. `record_at` and `check_unchanged` refuse a stale offset when a plugin changed after the scan: Cell Fixes and Multipatch use them before slicing saved offsets, so a redeploy mid-run gives a warning and leaves that plugin's fixes out instead of writing a wrong record. Cell Fixes writes at most 255 masters and names any left out; a rules file it cannot read prints a warning.
 
-### Function & Switch Reference Table
+- `.esm` files are never rewritten. Master fixes go to `mwdialog_check - ESM fixes.esp`.
+- `run_clean` (`--clean`, `--all`, `--full`): removes evil GMSTs, duplicate references, duplicate records, redundant `AMBI`/`WHGT`, empty CELL records that have no references, no `LAND` or `PGRD` record in the plugin and whose name no dialogue cell filter, `not cell` condition or script looks up (like TESTool), and ITM junk cells (such as `ToddTest`). `--preserve-saves=strict` keeps them.
+- `clean_cell`, `rewrite_cell_refs`, `drop_cell_refs`, `misplaced_duplicates`: cell-level clean and duplicate handling in `mwdialog_records.py`.
+- `late_scales`: moves out-of-order `XSCL` scale subrecords back to their legal place.
+- `write_patch`: writes `mwdialog_check - ESM fixes.esp` for master-level problems.
+- `_check_empty_master_cells` (`--fix`): the same empty-cell rule for third-party masters. A master's CELL record with no references, no header settings besides `NAME`/`DATA`, no region data (`RGNN`), no `LAND` or `PGRD` record for that cell in any loaded plugin, not defined by another plugin (no override), and not named by a door, script, dialogue cell filter or `not cell` condition gets an `item_fixes` entry with `delete_in_patch`; `apply_item_fixes` adds a CELL record to `mwdialog_check - ESM fixes.esp` that holds the cell's `NAME`/`DATA` header and `DELE`. Official masters (`Morrowind.esm`, `Tribunal.esm`, `Bloodmoon.esm`) are never cleaned. The master is not changed.
+- `master_usage`, `unused_masters`, `remove_unused_masters` (`mwdialog_masters.py`; `--remove-unused-masters`, and every `--full` run): remove a master an `.esp` header lists but nothing uses (no CELL reference index, no record/cell/topic override, no used name it defines; kept when the master is not installed or a reference is malformed). CELL `FRMR`/`MVRF` master numbers of later masters are renumbered; `remap_master_refs` does that for a plugin's bytes. `.esm` is never edited; `.bak` first, date kept.
+- `apply_item_fixes`: fixes broken item models in place. For records that do not exist it only collects corrected copies for the Multipatch (`dangling_overrides`).
+- `read_td_renames`: reads Tamriel Data `Translation.txt` and follows old IDs.
+- `_check_headers`: syncs master sizes only. A wrong record count is INFO and is fixed only when the plugin is rewritten for a real repair.
+- `--sync-master-sizes` updates third-party master size fields with backups; `--full` always does this.
 
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `run_multipatch` | `--multipatch`, `--all`, `--full` | `mwdialog_multipatch.py` | Builds the Multipatch: leveled lists, fog density 0 -> 0.01, reverted cell names, and optional object merges. | `mwdialog_check Multipatch.esp: cell 'Abernanit': fog density 0 (from Cutting Room Floor) set to 0.01` |
-| `_check_dangling_refs`, `dangling_overrides` | `--fix` (report), `--multipatch` (removal) | `mwdialog_check.py`, `mwdialog_records.py` (`DANGLING_FIELDS`, `CELL_REF_FIELDS`), `mwdialog_multipatch.py` | Every field that names a record no plugin defines is an ERROR; the Multipatch writes an override without it (the TD rename or the newest earlier working value first for scripts and enchantments), drops spell, region sound and AI package entries, and repeats a placed reference without its owner, key, trap or soul (or deletes it when its object doesn't exist, in a master). A merged copy in the Multipatch is corrected too. Ids compare lowercase with trailing spaces kept; `player`, `PlayerSaveGame`, `FFFF` and our own patches never count. An NPC's class and race, a body part's race, sound generators and dialogue cell filters are WARNs only. Ends with "N dangling reference(s) removed in M record(s); K report-only". | `mwdialog_check Multipatch.esp: WEAP 'Sky_xRE_LH_TroTrangLongbow': enchantment 'Sky_xRe_LH_En_TroTrangLongbow' doesn't exist (in Price Balance for Tamriel.ESP) -> use 'Sky_xRe_LH_TroTrangLongbow_en', the enchantment Price Balance SHotN.ESP gives it` |
-| `object_merges` | `--multipatch` | `mwdialog_multipatch.py` | Combines what each plugin changed in an NPC, creature, item, or spell, unless `--no-merge-objects`. | Field-by-field merge of an NPC edited by two balance mods |
-| `beast_skeleton_fixes` | `--multipatch` | `mwdialog_multipatch.py` | Gives NPCs of a beast race (the winning RACE record's RADT beast flag, not a list of ids) the beast skeleton when their winning record has no model or a humanoid skeleton; a beast skeleton or a mod's own pose model is left alone. The skeleton is the mod's own `*animkna*` one when the NPC's plugin (else the race's plugin) uses one for most of that race's NPCs, else vanilla `base_animkna.nif` (Morrowind.esm uses it for women and men alike). Off with `--no-beast-skeleton`. | MCA Khajiit Diversity addon NPCs saved with no model |
-| `beast_pose_fixes` | `--multipatch` | `mwdialog_multipatch.py`, `mwdialog_footing.py` | For beast-race NPCs left alone with a mod's pose model: the file the game draws (`x<name>.nif`, else the model) is checked for the beast bones (the nodes of `base_animkna.nif` that `base_anim.nif` lacks: `Bip01 L/R Toe0`, `Bip01 Tail`-`Tail3`, `Tail`). One that lacks some gets a copy in `Meshes\mwdialog_beastpose\<folder>\<name>_animkna.nif` (with its x-file and `.kf`), the bones grafted from `base_animkna.nif` at their bind transforms; only those beast NPCs point at it, humanoids keep the original, the mod's files are never changed. Written only by a real run (`--remove-generated` removes them). Off with `--no-beast-skeleton`. | A Khajiit posed with a humanoid sitting animation (no toes, no tail bones) |
-| `carry_voices` | `--multipatch` | `mwdialog_voicecarry.py`, `mwdialog_multipatch.py` | Where a voice add-on starts a voice script from a response's result (`set <global> to <n>` and `StartScript <script>`, the script only playing and stopping sounds), the Multipatch puts those lines back in front of the result of a later plugin's re-save of that response, and of a copied companion's response with the voiced text (same text, or one clearly best near match). Speaker, text, conditions and the rest of the result stay as the winning plugin has them. Off with `--no-voice-carry`. `companion_copies.txt`: `no-voice = <npc id or plugin>`. | Friends & Frens' Arran, Erik and Pharakhor responses get `MCA_voiceovers.ESP`'s voice lines back |
-| `placed_copies` | `--fix` | `mwdialog_voicecarry.py`, `mwdialog_check.py` | Cell Fixes deletes a companion's original placed reference where a later mod's copy (same name, race name and sex, new id, a plugin not built on the original's, that took over at least one of the original's responses) stands in the same cell. Listed in `mwdialog_copies_removed.txt`; `keep = <npc id>` in `companion_copies.txt` leaves one. Off with `--no-copy-dedupe`. | MCA's Arran in Bal Fell, Erik in Samarys Ancestral Tomb, and Zharna in Tel Branora, Tower Dungeon, deleted beside Friends & Frens' copies |
-| `run_auto_merge` | `--auto-merge`, `--full` | `mwdialog_check.py` | Merges eligible plugins into `mwdialog_check AutoMerge.esp` (or `--merge-name`) and deactivates them. | `mwdialog_check AutoMerge.esp: merged and deactivated Bow to the Daedra OAAB Add-on.ESP, KingsOathFix.ESP...` |
-| `write_plan` | `--merge-plan` | `mwdialog_mergeplan.py` | Recommends merges `--auto-merge` doesn't make (plugins with cells, land, or pathgrids). Writes `mwdialog_merge_plan.txt` and `mwdialog_merge_plan.json`. | Calculated merge groups of weapon/armor balance plugins |
-| `run_unmerge` | `--unmerge` | `mwdialog_check.py` | Reactivates the plugins an AutoMerge replaced and removes the merged plugin. | Restored the individual armor balance patches to the active load order |
+Tracked object IDs with `--trace`. Author and description are shown or set with `--header`, `--set-author`, `--set-description`.
 
 ---
 
-## 6. Performer & Bard Deduplication
+## 3. Dialogue and INFO chains
 
-### Architectural Narrative
-Tavern and city overhauls (such as *Animated Morrowind*, *Bards of Bardenfell*, and various tavern expansions) frequently place animated musician and bard NPCs in the exact same taverns (e.g. *The Rat In The Pot* in Ald-ruhn, *Lucky Lockup* in Balmora). When these mods are combined, taverns become overcrowded with multiple performers playing conflicting audio tracks simultaneously.
+A topic (`DIAL`) holds responses (`INFO`). Each response has its own ID (`INAM`), a previous link (`PNAM`) and a next link (`NNAM`). The checker reads both links, but places responses by `PNAM`. That is how the game merges them: file by file, each after its previous link.
 
-This is decided in the game, by the `mwperformers` MWSE module; `mwdialog_check` builds no plugin for it (the Performers Patch, and the two switches that built it or turned it off, were removed). It only writes `MWSE\config\mwperformers_data.json` with the other suite data (`write_performer_data` in `mwdialog_cellmods.py`, by `--cell-conflicts` and `--fix`): each interior with performers placed in it and who they are, from each reference's last version in the load order, by the same rule the game uses (an NPC whose model or script names a bard, lute, drum, performer, musician or minstrel). `mwperformers` works only in the interiors that list names; anywhere else it does nothing, and without the list it handles no one (one line in MWSE.log says so). A listed performer not found in the place (a script or a mod outside the list took them away) is written to `mwperformers.log`, once a session. On each visit to a listed interior, `mwperformers` finds every performer there (a bard, lute or drummer animation, or a script named for it), whichever mod added it or made it perform: an inn's own NPC that a mod turned into a bard counts the same as a new one, and Morrowind.esm's bards no longer always lose. One is picked at random to keep performing, and the pick is kept for that place on the player, so it is the same on every visit in that game. The others stop performing: their song script is held through MWSE's `scriptExecute` event (registered with that script as its filter), their song stops, and a performing animation goes back to the plain one. Nobody is disabled, hidden or deleted, and they can still be talked to. Bards that an older `mwperformers` hid (disabled) are shown again when their place is next visited. Its Mod Config menu can pick again for the current place.
+`scan` builds the graph across all active plugins. `plan_fixes` groups repairs by plugin. `apply_plan` and `run_fix` (`--fix`) apply them.
 
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `retire_performers_patch` | `--fix` | `mwdialog_check.py` | Sets aside a `mwdialog_check Performers Patch.esp` an earlier version built (renamed to a backup, never deleted) and takes it out of the load order; nothing happens when there is none. Skipped with `--preserve-saves`. | `mwdialog_check Performers Patch.esp (made by an earlier version) set aside and taken out of the load order` |
-| `settleCell` | in game | `mwperformers` (MWSE) | One performer per interior, picked at random and kept on the player; the rest stop through `scriptExecute`, the plain animation and a stopped song. | The Eight Plates: one of three bards plays; the others stand by and can be talked to |
-
----
-
-## 7. Audio Script Recompilation & Sound Asset Repair
-
-### Architectural Narrative
-A notorious Morrowind engine quirk causes `GetSoundPlaying` to return `0` for certain object sounds even while they are still playing. Scripts written as:
-
-```mwscript
-if ( GetSoundPlaying "my_sound" == 0 )
-    PlayLoopSound3D "my_sound"
-endif
-```
-
-execute `PlayLoopSound3D` every single frame, flooding Morrowind's DirectSound buffer, exhausting audio channels, and causing stutter.
-
-`--scriptfix` (and `--fix`, unless `--no-scriptfix`) locates these polling loops. `mwdialog_scriptfix.rewrite` rewrites the script to track playback state with an explicit variable. It also rewrites two other kinds of script: `self_target` makes AddItem/RemoveItem lines that name the script's own object implicit, and `elseif_open` turns a conditional chain that opens with `elseif` (no `if` still open at that nesting level) into `if` (the Construction Set and MWRecompile compile an unmatched `elseif` as a statement that still uses the elseif opcode, so the first branch never runs; only an `elseif` that opens the conditional is changed: one after an `endif` that closed an earlier conditional is reported only). `write_conditionals` lists the fixed, reported and left cases in `MWSE\config\mwconditionals_data.json` for mwsuite's Conditionals MCM page. Then `run_mwrecompile` compiles the rewritten source with `tools\MWRecompile\MWRecompile.exe` into `mwdialog_check - MWScriptFix.esp`. A script is only rewritten when its unchanged source first recompiles to its shipped bytecode (so the source can be trusted); `generated\mwdialog_scriptfix_report.txt` lists the scripts left alone and why. The new bytecode is that of the rewritten script, not a byte-for-byte match of the original. `--scriptfix-loop-mode flag` (default) starts a loop once and re-arms it on a game load and through the `mwscriptfix` MWSE helper when its object comes back; `restart` also restarts it on every cell change, for an install without MWSE. `--scriptfix-report` writes the report without installing a patch. `--scriptfix --dry-run` defers compilation, reports and installation; `--scriptfix-undo` takes the patch out (backed up first) with its helper data. `--preserve-saves` skips the step, since it adds script variables a saved game holds values for.
-
-`--repair-sounds` is a different step: it re-saves damaged sound *files* the active plugins play (24/32-bit or odd-codec WAVs, MP3s with damaged or huge tags) under the same names, using bundled ffmpeg. Originals go to `<mod folder>\Off\<plugin>\<path>`. No plugin is changed. Silent stand-ins for *missing* files are created by `--fix` / `--asset-check`, not by `--repair-sounds`.
-
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `run_scriptfix` | `--scriptfix`, `--fix` | `mwdialog_scriptfix.py` | Identifies `GetSoundPlaying` polling loops, AddItem/RemoveItem lines that name the script's own object, and a conditional chain that opens with `elseif`, rewrites them (`rewrite`, `self_target`, `elseif_open`), and recompiles via `MWRecompile`. Only scripts whose unchanged source recompiles to their shipped bytecode are changed. `elseif_open` changes only an `elseif` that opens the conditional; `mwconditionals_data.json` lists the fixed, reported and left cases (an `elseif` after an `endif` is status `reported`) for mwsuite's Conditionals page. | Recompiled ambient water and machinery scripts into `mwdialog_check - MWScriptFix.esp` |
-| `guard_kind` | `--scriptfix` | `mwdialog_scriptfix.py` | Analyzes conditional blocks to detect unchecked `GetSoundPlaying` loop guards. | Identified an unthrottled loop guard in a waterfall script |
-| `structure` | `--scriptfix` | `mwdialog_scriptfix.py` | Builds a block-level indentation and control-flow map of Morrowind script source lines. | Parsed a nested conditional script in a Dwemer machinery mod |
-| `rewrite` | `--scriptfix` | `mwdialog_scriptfix.py` | Rewrites the script source to keep loop state in a short variable. | Replaced a per-frame `PlayLoopSound3D` poll with a state flag |
-| `run_mwrecompile` | `--scriptfix` | `mwdialog_scriptfix.py` | Invokes `tools\MWRecompile\MWRecompile.exe` on the rewritten source. | Compiled the rewritten scripts into the ScriptFix patch |
-| `elseif_open` | `--scriptfix` | `mwdialog_scriptfix.py` | Turns a conditional chain that opens with `elseif` (no `if` still open at that nesting level) into `if`. A chain that is never closed is left as it is. Only an `elseif` that opens the conditional: when an `endif` already closed a conditional earlier in the same block (or a stray `endif` came before), the `endif` breaks the conditional and the `elseif` is reported only (detected, never rewritten). Fixed, reported and left cases go to `MWSE\config\mwconditionals_data.json`. | A companion voice script whose first branch was `elseif ( State == 1 )` would start with `if`, so that line plays |
-| `self_target` | `--scriptfix` | `mwdialog_scriptfix.py` | Makes AddItem/RemoveItem lines that name the script's own object implicit, so they act on the running reference. | The Stolen Sweetrolls crate no longer adds to every instance of itself |
-| `run_repair_sounds` | `--repair-sounds` | `mwdialog_check.py` | Re-saves hang- or crash-prone sound files under the same names; originals go to `Off\`. | `repaired Sound\Fx\example.wav: it is a 24-bit WAV; original kept as ...\Off\...` |
-| `repair_sound_ffmpeg` | `--repair-sounds` | `mwdialog_check.py` | Locates the bundled or PATH `ffmpeg` used by `run_repair_sounds`. | Used `tools\ffmpeg.exe` to re-save a damaged MP3 tag |
-| `write_sound_cache` | `--fix` | `mwdialog_soundcache.py` | At the end of a `--fix` that changed something, writes `Data Files\MWSE\config\mwsoundguard_data.json` (sound durations for `mwsoundguard`, from the winning `SOUN` records; WAVs read directly, other formats through `ffprobe`). Not written, exit 2, when the final load order is missing plugins. | Cached sound durations across vanilla and Tamriel Data archives |
+- A `PNAM` that points to itself, to a missing response, or to a deleted one is an ERROR. It is re-linked: past deleted responses to their old slot, else to the response before it in the same plugin, else to the end of the topic, else to the top.
+- A broken `NNAM` is a note and is left alone. A self-pointing `NNAM` is cleared.
+- A loop is an ERROR only when all its links come from one plugin. It is broken by re-linking to a response outside the loop.
+- A response outside any topic, with no ID, or a duplicate (the earlier copy) is deleted. When a response is deleted, every `PNAM` and `NNAM` in that file that pointed at it is re-pointed to its own link.
+- `_check_hidden` reports a response that can never play because a catch-all line from another plugin sits above it and matches every case it matches. Multipatch moves that catch-all below the hidden lines (see section 5).
+- Result scripts that add a topic or set a journal that does not exist are commented out.
+- Voice paths (`SNAM`) are checked against loose files and BSAs. Missing files are reported or removed; `--no-sounds` skips the sound checks.
+- Conditions are checked: speaker, race, class, faction, cell, rank, sex, disposition, global, journal, item, and `Local`/`NotLocal` variables against the speaker's script. A missing variable names the plugin that supplied the script.
+- Topics with no live response and quest flags on non-journal responses are reported or cleaned.
 
 ---
 
-## 8. Asset Validation, DDS Textures, Mipmaps & Stand-ins
+## 4. Cell conflicts, land moves and footing
 
-### Architectural Narrative
-Asset failures in Morrowind are a primary cause of visual glitches and hard desktop crashes:
-1. **Missing Mipmaps**: Textures without pre-calculated mipmaps shimmer violently in the distance and cause severe GPU texture-sampling pipeline stalls.
-2. **Uncompressed Textures & Oversized Dimensions**: Huge uncompressed 32-bit RGBA textures or textures larger than 2048x2048 exceed Morrowind's legacy DirectX 8/9 texture memory allocations, leading to out-of-memory CTDs.
-3. **Corrupt NIF Models & Broken Block Links**: Models with invalid child pointers (`nif_links_past_end`) or missing vertex shapes (`nif_without_shapes`) crash the engine upon entering a cell.
-4. **Missing Meshes & Textures**: A missing model throws the infamous yellow exclamation mark, while a missing texture renders pure white.
+Cell conflicts come in three forms: disagreeing cell attributes (name, region, lighting), moved land by major overhauls, and lost footing for actors and objects.
 
-`mwdialog_assets.py` operates as an asset validation pipeline. It verifies file references across loose directories and BSA archives (`mwdialog_bsa.py`). Missing mipmaps are automatically generated using bundled `texconv`, oversized textures are downscaled to 2048x2048, and corrupt or missing meshes receive valid stand-in dummy assets to keep the engine stable.
+`mwdialog_cellfix.py` owns this work: `run_cell_conflicts`, the conflict session, `write_suite_data`, `moved_and_replaced` and `fix_cell_winners`. `mwdialog_check.py` imports those names back.
 
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `check` | `--asset-check`, `--full` | `mwdialog_assets.py` | Validates all model, texture, and audio references across plugins against loose files and BSAs. | `Data Files: 'textures\1em_B_N_DElf_Head07a.dds' (tex) -> repaired (original: Wyrmhaven-42933)` |
-| `apply` | `--asset-check`, `--fix` | `mwdialog_assets.py` | Enacts the asset repairs: mipmaps, downscales, and stand-ins. | Generated mipmap levels for a loose armor texture |
-| `needs_mips` | `--asset-check` | `mwdialog_assets.py` | Decides whether a DDS texture lacks a full mipmap chain and should be sent to `texconv`. | Flagged a texture with no mipmaps |
-| `splash_too_wide` | `--asset-check` | `mwdialog_assets.py` | Detects splash screens wider than 2048 (still converted to 24-bit RLE TGA even if `--no-reduce-splash`). | Rescaled an oversized splash screen |
-| `nif_without_shapes` | `--asset-check` | `mwdialog_assets.py` | Inspects binary NIF block headers to detect corrupt models devoid of drawable geometry. | Flagged an empty model and assigned a stand-in |
-| `nif_links_past_end` | `--asset-check` | `mwdialog_assets.py` | Detects fatal NIF corruption where child node pointers reference block indices beyond the file header count. | Intercepted a crash-inducing cave rock model before game launch |
-| `actor_box_check` | `--asset-check` | `mwdialog_assets.py` | Reads the `Bounding Box` of the deployed model (and its `x` twin) of every creature and NPC record; under 2 units wide or 1.25 high, a hit's blood splash divides by zero (`SplashController::spawnBloodParticle`). With `--fix` the loose copy is moved to its mod's `Off\<plugin>\broken\` (found by its hard link), so the next copy or the BSA's is used; a BSA copy is only reported. The missing-file search in Vortex's staging folder skips `broken\` under `Off\` and `Extras\`. | Moved a cliff racer model with a 0.26-unit wide box out of Data Files |
-| `_deployed_mesh_textures` | `--asset-check` | `mwdialog_check.py` | Reads every model the game can load (each loose file under `Meshes\` and each BSA copy), not only those records name: an actor's `x` twin, body parts, models scripts pull in. Every texture it names, in any slot (normal / bump maps included), is looked up as the game does (the path under `Textures\` with .dds/.tga/.bmp, loose or BSA, else the same name directly under `Textures\`); a missing one gets the usual stand-in with `--fix` (a Vortex copy, else a placeholder: flat for `_n`/`_nm`/`_nrm`). | Placeholder for `textures\betcreat\tx_cliffracer_feather_nm.dds` named only by `r\XCliffRacer.NIF` |
-| `bsa_index` | *(internal)* | `mwdialog_bsa.py` | Parses TES3 BSA archive directory headers, building an index of archived assets. | Indexed assets inside `Morrowind.bsa`, `Tribunal.bsa`, and `Bloodmoon.bsa` |
-| `check` / `apply` / `undo` | `--asset-check`, `--longpaths-undo` | `mwdialog_longpaths.py` | Shortens asset paths that exceed Windows or Morrowind limits, and can put them back. | Moved a long texture path and retargeted the plugin that named it |
-| `restore_unused` | `--restore-unused` | `mwdialog_assets.py` | Puts back unused textures/sounds that `--asset-check --fix` moved to `Off\<plugin>\unused assets\`. | Restored a texture that a later plugin started using |
+- `run_cell_conflicts` (`--cell-conflicts`) ranks conflicting plugin pairs. It writes the suite data files (`mwcollide_data.json`, `mwfloatfix_data.json`, `mwstranded_data.json`, `mwperformers_data.json`) and asks about hard conflicts in a console. `--only-incompatible`, `--only-new`, `--fresh-answers`, `--use-answers`, `--conflict-min`, `--conflict-top`, `--conflict-all`, `--conflict-all-places`, `--collide-radius` and `--no-interactive` shape this step.
+- `mwdialog_anthology_override.py` finds hard landscape moves by script coordinates (`SetPos`, `PositionCell`) and pathgrids. Incompatible pairs must lose one side.
+- Choices `[7]` and `[8]` (`<plugin> always loses`) add a dated line to `generated\mwdialog_check.conflict.blacklist.txt`. Listed plugins get no conflict questions and `--sort` loads them early. Delete a line to take a plugin back.
+- A plugin turned off in an INCOMPATIBLE pair is recorded in `generated\mwdialog_incompatible_losers.txt`. While the winner is active, the loser stays off in its other incompatibilities without asking.
+- `mwdialog_footing.py` raycasts against NIF collision geometry (`RootCollisionNode`) and `LAND` heights. `find_footing` searches 128 units around, then up to 4096, for dry level ground, at most 64 units from the old height. It runs inside `fix_cell_winners` during `--fix`.
+- `find_float_drops` lowers loose items and small statics onto what is under them now, into Cell Fixes. Interiors are handled in game by `mwfloatfix`.
+- `find_adrift` deletes objects that float more than 8192 units above everything under them and lists those between 2048 and 8192. Markers, scripted objects, actors and stashes are left alone.
+- `find_cross_cell` reports outdoor references a later plugin put in another cell. `--cross-cell=clamp` or `move` handles references with no move record. `--cross-cell-unmove` and `--cross-cell-moves` cancel or keep moves of scripted or dialogue-named objects.
+- `fix_cell_winners` builds `mwdialog_check Cell Fixes.esp`: doubled objects, footing moves, terrain seams, float drops, pathgrids, owner fixes, rebuilt-interior winners and copied-companion cleanup. `mwdialog_patch_inputs.json` records which plugins it was built with.
 
 ---
 
-## 9. Vortex Staging Normalization & File Organization
+## 5. AutoMerge and Multipatch
 
-### Architectural Narrative
-When installing mods through mod managers like Vortex, mod archives frequently contain readmes, text walkthroughs, image previews, changelogs, FOMOD leftovers and OpenMW-only files strewn across the root mod folder. If deployed directly to the game, these files clutter the installation and cause file-override collisions.
+Morrowind loads at most 255 plugins; MWSE and MGE XE load at most 1024. A list over 255 gets a note, over 1024 a warning, and a scan adds a WARN on plugin 1025. Merging frees slots.
 
-`vortex_tidy.py` automates the cleanup of Vortex's staging directory. It inspects each mod folder, moves documents (`.txt`, `.md`, `.pdf`, `.html`, `.htm`, `.doc`, `.docx`, `.odt`, `.rtf`, `.nfo`) into `Docs\` renamed `<mod name> - <file>`, moves root images into `Screenshots\` with the same prefix, turns a root readme folder into part of `Docs\`, moves everything else that is not game data to `Extras\<mod name>\`, moves MGE XE grass plugins to `Grass\`, moves a hybrid mod's OpenMW files to `Off\OpenMW\<mod name>\`, converts OpenMW-only mods with the optional, experimental OpenMW converter if/when it is found, or sets them aside whole in `Off\<plugin name>\OpenMW\` (see below), moves OpenMW-only normal maps to `Off\normal maps\<mod name>\`, renames a script-free `.omwaddon` with no `.esp`/`.esm` beside it to `.esp`, runs the asset check on each mod's files, and interfaces with `mwdialog_luafix.py` to harden MWSE scripts in place. Game folders, support folders (`MWSE`, `MGE3`, `Shaders`, `Grass`, `MCPatch`), plugins, `.bsa` archives and `*-metadata.toml` stay where they are. A mod that installs into the game folder (an `.exe`, `.dll`, `.asi` or a `Data Files` folder at its root) is left alone, as is every mod matching the blacklist (`Morrowind Code Patch*`, `MCP beta*`, `NIFZER0EDIT*`, plus `vortex_tidy_blacklist.txt`; `--skip` adds patterns for one run). All operations are strictly planned before execution via `plans\vortex_tidy_plan.txt` (sections: the moves, `LUA CHECK`, `ASSET CHECK`); `--lua-only` plans and applies only the Lua section, `--no-lua` / `--no-assets` leave a section out.
-
-**Broken assets and dummies.** A file the asset check finds broken and can't repair (empty, not the format its name says, truncated, a model the game crashes on, an MP3 with no audio) goes to `<mod>\Off\<plugin>\broken\<path>`, and a small valid dummy of the same type takes its place, so the plugins and models naming it still find a file. The plan line is `repair dummy <path>`. Made in code: a 4x4 texture for DDS, TGA, BMP and PNG (flat normal-map colour for `*_n` / `*_nm`..., black for glow/specular maps, grey otherwise), an 8x8 JPEG, a 32x32 icon for a DDS under `icons\`, silent WAV and MP3. A model (NIF) gets the game's Dwemer coin by default, read out of the core `Morrowind.bsa` (`meshes\m\misc_dwrv_coin00.nif`, the stand-in `--fix` uses; nothing is written outside the mod), so the missing mesh is easy to spot without the game's giant error marker; with `--no-coins`, an empty invisible NIF made in code (one empty `NiNode`). When the coin isn't in `Morrowind.bsa`, the empty NIF is used and the plan says so; a warning that the core game files have been altered is also shown once per run, at the end of the output and of the plan (comment lines, not actions). It never blocks, but it is strongly worded and tells you to restore the shipped files (Steam or GOG "verify integrity" / "verify / repair", or reinstall the original `Morrowind.bsa`). The same warning fires when a known core file tidy looks up by name is missing or unreadable: `Morrowind.bsa` itself, the coin in it, or `meshes\i\xin_dagoth_bridge00.kf` (the `.kf` stand-in). `Tribunal.bsa` and `Bloodmoon.bsa` are optional sources and are not warned about; nor is a run with no `Data Files` folder at all (tidy is simply not in a game folder). The plan line names the kind (`{"dummy": "coin"}` or `"empty"`), so `--apply` refuses a plan made with the other setting. Any other type (`.kf`, `.bik`, `.fnt`, `.tex`...) gets a copy of a core game file of that type, from `Morrowind.bsa` / `Tribunal.bsa` / `Bloodmoon.bsa` or the game's own loose `Video` and `Fonts` files (a file Vortex deployed never counts), in this order: the core file at the same path; else the smallest core file whose name appears in no active plugin, no staged mod's plugin and not in `Morrowind.ini`; for a `.kf` only, then `meshes\i\xin_dagoth_bridge00.kf`; else the smallest core file of the type. The pick is cached in `generated\vortex_tidy_dummy_sources.json` (renewed when those plugins, `Morrowind.ini` or the core BSAs change; delete it to force a new pick). Nothing is shipped: a type with no dummy either way is left as it is, and the plan says so. `<original>.tidy-dummy` beside the kept original records the dummy's path and SHA-256, so a later run neither reports nor replaces it while it is unchanged, whichever `--no-coins` setting made it or is used now. A model the game crashes on that another copy exists for (another staged mod, loose in Data Files, or a BSA there) is only moved out (`repair brokenout`), so that copy wins after Deploy; a stand-in already in place of a broken model stays. `--undo` puts the original back and removes the dummy's `Off\` copy and mark.
-
-**OpenMW-only mods and the OpenMW converter.** A mod is OpenMW-only when it has OpenMW scripts (an `*.omwscripts` at its root, in `OpenMW\`, or set aside under `Off\`) and no MWSE Lua of its own (no `.lua` under `MWSE\` that a converter did not generate). A mod with real MWSE Lua is MWSE-first: its OpenMW files go to `Off\OpenMW\<mod name>\` and it is never converted. An optional, and very experimental, OpenMW-to-MWSE converter is being developed separately (not released, not included). Tidy is prepared for it if/when it is found on PATH or beside these tools (this folder, its `tools\` or the folder above; no fixed paths): `--apply` then hands each OpenMW-only mod to it, in `normal` mode by default (`--convert-omwscripts=hardcode` picks the other mode, `--no-convert-omwscripts` turns conversion off), with Vortex's mod name and author when Vortex has them. The converter lays the mod out itself, so nothing else in it moves that run; the plan lists the conversion and a dry-run preview. It only ever works in the staged mod folder (never a Data Files path), and its result file is a temporary file outside staging, Data Files and the game. A conversion lists every file it wrote, removed or moved, which tidy journals for `--undo`; a blocked or failed one writes nothing and is one WARNING line, the mod treated as not converted (below); a refused target or an internal error is an error. See the last section of this chapter.
-
-**What tidy reads back from the converter.** A `blocked` verdict is not shipped: its output is undone at once, the plan says so up front, and the mod is treated as not converted. A mod whose original author has asked that it be excluded from conversion comes back blocked too, with nothing written: tidy moves its whole package to `Off\<plugin>\OpenMW\` untouched, with one plain WARNING saying the original mod author asked for the exclusion and to contact them for details, and it never shows or logs where the request was found. `partial` counts as converted, with a NOTE. The converter reports where it placed each plugin (the mod root, `Extras\<Mod>\` or `Off\<Mod>\OpenMW\`) and why; only root plugins are on by default, and tidy prints one NOTE at `--apply` for each plugin not at the root, with the converter's reason (for example `wildlife_getfight.esp`, obsolete). Tidy never renames, moves or enables a converted mod's plugins, and it never reads readmes or FOMOD text to decide.
-
-**An OpenMW-only mod that is not converted** (no converter found, a failed or blocked conversion, or `--no-convert-omwscripts`) moves as one whole package to `Off\<plugin name>\OpenMW\`, with the same relative paths: plugins, scripts, data folders (`textures\`, `meshes\`, `sound\`, `icons\`, `fonts\`...) and tidy's own `Docs\` and `Screenshots\`. The mod folder keeps only `Off\` (and Vortex's marker file), so a mod that stays enabled in Vortex deploys nothing else. `<plugin name>` (`package_name`) is the stem of the first `*.omwscripts` in the folder, with everything but letters, digits, `_` and `-` removed (`OpenMWMod` if nothing is left; the folder's own name when it has no `.omwscripts`). Example: `Wild Attacks-54448-1-9`, holding `wildlife_attacks_npc.omwscripts`, goes to `Off\wildlife_attacks_npc\OpenMW\`. A set-aside package still counts as OpenMW-only, so every run looks at it again: the first run that finds the converter plans its conversion. A package an older tidy run set aside at `Off\OpenMW\<mod name>\` moves to the new place on the next run (journaled like any move). A converter's own output is never moved.
-
-**Undo of a conversion.** `--apply` journals each conversion with the converter's own report (where the original package was, where the converter keeps it, the folder and manifest it wrote, and the manifest's file list with hashes). `--undo` takes the conversions of a run out first, then the asset repairs, the Lua patches and the moves. It puts the original package back from `Off\<plugin name>\OpenMW\` at its original paths, then deletes what the converter wrote, from its manifest, each file only while its hash still matches (an edited one stays, with a WARNING line, and so does the manifest). Files in `Extras\<Mod>\` and `Off\<Mod>\OpenMW\` that the converter placed are handled the same way. The converter's shared runtime goes only when no converted mod is left in staging or in `Data Files`. A second `--undo` finds nothing to do.
-
-**Empty `bugreports\` folders.** A mod's `bugreports\` folder is made when a bug report is written, and a report left with no sections is deleted without its folder. At the end of every run (`--apply`, a dry run or `--undo`), tidy removes a `bugreports\` folder that is empty and that it made or emptied during the run (absent, or holding files, when the run began). One that was already empty when the run began is not tidy's and stays, and so does one that has anything in it.
-
-**Undo.** Asset repairs still keep their usual copies in the mod's `Off\` folder, and `--apply` also keeps every file they can change in `backups\tidy\<run>\assets\<mod>\`, journaled with its SHA-256 (a mod whose originals can't be kept is not repaired). `--undo` does not reverse a repair: it puts each original back at its own path and deletes the files the repairs made, including the mod's `Off\` copies. One `--undo` reverts the whole last `--apply` (conversions, assets, then Lua including MWSE core, then moves); run it again for the `--apply` before that (older journals: one entry at a time). A missing or altered original, or a file changed since the `--apply`, stops it before anything changes; `--force` overwrites changed files, but only when the original's hash matches. Files are written back in place, so Vortex hard links and plugin dates survive; still Deploy after `--apply` and `--undo` (Purging before `--apply` is good practice, not needed). The `vortex_tidy` sections `lua_apply` writes into bug reports are not undone.
-
-MWSE's own core files that a KnownBugs rule names (KB3, KB4: `MWSE\core\mcm\components\pages\exclusionspage.lua`) are put into `Data Files` by MWSE's updater, not by Vortex, so the Lua check reads them in `Data Files\MWSE\core\` and patches them in place there, unless a staged mod ships MWSE itself (then that mod's copy is the one checked).
-
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `run_plan` | *(default)* | `vortex_tidy.py` | Scans the Vortex staging folder; compiles proposed moves, asset fixes, and Lua patches into `plans\vortex_tidy_plan.txt`. | Generated a staging plan proposing document relocations across staged mods |
-| `apply` / `apply_main` | `--apply` | `vortex_tidy.py` | Works the plan out again and enacts it only when it lists the same actions as the plan file (else exit 2, the new plan written, the old kept as `vortex_tidy_plan.prev.txt`); asks first unless `--yes`; blanks the plan file (or cuts it down to what was not applied) and copies it to `backups\tidy\<run>\`. | Applied moves and DDS mipmap repairs across staged mod directories |
-| `undo` | `--undo`, `--force` | `vortex_tidy.py` | Reads `generated\vortex_tidy_journal.jsonl` and reverts the whole last `--apply` (every journal head with its `apply` id; an older journal without the id: one entry at a time): the conversions first (`undo_conversion`: the files the converter wrote go, each only while its hash matches, and the original package comes back from `Off\<plugin name>\OpenMW\`), then the asset originals (`_asset_preflight` checks every original is there with its journaled SHA-256 and every file is as the `--apply` left it, else nothing is changed and exit 1; `_asset_undo` deletes the files the repairs made, then writes each original back in place with its old file time), then the Lua patches (mods' and MWSE core files, also preflighted), then the moves. `--force` overwrites files changed since, never without a matching original. Short-path records tidy made are dropped from `mwdialog_longpaths.json`, so `mwdialog_check --longpaths-undo` skips what is already back. What can't be put back stays in the journal for another try. | Put back a mod's original `.tga` and plugin and deleted the repaired `.dds` and its `Off\` copy |
-| `pack_report_main` / `mwdialog_report.pack_report` | `--pack-report` | `vortex_tidy.py`, `mwdialog_report.py` | Copies `MWSE.log`, `Data Files\MWSE\logs\` and `generated\` (only those; the one documented read of Data Files here, `mwdialog_staged.PACK_REPORT_READS`; the originals are never touched) into a temp folder, scrubs the copies (`Scrubber`: the game, staging, downloads and profile folders become `<MORROWIND>`, `<STAGING>`, `<DOWNLOADS>`, `<USERPROFILE>`, longest first, either slash style, doubled backslashes, any case; the Windows user name and the PC name (`%COMPUTERNAME%`), as whole tokens, become `<USERNAME>` and `<COMPUTERNAME>`, and a Windows account id (`S-1-5-21-…`) becomes `<SID>`), leaves out binary files (NUL byte, binary extension, UTF-16, links, over 128 MB: listed in the summary with the reason, no contents), adds `scrub-summary.txt` (replacements per file, skipped and excluded lists) and packs a `.zip` with the bundled 7-Zip into `conflict-tools\reports\` (made only then; zip because Windows, GitHub and Discord open it without 7-Zip). Prints the archive path as one line; no 7-Zip is an error, exit 2. `reports\` is gitignored and never deployed or synced. | Made `conflict-tools-report-20261126-181500.zip` for a beta tester's bug report |
-| `tidy_after_mwse_update` / `reapply_mwse_core` | `--after-mwse-update` | `vortex_tidy.py` | After `MWSE-Update.exe` (started only by MWManager): if the updater failed or made no change, skip (exit 0, nothing written). If it updated (`exit 0` and `mwse-version.txt` changed), refuse when `Morrowind.exe` is running (nothing is killed, nothing is written); otherwise dry-run then apply only the MWSE core Known Bugs patches (`mwdialog_luafix.apply_core_known_bugs` / `--core-only`), with luafix's usual backup and journal. `mwdialog_staged.allow_core_writes` lets those writes through; every other Data Files write is still refused. No staged tidy, no converter, no other tidy function. | Re-applied KB3/KB4 on `Data Files\MWSE\core\...\ExclusionsPage.lua` after a successful MWSE update |
-| `mwse_core_due` / `remember_mwse_version` | plain run, `--apply` | `vortex_tidy.py` | Compares `mwse-version.txt` with the one tidy last patched the core against (`vortex_tidy_mwse_version.txt`). When it changed (MWSE-Update.exe run by hand), the plan says so and `--apply` runs `reapply_mwse_core` first, even with no plan; a clean result records the version. | Re-patched ExclusionsPage.lua after MWSE was updated outside MWManager |
-| `apply_dummy_rule` | *(plan)* | `vortex_tidy.py` | Turns the asset check's `broken` / `brokenout` findings into `dummy` fixes; keeps `brokenout` (moved out only) when another copy of a model can win (`_copy_elsewhere`); leaves a type with no dummy as it is; skips tidy's own unchanged dummies (`tidy_dummies`). | `repair dummy meshes\x\bad_tree.nif` |
-| `dummy_bytes` / `nif_dummy` / `generate_dummy` / `core_dummy` | `--no-coins` | `vortex_tidy.py` | The dummy for a path: a model gets the Dwemer coin from `Morrowind.bsa` (`coin_nif`), or the empty NIF with `--no-coins` or without the coin; a missing known core file (`Morrowind.bsa`, the coin, the `.kf` stand-in) also raises the one-time core-files warning (`core_warning`). Another type is made in code when it can be, else a core game file picked as described above (cached in `vortex_tidy_dummy_sources.json`). | A `.kf` dummy copied from an unused core animation |
-| `make_dummies` | `--apply` | `vortex_tidy.py` | Copies each broken original to `Off\<plugin>\broken\<path>` (a dated name when a different file is there), reads it back, writes the dummy in place (a Vortex hard link stays one) and writes the `.tidy-dummy` mark. | Truncated `textures\x.dds` replaced by a 4x4 placeholder |
-| `AssetJournal` | `--apply` | `vortex_tidy.py` | Before a mod's repairs: copies every file they can change (`_repair_candidates`: the file and same-named files beside it, an ASCII rename's new path, the mod's plugins, bug reports, `.repaired.sha256` notes, and for short paths the moved files and the models naming them) to `backups\tidy\<run>\assets\<mod>\`, reads each copy back, and journals it with its SHA-256 and file time. A copy that fails means the mod is not repaired. After: journals each file's new hash and the files and folders the repairs made; originals of files left unchanged are deleted again. | Kept a texture and the mod's `.esp` before a DDS conversion |
-| `plan_mod` | *(internal)* | `vortex_tidy.py` | Plans one mod folder's moves (Docs, Screenshots, Extras, Grass, a hybrid mod's `Off\<plugin>\OpenMW\`, normal maps, the Off layout migration and the MAX_PATH list (`OL.plan_migration`, `OL.guard_moves`), `.omwaddon` renames, an OpenMW-only mod's whole-package move), or says why the mod is left alone (a `Data Files` folder or an `.exe`/`.dll`/`.asi` at its root). | `ModName\readme.txt` -> `ModName\Docs\ModName - readme.txt` |
-| `find_converter` / `converter_python_problem` / `interpreter_version` / `run_converter` / `convert_apply` | `--apply`, `--convert-omwscripts`, `--no-convert-omwscripts` | `vortex_tidy.py` | Finds the optional OpenMW converter (PATH, then beside these tools), runs it in `normal` (default) or `hardcode` mode (with the mod's title and author from Vortex), reads each mod's verdict and plugin placement, undoes a `blocked` result at once, journals each conversion for `--undo`, and prints one NOTE per plugin the converter put in `Extras\` or `Off\`. | An OpenMW-only mod converted; `wildlife_getfight.esp`, which the converter judged obsolete and put in `Off\`, got a NOTE with its reason |
-| `whole_package_moves` / `package_name` | `--apply` | `vortex_tidy.py` | Moves an OpenMW-only mod that is not converted to `Off\<plugin name>\OpenMW\` as one package (looked at again on every run, so it is converted once the converter is found); an older `Off\OpenMW\<mod name>\` moves there too. | `Wild Attacks-54448-1-9` -> `Off\wildlife_attacks_npc\OpenMW\` |
-| `undo_conversion` | `--undo` | `vortex_tidy.py` | Reverses one journaled conversion: puts the original package back, deletes the converter's files while their hashes match, removes the converter's shared runtime only when no converted mod is left. | The original `.esp` and scripts back at their own paths, the converter's loader gone |
-| `remove_empty_bugreports` | `--apply`, `--undo`, dry run | `vortex_tidy.py` | Removes a `bugreports\` folder that is empty at the end of the run and that tidy made or emptied during it. | A `bugreports\` folder left empty after a report was deleted was removed |
-| `blacklist` | *(internal)* | `vortex_tidy.py` | The built-in patterns plus `vortex_tidy_blacklist.txt` (one per line, wildcards allowed, matched against the mod's folder name, case ignored). If the file is missing it is created with the built-in patterns and `*Breezify*` (including on a plan-only run); an existing file is never overwritten or added to. | Left the Morrowind Code Patch's folder untouched |
-| `is_doc` | *(internal)* | `vortex_tidy.py` | Detects document extensions that belong in `Docs\`. | Planned `Readme - Version 2.1.txt` -> `Docs\<mod name> - Readme - Version 2.1.txt` |
-| `is_grass_plugin` | *(internal)* | `vortex_tidy.py` | Identifies MGE XE grass plugins (only `STAT`/`ACTI`/`CELL` records, at least 60% of the objects grass by model path or id); `plan_mod` moves them to `Grass\`, and `mwdialog_check` never loads one it finds in the load order. | Moved `Rem_AL_Grass.esp` to the mod's `Grass\` folder |
-
-### The OpenMW Converter (experimental)
-
-An optional, and very experimental, OpenMW-to-MWSE converter (turning mods written for OpenMW's Lua into MWSE mods) is being developed as a separate project. It is not released and not included, and these tools do not need it.
-
-Tidy is prepared for it if/when it is found. It is not the same as tidy's own OpenMW handling in a staging folder: the `.omwaddon` rename, a hybrid mod's OpenMW files in `Off\<plugin>\OpenMW\`, and OpenMW-only normal maps in `Off\<plugin>\normal maps\`. The only link is the one described above: when the converter is found, `vortex_tidy --apply` runs it on OpenMW-only mods in `normal` mode (`--convert-omwscripts=hardcode` picks the other mode); when it is not, those mods are set aside whole in `Off\<plugin name>\OpenMW\` and looked at again on every later run. A converted mod's files are recognised by their markers (the converter's manifest, its loader header, its shared runtime), not by folder names. `--play`, luafix, the scans and tidy all leave them alone: `--play` does not list a converted mod as unknown and its prune keeps converter files, and luafix never checks or patches them, with or without `--include-own`.
+- **AutoMerge** (`run_auto_merge`, `--auto-merge`): merges active `.esp` plugins that have no cell, land or pathgrid edits and do not change what wins against other plugins. The output is `mwdialog_check AutoMerge.esp` (or `--merge-name`). Inputs are deactivated. `mwdialog_auto-merge.blacklist.txt` lists plugins that are never merged; it is created with `XE Sky Variations.esp` when missing and is never overwritten.
+- **`--merge`** (`run_merge`, `build_merge`): merges named inputs into one output plugin. `--merge-all` and `--merge-with` adjust the checks.
+- **`--merge-plan`** (`mwdialog_mergeplan.py`): suggests merges for plugins with cells, land or pathgrids. Writes `mwdialog_merge_plan.txt` and `.json`. `--plan-size` sets the group limit.
+- **`--unmerge`**: turns the merged inputs back on and removes the merged plugin. Refused with `--preserve-saves=strict`.
+- **Multipatch** (`run_multipatch`, `--multipatch`, `--all`, `--full`): builds `mwdialog_check Multipatch.esp`. It merges leveled lists, sets fog density 0 to 0.01, keeps exterior cell names, flags known summoned creatures persistent (`summon_persist_fixes`: the tes3cmd/TES3Merge list, when the winning `CREA` record lacks the persistent flag), and merges objects field by field unless `--no-merge-objects`.
+- NPC merges keep the race and sex from the last plugin that changed them and take a head and hair that fit that race and sex. A second item for one slot that the merge alone produced is dropped.
+- Beast-race NPCs with no model or a humanoid skeleton get the beast skeleton `base_animkna.nif` (`beast_skeleton_fixes`). Beast-race NPCs with a pose model lacking beast bones get a copy with the bones grafted (`beast_pose_fixes`). `--no-beast-skeleton` turns both off.
+- Dangling references (an enchantment, script, item, spell, faction, head, hair, sound, owner, key, trap or soul that no plugin defines) are removed by override records in Multipatch. `--fix` lists them.
+- A catch-all response that hides other lines is deleted in Multipatch and re-added under a new ID below the hidden lines. A response a plugin re-linked after its own new lines is moved the same way.
+- `mwdialog_voicecarry.py`: `carry_voices` puts a voice add-on's start lines back on responses a later plugin re-saved, and on copied companions with the voiced text (`--no-voice-carry` turns it off). `placed_copies` deletes a companion's original where a later mod's copy stands in the same cell (`--no-copy-dedupe`). `companion_copies.txt` takes `keep = <npc id>` and `no-voice = <npc id or plugin>`.
 
 ---
 
-## 10. MWSE Lua AST Static Analysis, Hardening & Targeted KnownBugs
+## 6. Performers
 
-### Architectural Narrative
-Morrowind Script Extender (MWSE) allows modders to execute Lua code directly inside the game engine. However, third-party Lua mods frequently suffer from unhandled exceptions, nil dereferences during game loads, uncontrolled event recursion, and memory leaks. Crude regex search-and-replace tools cannot safely patch Lua because code structure, comments, and nested closures alter execution flow.
+Several overhauls place bards in the same tavern. No plugin is built for this. `mwdialog_check` writes `MWSE\config\mwperformers_data.json` (by `--cell-conflicts` and `--fix`), listing each interior that has performers and who they are.
 
-`mwdialog_luafix.py` incorporates a complete, pure-Python lexical scanner and recursive-descent parser (`mwdialog_lua.py`) specifically supporting Lua 5.1 and LuaJIT syntax. It parses Lua files into an Abstract Syntax Tree (AST), performs static semantic analysis, and applies defensive code hardening:
-1. **Nil Guards**: Injects defensive checks before accessing chained properties (e.g. ensuring `e.reference` is non-nil before dereferencing `e.reference.object`).
-2. **Priority Compression** (`G1`): Event handler priorities whose absolute value is `priorityLimit` (10,000) or more are made ordinary, keeping their relative order (`compress_priority` in `mwdialog_luafix.py`): `base + 100 * log10(|p| / limit)`. With the default `priorityMode` `keepOrder` that is 9000-9999 (10000 -> 9000, 1e6 -> 9200, 1e9 -> 9500, `math.huge` -> 9999; a negative priority the same, negated), so the mod still runs before every ordinary priority. `priorityMode` `clamp` uses `priorityClampTo` (1000) to 1999 instead, like the old mwguard's runtime clamp.
-3. **Log Shimming** (`F1`): For a mod with log-spam signs (logging every frame, in loops, in frequent events, debug flags on; `--lua-log all` takes every mod that logs, `off` none), injects a shim around `print` and `mwse.log` (not `tes3.log`): the mod's lines past its allowance go to `Data Files\MWSE\logs\<mod>.log` (by default at most 25 lines a second, rotated at 2 MB keeping one `<mod>.old.log`), while errors and lifecycle lines still reach MWSE.log. Mods `mwguard` covers are left out unless `--log-shim-always` (or `logShimWhenMwguard`). The current shim is version 8 (`SHIM_V = 8`). In the report, an F1 finding in a file that already has the current shim shows as `shimmed` (nothing to do, not counted as `high`); `high` means the plan writes (or upgrades) the shim; `report` means no patch can reach it (the lines go through a logger the shim cannot wrap). **Fresh logs.** Every log the shim handles is new in each game session, as `MWSE.log` is. The shim's own log is set aside as `<mod>.old.log` (replacing the older one; with `keepOld` 0 it is deleted) the first time it is opened in a session; a `<mod>.log` left by an earlier session that nothing wrote to this session is set aside the same way when the `initialized` event fires (a file already written this session is never touched, so a second tool's log is not clobbered; the shim then uses `<mod>.routine.log`). The shim also gives the file it is in its own `io` (a local, like `print` and `mwse`; nothing global changes) whose `open` does the same for a log the mod keeps itself: the first append-mode open (`"a"`, `"a+"`) of a `*.log` under `MWSE\logs\` in a session sets the old file aside as `<name>.old.log` and starts it new, unless it was already written this session; every later open of it that session appends. Other paths, other modes and every other `io` function are untouched, and a file that appends to a log (`io.open(path, "a")`) is given the shim even if it never calls `print` or `mwse.log`. Why `.old.log` and not plain truncation: the shim already kept one previous generation, and a crash log from the last session stays readable. Its lifecycle allowlist uses tight patterns such as `"] started"` and `"has started"`, not the bare substring `"start"`, so lines like "Dialogue started with..." are not forwarded to MWSE.log. The count of lifecycle lines per pattern starts again each time a save loads, so a mod's start-up lines after a load reach MWSE.log again up to the cap (with one new "[log redirect] ... further lines only in ..." note).
-4. **Targeted KnownBugs (KB1-KB4, KB6-KB17, KB19, KB23, KB29-KB50, KB52-KB54) and KR1-KR3**: Hardens high-profile third-party mods against severe documented defects. There is no KB18: the conflict between abot's WBSR and tavern bard songs is handled at runtime by `mwsaveguard.wbsr_bard`, not by patching WBSR's Lua. KB23 and KB29-KB50 reproduce local hand repairs of released third-party Lua (syntax, nil guards, handlers that register again on every load), kept as exact text in `mwdialog_luafix_kb.py`. KB51 is an upstream MUSE 2.02 syntax bug (a newline between `MUSE.DebugLog` and `(`).
-5. **MWSE performance and persistence checks** (report only, from the MWSE docs' tips): `G6` `tes3.getReference` (it scans every cell's references) in a frequent handler or a fast repeating timer; `G7` `tes3.rayTest` every frame or in a frequent handler with no `maxDistance`, no `root` (`worldObjectRoot`, `worldPickRoot`, `worldLandscapeRoot`), or with `accurateSkinned`; `T1` a named timer callback (`callback = "mod:name"`) that no file of the mod registers with `timer.register`; `P1` `ref.data` written on a reference the code shows is not an actor, with no `ref.modified = true` (the data is not saved). `V1` now needs vector evidence for the right-hand operand (the 92 vector fields and functions in MWSE's docs, `tes3vector3.new`, `.position` of a reference, `:normalized()`/`:copy()`/`:lerp()`, or a local assigned once from one of those) and also covers `n + v` and `n - v` (rewritten `v + n` and `-v + n`): plain number math such as `2 * math.pi` or `0.9 * vol` is no longer flagged. `H2` no longer flags timers started in `loaded`, of any type: MWSE clears real, simulate and game timers just before that event. `D1` also flags an `infoFilter` handler that does costly work (string calls, `tes3.*` lookups) before it checks `e.passes`; it is fixed (an early return) only when the handler has no other effects, else reported. Noise filters: `G6` leaves `tes3.getReference("player")` alone (MWSE answers it without a scan); a custom event fired only from a `loaded` handler counts as `loaded` for `H2`; Lua under `MWSE\\backups\\` and in folders switched off by name (`.disabled`, `.mohidden`, `-off`, `_off`, ` off`) is skipped. With Data Files known, a file nothing names (no `require`/`include`/`dofile`, module name, path or bare name in any MWSE Lua, and no dynamic prefix that could reach it) is listed as unreferenced: it is still checked and patched, but its report-only findings are set aside under that line, not counted. A file that cannot be read, decoded or parsed is left alone and listed after the findings (and after any unreferenced lines) as `could not be parsed (N):`, each line the path relative to the scan root and a short reason; the plan header counts them, and `--json` has the same list under `unparsed`. A read or decode error no longer stops the rest of the run.
+The in-game `mwperformers` module picks one performer per listed interior at random and keeps that pick on the player. The others stop playing through `scriptExecute`, a plain animation and a stopped song. Nobody is disabled or deleted, and they can still be talked to.
 
-### General rules first, Known Bugs last (2026-11-26)
-
-luafix fixes outright Lua bugs only (never conflicts between mods: that is mwsuite's runtime intercepts). Its general rules run before the Known Bugs table, and a Known Bugs part applies only where no rule matched: a part whose text a high-confidence rule edit also changes is dropped (the rule fixes it); a part of a whole-or-nothing entry keeps its text and the overlapping rule edit is reported instead (`not applied: Known Bugs KBn repairs this text`); a medium rule edit that overlaps a part that stays gives way too, so the result is the same at every `--level`.
-
-Rules added for this: `Y1` (syntax LuaJIT always rejects: a call's `(` on a later line than the function, moved up with the line break kept after it; two literals on separate lines in a table with no `,`), `F3` (a value that can only be true/false concatenated into log text: `tostring()`), `A3` for `tes3.getCurrentWeather` (high) and `tes3.getPlayerCell` / `tes3.getPlayerRef` (medium: nil only before a game is loaded), `R1` as a fix (a safe handle when the timer starts; the callback returns once the reference is gone), and at medium `H2` (a repeating timer whose handle is kept outside the handler: the old one is cancelled first), `H4` (a top-level `local X = tes3.worldController.y` in `main.lua`: nil-safe at load, `(X or <chain>)` where used) and `A1` for a name REF_NAME doesn't know that the same function reads reference-only fields on (`.baseObject`, `.mobile`, `.sceneNode`, `.supportsLuaData`, `.tempData`, `.modified`; a write is guarded with `supportsLuaData`). There is no image rule: icons and textures stay as the mod ships them: luafix has no rule or Known Bugs entry that rewrites an image path or extension (`I1` and `KB20`, `KB25`, `KB26` were removed 2026-11-26). (`RULES_REV` 6 makes luafix work out every file again.) A file already patched by `I1` keeps those edits until its mod is reinstalled or the file is put back from its luafix backup; luafix never takes a rule's edit out.
-
-Retired on 2026-11-26, because a rule now makes the same repair (a read-only comparison over the installed mods classed every part "same" at `--level high`): `KB5` and `KB51` (MUSE, `Y1`) and `KB28` (Creatures and Critters, `Y1`). They are kept as regression fixtures (`tests/fixtures/luafix_retired_kb.py`, `tests/test_luafix_retired_kb.py`). The icon and texture entries `KB20`-`KB22`, `KB24`-`KB27` and the rule `I1` were removed on 2026-11-26 (Dej: icons stay what they ship as; `tests/test_luafix_icons_stay.py`). `KP1`-`KP4` were removed: they did less work but fixed no bug (see below).
-
-**Policy for new entries.** A new `KB`/`KR` entry is only for what no general rule can express, and its description ends with `(no rule can express this: <why>)`; `tests/test_luafix_kb_policy.py` fails otherwise.
-
-### Targeted KnownBugs Catalog
-
-- **KB1 (`AttendMeMWSE/followers.lua`)**: `refresh()` reads `.mobile` on references kept from the last pass; a deleted one raises `sol: received nil for self`. The patch wraps that access in `pcall`.
-- **KB2 (`UI Expansion/menudialog.lua`)**: The topic updater queries an empty property key, so actor-unique topics never reuse their cached info. The patch uses `"MenuDialog_UIEXP_info"`.
-- **KB3 (`MWSE Core`: `core\mcm\components\pages\exclusionspage.lua`)**: ExclusionsPage destroys `outerContainer` and then dereferences that destroyed element's parent. The patch keeps the parent first.
-- **KB4 (`MWSE Core`: `core\mcm\components\pages\exclusionspage.lua`)**: ExclusionsPage builds one UI element per item, unbounded (thousands with Tamriel Data). KB4 rewrites the generator to pages of 100 per column. All of KB4 applies, or none of it. This is separate from KB3.
-- **KB6 (`OpenUI - MWSE/mod.lua`)**: The enchanted weapon HUD dereferences `weapon.itemData.condition` before checking that `itemData` exists.
-- **KB7 (`Friends & Frens/main.lua`)**: `%Sign` is not a dialogue variable; the patch substitutes the companion's script-local birthsign on `infoGetText`.
-- **KB8 (`Tamriel Data/magic.lua`)**: Invisibility detection read actors' spell lists while a save was loading (raw ids such as `0x736f6867`). It now waits for `loaded`.
-- **KB9 (`Directional Sunrays/main.lua`)**: The interior sunray pass called the engine's `updateSun` through FFI with no current weather; it now checks first.
-- **KB10 (`Robe'n'Hood/main.lua`)**: `isBadWeather` / hat helpers dereference `weather.index` / `weather.name` when `tes3.getCurrentWeather()` is still nil after a new game started from inside a session.
-- **KB11 (`Nocturnal Moths/util/init.lua`, `effectmanager.lua`, `main.lua`)**: `util.isNiceWeather` indexes `currentWeather.index` without a nil check, and `EffectManager` caches `activeEffects` across saves; the patch also resets that cache on load.
-- **KB12 (`Tamriel Data/weather.lua`)**: `if weather and weather.index == ... or weather.index == ...` leaves the `or` branch unguarded when `weather` is nil; `silenceCreatures` also indexed a nil weather.
-- **KB13 (`UI Expansion/common.lua`)**: `createElements` registers destroy cleanup for icon and button filter blocks but not for `searchBlock`, so `menuEnter` calls `clearFilter()` on destroyed UI after a new game or load.
-- **KB14 (`Nocturnal Moths/util/init.lua`, `effectmanager.lua`)**: `util.playSound` starts a looped `R0_moths_fluttering` however often it is called, and the KB11 reset dropped `activeEffects` without `tes3.removeSound`, stacking copies after a load. The fix keeps the mod's own record of the loops it started (set on play, cleared on stop), because `tes3.getSoundPlaying` says a playing loop on a light isn't.
-- **KB15 (`AURA/common.lua`)**: `common.getTrackPlaying` trusts `tes3.getSoundPlaying`, which the engine often answers as false for a still-playing 3D loop, so AURA's door/window timers start the sound again.
-- **KB16 (`Flies/main.lua`)**: On `cellChanged`, Flies plays a looped `'Flies'` sound on every qualifying corpse without `tes3.getSoundPlaying` or a stop on deactivate/load, stacking copies. mwsoundguard cannot see this: it skips NPCs and creatures.
-- **KB17 (`Tel Raloran/levpad.lua`)**: `addLevitation` plays a looped 2D `'forcefield'` without `tes3.getSoundPlaying`, and there is no `loaded` handler to clear it.
-- **KB52 (`TamrielData/magic.lua`)**: the Detect Invisibility opacity pass (`detectInvisibilityOpacity`, every `simulate`) walks the file-local tables `invisibleReferences` and `invisibleOpacityModifiedReferences`, which nothing empties on a load. A reference the engine freed stays in the table, `actor.mobile` on it raises `sol: received nil for 'self' argument`, and the error ends the pass before the entry is removed, so it repeated every frame (MWSE.log 2026-11-26: 1,876 errors, about 20 a second, from one second after a load). The patch (two parts, whole or nothing, which also fit the 26.08 copy that has no `if actor.mobile` guard) empties both tables on `load` and, ahead of the loop, drops any reference whose `.mobile` can't be read. No rule can express it: both tables are local upvalues that only code inside `magic.lua` can reach, and mwpluginpatches intercepts act on events and engine calls. It is independent of KB8.
-- **KB53 (`mods\\tauer\\animated-dialogue\\services\\particles\\particlecontroller.lua`)**: Animated Dialogue 2.4.0 caches `niParticleSystemController` pointers at dialogue start and calls `target:update` on them every `tes3.event.render` so particles keep moving while the world is paused. A freed pointer access-violates (`matrix33::multiplyMatrix`; MWSE.log 2026-11-29, `particleanimator.lua:12` / `particlecontroller.lua:134`, talking to Better Bounties' `KJS_tomb_guard`). The patch keeps the per-render-frame update, but only while dialogue is open (unregister on dialogue end, MenuDialog close (`uiActivated` for MenuDialog, then its `destroy` event; MWSE has no `uiUnactivated`), `loaded`, and `cellChanged`; register is already idempotent). It never reads a cached Ni pointer to test liveness; it re-resolves from the live `tes3reference.sceneNode` only when that sceneNode identity changes, and drops entries whose reference is gone, deleted, disabled, or has no sceneNode. `particleAnimator.lua` is not edited: a liveness check there would itself access-violate. No rule can express it: a general per-frame rule would throttle or wrap the handler, and mwpluginpatches cannot see the entry list.
-- **KB54 (`mods\keepthis\main.lua`)**: Keep This 2.13 caches each inventory tile it draws with that tile's `itemData`, and its mark key (F4) walked the cache and read `.soul`/`.charge`/`.condition`/`.owner` from every entry. An `itemData` freed since (the stack was used or merged) access-violated after a long hang (MWSE.log 2026-12-04, `main.lua:88` `getItemDataKeyPart` from `refreshVisibleTilesForItem`). The patch empties the cache and rebuilds the open menus' tiles (`tes3ui.updateInventoryTiles`, and the contents and barter tiles when those menus are open); `itemTileUpdated` then redraws the star from live data. No rule can express it: the cache is local to `main.lua`.
-- **KB19 (`Keg Drip/main.lua`)**: `refreshCell` used a 0.01-unit position test, deleted and recreated the drip activator on a miss, and restarted `dripKeg`. The patch loosens `samePlacement`.
-- **No KB18**: WBSR's save handler blocks any `Vo\` lip-sync, including bard songs. That is handled by `mwsaveguard.wbsr_bard`, not a luafix patch of WBSR.
-
-- **KB23** (OAAB Grazelands `mods\oaab\grazelands\achievements.lua`): `tes3.getGlobal()` can be nil when the achievement globals are not loaded; missing values fall back to player data.
-- **KB29** (Dynamic Object Replacer `lib\dor\gpobjectreplacer.lua`): swapping a reference copies item data and cell state without nil checks.
-- **KB30** (Secrets of the Crystal City `mods\aa22\music\main.lua`): `musicSelectTrack` reads `tes3.player.cell` before a game is loaded.
-- **KB31** (Buying Game `mods\buyinggame\common.lua`, `main.lua`): export/import, restock and barter handlers index the player cell, region, service actor and reference data without nil checks.
-- **KB32** (Companion Leveler `mods\companionleveler\functions\common.lua`): `validCompanionCheck` reads `mobileActor.object.name` before checking the actor exists.
-- **KB33** (Imperial Stables `mods\danae\stables\main.lua`): resident and activate handlers index `.data`, `.object` and `.cell` without nil checks, and write Lua data on references that do not support it.
-- **KB34** (Elemental Effects `mods\elemental effects\main.lua`): body-part and restore-health handlers index `bodyPartManager`, `data` and `sceneNode` without nil checks.
-- **KB35** (Essential Indicators `mods\essential indicators\main.lua`): `essentialSwitch` iterates `tes3.getPlayerCell()` without checking for a cell.
-- **KB36** (Improved Global Map Markers `mods\improved global map markers\main.lua`): handlers read `tes3.getPlayerRef().data` and cleared-cell lists without nil checks, and use the undefined global `typeCell`.
-- **KB37** (Lucid Disturbing Dreams `mods\kdd\lucid-disturbing-dreams\main.lua`): each load registers journal and `spellTick` handlers again, so they stack; `tes3.getJournalIndex` can return nil.
-- **KB38** (Morrowind Achievement Collection `mods\mac\playerdata.lua`): the book handler concatenates a boolean into a log line, and counters index player data without nil checks.
-- **KB39** (Bardic Inspiration `mods\mer\bardicinspiration\controllers\lutecontroller.lua`): copying lute item data assigns to `itemData.data` when that table does not exist.
-- **KB40** (Hidden Robe Armor `mods\mer\hiddenrobearmor\main.lua`): the `loaded` handler compares `e.reference` (which loaded events do not have) with the player, so the equipment refresh never runs.
-- **KB41** (Just Drop It `mods\mer\justdropit\main.lua`): death/activate handlers index reference data without checking the reference supports Lua data.
-- **KB42** (MUSE 2.02 `mods\music\depthsnair.lua`, `main.lua`, `muse.lua`): jump/cell checks and music selection read `tes3.player.mobile` and the cell without nil checks; MUSE switched to a folder before checking it has music.
-- **KB43** (Memento Mori `mods\ossuaries of the ghostfence\calm ghosties.lua`, `lights out.lua`): each load starts another endless calm timer and registers `simulate` again; lights out reads the player cell and a trigger reference without nil checks.
-- **KB44** (The Achievement Framework `mods\sb_achievements\main.lua`): progress text and the hidden-achievement group call `progress()`/`progressMax()` and index `menuAchievements[category][256]` without nil checks.
-- **KB45** (Onion `mods\sb_onion\main.lua`): equip/unequip handlers index the reference's race and Lua data without nil checks.
-- **KB46** (Small QoL Improvements `mods\spammer\qol improvements\main.lua`): the scroll equip handlers also run for NPC equips and call `tes3.mobilePlayer:equipMagic` with the NPC's item.
-- **KB47** (MWSE Set Bonus `mods\static\setbonus\conditions.lua`, `main.lua`, `setbonusflags\main.lua`): condition watchers keep deleted references; `enchantedBaseId` reads `itemData.data` on item data that is not initialised during equip.
-- **KB48** (MWSE Lanterns `mods\syanide\magiclanternlights\main.lua`): the lantern equip check indexes `npcRef.object` without checking it is an NPC.
-- **KB49** (Animated Dialogue `mods\tauer\animated-dialogue\services\actors\actorposeblender.lua`): the pose blender blends the root bones, which flips the actor 180 degrees against the engine's facing when dialogue ends.
-- **KB50** (Watch the Skies, 15 files under `mods\tew\watch the skies\`: `main.lua`, `util.lua`, `mcm.lua`, `components\common.lua`, `components\events.lua`, and `services\{cloudspeed,dynamicweatherchanges,interiortransitions,particleamount,particlemesh,seasonaldaytime,seasonalweather,skytexture,variablefog,variablerain}.lua`): services capture `tes3.worldController.weatherController` when the file loads and index weathers, regions and timers without nil checks; service timers are started again on every init without cancelling the last one.
-
-### Rule catalog
-
-Every finding has a rule id and a confidence: `high` findings are patched by `--apply`, `medium` ones only with `--level medium` (`--lua-level medium` in `vortex_tidy`), the rest are only reported. Rules marked *fix* can be patched when the case is certain; otherwise the finding stays a report, with the reason. A patch is a few token-span edits: encoding, line endings and every line number stay the same (helpers go at the start of line 1), and the file is rewritten through the same handle so Vortex's hard links keep sharing it.
-
-| Rule | What it finds | Fix / report |
-| :--- | :--- | :--- |
-| `G1` | Absurd event priority (`\|p\| >= priorityLimit`) | fix: compressed, order kept |
-| `G2` | A per-frame handler (`simulate`, `simulated`, `enterFrame`) that only polls state | fix: runs every `minInterval` (0.35 s) |
-| `G2S` | A per-frame handler `G2` would leave at medium (it calls code luafix can't see, or writes game state) that scans the world every frame (`tes3.rayTest`, `:iterateReferences()`, `tes3.getReference` other than the player, `tes3.findActorsInProximity`, `tes3.iterateObjects`) and shows nothing frame-critical | fix: runs every `minInterval` (0.35 s) |
-| `G3` | A repeating timer faster than 0.35 s whose callback only polls | fix: 0.35 s |
-| `G4` | A one-shot handler (done flag) that never unregisters | fix: unregisters once the flag is set |
-| `G5` | Per-frame costs: uncached lookups, config/file I/O, allocations, message boxes every frame | report |
-| `G8` | The same literal `tes3.messageBox` in a handler of an event that fires per hit or per NPC decision (`damage`, `attack`, `spellTick`, `calcHitChance`, `determineAction`, `combatStarted`...); user-action events (`itemTileUpdated`, `uiObjectTooltip`, `activationTargetChanged`) are left alone | fix: shown at most once per `messageInterval` (10 s); in a per-frame handler: report |
-| `G6` | `tes3.getReference` in a frequent handler or a fast repeating timer | report |
-| `G7` | `tes3.rayTest` every frame or in a frequent handler with no `maxDistance`, no `root`, or `accurateSkinned` | report |
-| `A1` | `ref.data.x` (or `ref.tempData.x`) used without a guard (a name that is a reference only by its fields: medium, writes guarded with `supportsLuaData`) | fix: nil guard |
-| `A2` | A keybind's `.keyCode` (`.mouseButton`...) read with no check | fix: nil guard |
-| `A3` | A tes3 lookup that can return nil (`getObject`, `getReference`, `getPlayerTarget`, `findMenu`, `getCurrentWeather`...; `getPlayerCell` / `getPlayerRef` at medium) used without a check | fix: nil guard |
-| `A4` | An event field that can be nil (damage `e.attacker`, attack `e.targetMobile`, cellChanged `e.previousCell`...) used without a check | fix: nil guard |
-| `A5` | An NPC's `.head` / `.hair` used without a check | fix: nil guard |
-| `A6` | `<cell>.region.x` where the receiver is provably a cell (a `.cell` field such as `tes3.player.cell` / `e.cell`, or a local holding `tes3.getPlayerCell()` / `tes3.getCell(...)`) with no check: a cell's region is nil in an interior and in an exterior cell no region covers. Not a `.region` on anything else (an animation track binder, a table). A lookup indexed directly is a report | fix: nil guard `(cell.region and cell.region.x)` |
-| `A7` | `e.target.mobile` used without a check in a `spellResist`, `magicEffectRemoved`, `magicEffectActivated` or `activate` handler (`NULLABLE_MOBILE_EVENT_FIELDS`: the target is a reference with no `.mobile` when it is not an actor). The handler is found by `event.register` in the same file or by its `---@param e <event>EventData` annotation. In a condition: an and-guard (the handler does nothing, as for any target that has no effects); `local v = e.target.mobile:getActiveMagicEffects(...)`: `(... and ...) or {}`, the empty list its readers already handle; any other local only when everything that reads it survives a nil, else a report | fix: nil guard |
-| `A8` | `<mobile>.animationController.x` used without a check (not the player's): nil while the actor's animation is not loaded | fix: nil guard |
-| `B1` | A UI element used after `:destroy()` | report |
-| `C1` | An engine console command sent through `tes3.runLegacyScript` | report |
-| `D1` | An `infoFilter` handler doing costly work before it checks `e.passes` | fix: early return (only when the handler has no other effects) |
-| `F1` | Log spam | fix: log shim |
-| `F2` | A logger created at DEBUG/TRACE level | fix: INFO |
-| `F3` | A value that can only be true/false concatenated into log text | fix: `tostring()` |
-| `H1` | `event.register` inside a load/cellChanged/... handler | fix for a named handler (`isRegistered` guard); report for an anonymous one |
-| `H2` | A repeating timer started in a handler that runs again, never cancelled (not `loaded`) | fix (medium) when its handle is kept outside the handler: the old timer is cancelled first; else report |
-| `H3` | Global variables a mod creates by accident | report |
-| `H4` | Game data used at file load, before `initialized` | fix (medium) for a top-level `local X = tes3.worldController.y` (or `tes3.player.y`, `tes3.mobilePlayer.y`) in `main.lua`: read again where used; else report |
-| `H5` | `require` cycles inside a mod | report |
-| `H6` | `tes3.messageBox` inside a loop | report |
-| `H7` | `X.f()` through `local X = require(...)` of the same mod, whose table never gets `f` | report |
-| `I2` | A repeating real-time timer that redraws UI keeps running through a save | fix: skips while saving |
-| `I3` | A config written inside a save handler | fix: written the frame after |
-| `L1` | A `while` loop that walks links (`x = x.next`) or counts down by a computed step | fix: capped at 10000 turns |
-| `U1` | A loop that makes a UI element per entry of a list that can hold every object of a kind (built from `tes3.iterateObjects` / `nonDynamicData` in the same file: Map Icons, Tooltips Complete, Companion Leveler) | fix: drawn 100 at a time with a `Show the next` entry (`localpatch_pages`); a body with `break` / `return` / `goto` / `...` stays a report. See docs/dev/LUA-DEBUGGING.md, Category J |
-| `M1` | An `enterFrame` handler (it also fires in menus) with no UI work | fix: returns in menu mode (not added when the handler already returns in menu mode; `M1` and `G2` both read the handler's leading guards, so the second pass never adds the gate twice) |
-| `HK1` | A `keyDown` / `keyUp` / `mouseButtonDown` / `mouseButtonUp` / `mouseWheel` handler that does world work (any `tes3.*` call that is not a plain read: closest-reference searches, teleports, spawns, camera changes) and never checks the menu state, so a key pressed in a menu or while binding a key in an MCM runs it (Abot's Smart Intervention, Shift+Z, crashed in `tes3.findClosestExteriorReferenceOfObject` that way, 2026-12-06) | fix: `if tes3ui.menuMode() then return end` at the top of the handler (high; code luafix can't see is medium). Left alone: a handler already checking `tes3.menuMode()` / `tes3ui.menuMode()` / `tes3.onMainMenu()` (a leading return, or anywhere in it or the functions it calls, so a second pass adds nothing), one that works with menus or key binding (it names a menu, `tes3ui`, a key binder, a button list, `findChild`, `createBlock`...: it is meant to act inside a menu), one whose function also serves a non-input event, a file named `mcm*.lua` or under an `mcm` folder, and one that only reads, logs or shows a message. `tes3ui.showNotifyMenu` counts as a message. `mouseAxis` is per frame and is not a hotkey |
-| `U1` | A per-frame handler setting `.text` of an element it made with `:createLabel` / `:createBlock` to a plain value (a name, a field, a literal) every frame | fix: `if x.text ~= v then x.text = v end` |
-| `P1` | `ref.data` written on a non-actor reference with no `ref.modified = true` | report |
-| `R1` | A timer callback holding a reference from its event with no safe handle / `:isValid()` check | fix: a safe handle when it starts, the callback returns once the reference is gone |
-| `S1` | `tes3.getSoundPlaying{ reference = <not the player> }` used to decide a restart | report (`mwsoundguard` caps it) |
-| `T1` | `timer.start{ callback = "name" }` with no `timer.register("name", ...)` in the mod | report |
-| `V1` | `number * vector`, `number + vector`, `number - vector` (with vector evidence) | fix: `v * n`, `v + n`, `-v + n` |
-| `Y1` | Syntax LuaJIT always rejects: a call's `(` on a later line than the function; literals on separate lines in a table with no `,` | fix: the `(` moved up (line break kept) / the `,` (may repair a file that doesn't compile) |
-| `KB<n>`, `KR<n>` | A documented bug in a named mod or MWSE core file that no rule expresses | fix: its exact replacement (below), only where no rule matched |
-
-Never touched: MWSE's own code (except the exact KnownBugs fingerprints in named core and lib files) and the suite's own mods. The first-party list is `Data Files\MWSE\mods\mwsuite\ownmods.json` (ships with mwsuite as `lua tools\MWSE\mods\mwsuite\ownmods.json`; schema `{"version": 1, "ownMods": [...]}`). If that file is missing from a deployed mwsuite folder, unreadable, or not version 1, luafix uses a built-in fallback list (including `mwconsole`, not `mweffectinspector`) and prints a warning. `ownMods` is who we are; `exemptMods` (in the settings / `mwguard.json`) is a user list of third-party folders to leave alone. Both are skipped unless `--include-own`; even then only A1-A5 and F1 (`OWN_FIX_RULES`) are applied to them (both are exempt from the log shim, so for them F1 only takes an old shim back out). An original that does not compile is left alone unless an exact KnownBugs repair makes it compile (also when this tool's own parser rejects it). Results are cached by content (`--no-cache` reads every file again); the KnownBugs fingerprints and the settings are part of the cache key.
-
-### Settings
-
-luafix reads, in order (later wins): its built-in defaults, `Data Files\MWSE\config\mwguard.json` (only the keys it shares with `mwguard`), that file's `"luafix"` section, then `generated\mwdialog_luafix.json`. Keys: `priorityLimit` (10000), `priorityMode` (`keepOrder` / `clamp`), `priorityClampTo` (1000), `minInterval` (0.35), `exemptMods`, `log` (the shim: `scope`, `perSecond` 25, `maxMB` 2, `keepOld` 1, `flushSeconds` 2, `lifecycleMax` 5, `keepPatterns`, `exemptMods`...), `logSpamGuard`, `enabled`, `logShimWhenMwguard`, `skipKnown` (KB/KP/KR ids to report but never apply), `skipRules` (generic rule ids such as `G2S`, `G8`, `U1` to report but never apply) and `messageInterval` (10, seconds between two of `G8`'s message boxes). The plan header names the files it read.
-
-The syntax checker is found in this order: `--luajit`, `tools\luajit\luajit.exe` (game folder, then the scripts' folder), `luajit` / `luac5.1` / `luac` on PATH, then the `lupa` Python package. With none, nothing is patched (`--apply` exits 2) unless `--no-syntax-check`. Each run also writes `generated\mwdialog_luafix_known_bugs.txt` (every KnownBugs fingerprint found: DETECTED / patched / NOT PATCHED); `--json` writes the findings as JSON, `--diff` prints each patch, `--all` also lists what was left alone on purpose.
-
-### Core-only entry point (`--core-only`)
-
-For a caller that only wants MWSE's own core files repaired (MWManager runs it after `MWSE-Update.exe`, and before `--play`), `apply_core_known_bugs(data_dir, dry_run=False, *, game_dir=None, cfg=None, checker=<auto>, no_syntax_check=False, journal=None, backup_root=None)` returns a list of `CoreResult`, one per core file a KnownBugs rule names (`known_core_files()`: KB3/KB4 on `core\mcm\components\pages\exclusionspage.lua` today). It reads and patches nothing else and writes no plan file. `core_data_dir(path)` finds `Data Files` from the Morrowind folder or from `Data Files` itself. Importing the module has no side effects, and every path is an argument.
-
-A write goes through `apply_report`, so it is the same as `--apply`: the original is copied to `backups\luafix\<run>\` first, the journal line carries the before/after SHA-1, a file that changed since it was checked is refused, the patched text must pass the syntax checker (no checker: refused, unless `--no-syntax-check`), and `--undo` puts the run back. The journal's run line also carries `"core_only": true` and `"entry"` (the run's folder name), which is the `journal_entry` of each written file.
-
-| `status` | Meaning |
-| :--- | :--- |
-| `applied` | Patched (with `dry_run`: would be; `written` says which). |
-| `already-patched` | Our header (`--[[localpatch N: KB3 KB4]]`) is at the top and no fingerprint is left. |
-| `no-match` | No fingerprint and no header: MWSE fixed or changed the file. |
-| `partial` | A rule that applies whole or not at all (KB4) matches only some of its parts. Nothing is written, not even the rules that do match. `parts_matched` / `parts_total` count the parts of every rule on the file. |
-| `refused` | Nothing written; `reason` says why (file not found, no syntax checker, the checker rejects the patch, the file changed after it was checked, an I/O error). |
-
-`--core-only [FOLDER] [--dry-run] [--json FILE|-] [--luajit EXE] [--no-syntax-check]` prints a summary and exits `0` (every file applied, already patched or no match), `1` (lock held), `2` (any file refused; wins over partial), `3` (partial, none refused) or `4` (no such folder); a bad option combination exits `2` like any argparse error. `--json -` prints only the JSON on stdout (the summary goes to stderr):
-
-```json
-{"tool": "mwdialog_luafix", "mode": "core-only", "version": 5, "dry_run": false, "data_dir": "<Data Files>", "journal": "<journal path>", "exit_code": 0,
- "counts": {"applied": 1, "already-patched": 0, "no-match": 0, "partial": 0, "refused": 0},
- "files": [{"path": "<Data Files>\\MWSE\\core\\mcm\\components\\pages\\exclusionspage.lua", "rel": "core/mcm/components/pages/exclusionspage.lua",
-   "kb_ids": ["KB3", "KB4"], "status": "applied", "parts_matched": 4, "parts_total": 4, "reason": "patched KB3, KB4",
-   "journal_entry": "20261125-190000", "dry_run": false, "written": true, "backup": "<backup folder>\\...\\exclusionspage.lua",
-   "sha1_before": "e059dc3c...", "sha1_after": "eda5739b...",
-   "kbs": [{"kb": "KB3", "state": "matches", "parts_matched": 1, "parts_total": 1}, {"kb": "KB4", "state": "matches", "parts_matched": 3, "parts_total": 3}]}]}
-```
-
-A rule's `state` is `matches`, `partial`, `already-patched`, `no-match` or `skipped` (listed in `skipKnown`). A write takes the same two locks as `--apply`; a dry run takes none.
-
-### Reference-safety (KR) patches
-
-Applied like the KB patches (exact text, whole or not at all, same header and checks), labelled `(Ref Safety)` in the report. They are on by default; to leave one out, list its id in `"skipKnown"` (in `mwguard.json`'s `"luafix"` section or `mwdialog_luafix.json`), for example `"skipKnown": ["KR2"]`.
-
-The frame-drain patches `KP1`-`KP4` (Attend Me's wheel and recruit rays, Keg Drip's mesh names, G7 Containers' `getReference`) were removed on 2026-11-26: they did less work but fixed no bug, so mwsuite's `mwpluginpatches` took over three of them as intercepts. A mod file already patched with one keeps it: luafix no longer knows the text, so it neither applies nor removes it, and `--undo` of the run that applied it (or reinstalling the mod) puts the original back.
-
-- **KR1 (`AURA/fader.lua`)**: the fade timer's callback used the reference it captured; it now stops when that reference's safe handle is no longer valid.
-- **KR2 (`AttendMeMWSE/actions.lua`)**: same for the follow tick (`forceFollow`) and `travelThen`'s timer.
-- **KR3 (`AttendMeMWSE/recruit.lua`)**: same for the recall visual's timer.
-- **Looked at and left alone**: Seph's Enemy Bars `rayTest` (already a 0.06 s timer chain), AURA `floraSounds` (0.2 s, only while moving, short ray; a narrower root could miss what it looks for), Realistic Repair `stations.lua` (4 Hz short ray; dropping `accurateSkinned` changes which actors it hits), Crafting Framework `Positioner` (a per-frame ray is how placement works).
-
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `check_paths` | *(default)* | `mwdialog_luafix.py` | Scans Lua scripts, parses ASTs, checks rules and KnownBugs, and feeds the plan written as `plans\mwdialog_luafix_plan.txt`. | Generated a Lua plan flagging nil guards and KnownBug patches |
-| `apply_report` | `--apply` | `mwdialog_luafix.py` | Enacts planned Lua patches; refuses a file whose content hash changed since it was checked; the original goes to `backups\luafix\<run>\` and every write is journaled (`generated\mwdialog_luafix_journal.jsonl`, with before/after hashes). | Patched `MWSE\core\mcm\components\pages\exclusionspage.lua` with KB4 |
-| `apply_core_known_bugs` | `--core-only` | `mwdialog_luafix.py` | Checks and patches only the MWSE core files a KnownBugs rule names (KB3/KB4), with no plan file, through the same backup, journal, hash check and `--undo` as `apply_report`; returns one `CoreResult` (status `applied` / `already-patched` / `no-match` / `partial` / `refused`) per file. `--dry-run` writes nothing. | MWManager re-applied KB3/KB4 after `MWSE-Update.exe` |
-| `undo` | `--undo` | `mwdialog_luafix.py` | Restores the files the last `--apply` patched, from the journal (the plan file plays no part). A file changed since it was patched is left unless `--force`. | Reverted an experimental Lua patch |
-| `tokenize` | *(internal)* | `mwdialog_lua.py` | Lexical scanner producing Lua 5.1/LuaJIT tokens, comments, and literals. | Tokenized a large UI Expansion module |
-| `parse` | *(internal)* | `mwdialog_lua.py` | Recursive-descent parser generating the Abstract Syntax Tree. | Constructed the AST for a patched script |
-| `compress_priority` | `--apply` | `mwdialog_luafix.py` | Compresses `event.register` priorities with `\|p\| >= 10000` into 9000-9999 (`keepOrder`, the default) or 1000-1999 (`clamp`), keeping order. | Compressed priority `1000000` to `9200` |
-| `log_shim` | `--lua-log`, `--log-shim-always` | `mwdialog_luafix.py` | Injects the version-7 shim around `print` / `mwse.log` (and `io.open` of a log the mod appends to) that sends a mod's lines past its allowance to its own log, new each session. | Redirected a per-frame combat logger into `Data Files\MWSE\logs\<mod>.log` |
-| `verify_patch` | *(internal)* | `mwdialog_luafix.py` | Compiles the patched file with LuaJIT (or luac / lupa) before it is kept. | Verified syntax of patched Lua files |
+`retire_performers_patch` (`--fix`) sets aside a `mwdialog_check Performers Patch.esp` from an earlier version and removes it from the load order. `--preserve-saves` skips this.
 
 ---
 
-## 11. Load Order Sorting, Rule Management & Master Integrity
+## 7. ScriptFix and sound repair
 
-### Architectural Narrative
-Plugin load order determines which mod wins conflicting record edits. The sorting engine lives in `mwdialog_check.py` (`run_sort`, `compute_order`). `mwdialog_loadorder.py` parses mlox-style rule files and stores the intended order in `generated\mwdialog_load_order.txt` (and writes `[Game Files]` when asked). It integrates mlox-style rules from `Morrowind\mlox\mlox_user.txt` and `mlox_base.txt`, plus user overrides in `generated\mwdialog_check.rules.txt` (made with an explanatory header the first time `--sort` runs). Files are read in that order (your rules file first, then the automatic content rules, then mlox's), and a rule that contradicts an earlier one is skipped, so yours win. A plugin always loads after its masters, and every `.esm` before every `.esp`. Dates are set one day apart from 2000-01-01; `--restore-dates` puts the previous dates back (`mwdialog_loadorder_undo.txt`).
+Morrowind's `GetSoundPlaying` returns 0 for some object sounds even while they play. A script that tests it every frame and restarts `PlayLoopSound3D` runs every frame and causes stutter.
 
-Key sorter features:
-- **Rule blocks** (one plugin per line, `;` comments, case ignored, wildcards `*` and `?` and mlox's `<VER>`): `[Order]` (each loads before the next), `[NearStart]` (as early as masters allow, in this order), `[NearEnd]` (as late as possible; the FIRST one listed loads LAST, mlox's convention), and `[Exact]` (these load one right after the other, in exactly this order, with nothing in between; exact names, no wildcards; not applied, with a note, if masters make it impossible). An entry that isn't an `.esp`/`.esm` name (or a wildcard that can match one) is an ERROR in your rules file (the sort stops, exit 2) and a WARN in mlox's. `--sort` keeps two sections in your file itself: `[Context]` at the top (the patch-after-mod rules it worked out; every line a comment, rewritten on every sort) and the rules `--cell-conflicts` adds.
-- **Built-in placement**: `mwdialog_check - ESM fixes.esp` loads as early as its masters allow; `XE Sky Variations.esp` (when installed), the auto-merge, the old performers patch, `mwdialog_check PlaceholderCell ESP Patch.esp` and `mwdialog_check Multipatch.esp` load at the very end, in that order. Leave them out of your rules file.
-- **`[Exact]` repair**: before any other command, a run checks whether an `[Exact]` group came apart (a plugin in it was saved or replaced since the last sort and got a new date) and runs `--sort --yes` first (`--dry-run`: report only).
-- **Automatic content rules**: Unless `--no-content-order` is passed, `--sort` adds patch-after-mod `content_rules` (a small `.esp` most of whose records are another `.esp`'s loads after it) and dialogue cell-filter rules from `mwdialog_cellorder.py`. Unless `--no-add-masters`, a patch `.esp` that changes another mod's records without naming it as a master gets it added as a real master (recorded in `mwdialog_added_masters.json`; taken out again if your own rule later puts the patch first, or the master is gone).
-- **`--update-rules`**: Does not download or fetch anything. `run_update_rules` reads the local rule sources (`mwdialog_check.rules.txt`, then `Morrowind\mlox\mlox_user.txt` and `mlox_base.txt`), asks `compute_order` which mlox `[Order]` steps were already skipped because a master, your rules file, a context rule, or an earlier mlox rule said otherwise, or because a step would put an `.esp` before an `.esm`, and then edits only the mlox files: the contradicted step is commented out or the rule is split, a `;; mwdialog_check --update-rules <stamp>:` note is inserted, and the old file is saved with `stamped_backup`. Your `mwdialog_check.rules.txt` is only printed for you to fix by hand. `--dry-run` shows the plan and writes nothing.
-- **Master Compatibility Guard (`mwdialog_mastercheck.py`)**: Analyzes compatibility patches to determine if they were built for the currently installed version of their master. If a patch was built for a different master, `--disable-mismatched` takes it out of the load order.
-- **The intended order** is `generated\mwdialog_load_order.txt`, with plugin dates set one day apart. It is made from `Morrowind.ini`'s `[Game Files]` the first time (not saved on a `--dry-run`); an empty or damaged one is replaced by its backup. `--plugins` and `--openmw-cfg` (its `content=` and `data=` lines) replace it for one run. MGE XE grass plugins found in the list (only `STAT`/`ACTI`/`CELL` records, mostly grass) are left out of every run.
-- **Writing `Morrowind.ini`**: `apply_load_order_to_ini` writes the list into `[Game Files]` when a run that changed it ends normally (not after a crash or Ctrl+C, not with `--dry-run`, `--plugins` or `--openmw-cfg`), and `--play` writes it again. Plugins not in Data Files are left out. Backups: `backups\legacy\Morrowind.ini.mwdialog-original.bak` (the ini before the tools first changed it), `backups\Morrowind.ini.mwdialog-play.bak` (the latest previous version), and a dated `backups\legacy\Morrowind.ini.mwdialog-<date>.bak` for each write. Vortex rewrites the ini through Windows' 32,767-character section limit and can cut a long list: when `mwdialog_load_order.txt` does not exist yet and the ini's list looks cut (`truncated_game_files`), the run does `--add-all-esp --sort --yes` first.
-- **`--add-all-esp`** puts every `.esm`/`.esp` in Data Files into the list, masters first, then by date, except the plugins `mgeXE.toml`'s `grass_plugins` names, plugins an auto-merge replaces (`mwdialog_merged.txt`), and plugins `--fix` (`mwdialog_disabled.txt`) or `--redundant` (`mwdialog_redundant.txt`) turned off.
+`mwdialog_scriptfix.py` (`run_scriptfix`, `--scriptfix`, also inside `--fix` unless `--no-scriptfix`) makes three changes:
 
-### Starting the game (`--play`)
+- `rewrite`: replaces a `GetSoundPlaying` polling loop with a state variable.
+- `self_target`: makes `AddItem`/`RemoveItem` implicit when the line names the script's own object.
+- `elseif_open`: turns a conditional chain that opens with `elseif` into `if`. An `elseif` that follows an `endif` that closed an earlier conditional is reported only.
 
-`launch_game` (in `mwdialog_check.py`) runs after every other step given (only when they ended with exit 0 or 1; skipped with `--dry-run`), or on its own:
-1. Plugins listed in `mwdialog_load_order.txt` but not in Data Files are left out.
-2. `check_masters_for_play`: every active plugin's masters must be active, present and loading before it. If not, the game is not started (exit 3), with the fix for each case (`--add-all-esp`, `--sort`, or turn the plugin off). `--play-anyway` starts it regardless.
-2a. `check_patch_block_for_play`: once per `--play`, before anything is written. `--sort` records the modified time and size of every active plugin when it ends (`write_sort_snapshot` in `mwdialog_loadorder.py`: `generated\mwdialog_sort_snapshot.json`, beside `mwdialog_load_order.txt`, never in Data Files; not written by a dry run). `changed_since_sort` lists the active plugins (not our generated plugins, which have the hash check) whose date or size differs or that the snapshot doesn't know; with no snapshot, the dates are the record: when at least half of the plugins carry a date `--sort` gives (a whole day after 2000-01-01), the others count as updated, and a game that was never sorted has nothing to compare. `interleaved_in_patches` decides which of them are mixed into our patches: the load order lists the plugin after the first of our final patches (the patch block is that first patch to the end of the list; the ESM fixes patch is not one of them, it loads early on purpose, right after the masters), or, for anything but an `.esm` (masters load first whatever their date), its date is later than the earliest date among those final patches, which is what date-based loaders go by. One such plugin or more: the game is not started (exit 6) with each one and the reason named and `--sort` named as the fix; `--play-anyway` starts regardless with a warning (never a prompt). A changed plugin that still loads before the patches gets one warning line. The check runs before `Morrowind.ini` is written and never changes a file.
-3. `check_plugins_for_play`: the active plugins against the ones our patches were last built for. Every run that writes one of our patches records, when it ends, the active plugins that aren't ours with their sizes (`record_plugins` in `mwdialog_hashes.py`, the `plugins` entry of the hash record; names and sizes, not dates, because `--sort` redates plugins; a set, not an order, because `--full`'s last sort may reorder after the patches are built). `--rebaseline-hashes` records it too. A plugin added, removed or of a different size since, with no `--fix` run, means the patches and the MWSE suite's data were made for other mods: the game is not started (exit 5), with the changes named and `--fix` (or `--full`) as the fix. `--play-anyway` starts it regardless, with one warning that this is a seriously bad idea; in a console (`Play Morrowind.bat`) the refusal also asks `Start the game anyway (a seriously bad idea)? [y/N]`, so no command prompt is needed for that (Enter is no, and `--yes` does not answer it). `--fix --play` and `--full --play` record the list before this check, so the patches they just built never block them. No record yet (patches built before this check existed): no check, until the next `--fix` records one.
-4. `Morrowind.ini`'s `[Game Files]` is set from the list (backed up as above), with a note when the list is longer than Vortex can keep.
-5. `deploy_lua_tools` (in `mwdialog_paths.py`) brings `Data Files` up to date with `lua tools\` (laid out like Data Files): a missing file is copied in; a deployed file whose SHA-256 differs from the `lua tools\` copy's is replaced (as a new file, so a Vortex hard link is not written through; the old one goes to `backups\lua deploy\<date>\`). Only what is current is compared: no history of earlier deploys is kept and file dates are not used, so a file reverted or restored in `lua tools\` is deployed like any other change, and a hand edit in `Data Files` is replaced (and backed up) too: edits belong in `lua tools\`. Identical files are left as they are; files under `MWSE\config\` (your settings) are only copied when missing; outside the suite's own files (another mod's folder, `MWSE\mods\<mod>\`), a file `--play` didn't put there is never replaced. What it deployed is recorded per mod, with each file's current SHA-256 and size only, in `generated\mwdialog_lua_manifest.json` (versioned JSON, never in Data Files; the `history` lists an older manifest has are ignored and dropped on the next write). A file that record lists and `lua tools\` no longer has is removed; when a whole mod is gone, so are its `*-metadata.toml` and its configs. A suite module owns the configs its Lua writes, whatever their names (`mwse.saveConfig`, also through `pcall`, an MCM template's `saveOnClose`, `json.savefile("config\\...")`, `io.open` of `MWSE\config\<name>.json` for writing, with a literal or a string assigned in the same file; a `MWSE\config\<name>` folder it creates with `lfs.mkdir` counts as `<name>/`), not the ones it only reads; `lua tools\MWSE\mods\mwsuite\ownmods.json` may declare them instead with an optional `"configs": {"<module>": ["name", "folder/"]}`, which replaces detection for that module. The record keeps each module's configs, so they can be removed after its Lua is gone; a config a module still in `lua tools\` writes, reads or ships is kept and listed. Each file is copied to `backups\lua prune\<date>\Data Files\` (hash-checked) and journaled in `journal.jsonl` there before it is deleted, and emptied folders are removed. A suite file edited since `--play` deployed it is still removed and reported loudly; a changed file in another mod's folder is kept. `python mwdialog_paths.py --undo-lua-prune [RUN] [--data-dir PATH]` puts the newest prune (or folder `RUN`) back, and the next `--play` leaves those files alone. Suite modules removed before the record existed are named in `RETIRED_SUITE_MODS` (today `mweffectinspector` and `mwpersonaleffects`) and removed once: their `Data Files\MWSE\mods\mwsuite\<name>\`, `<name>-metadata.toml` and `MWSE\config\<name>.json`. Other files in `Data Files\MWSE\mods\mwsuite\` that `lua tools\` doesn't have and no record lists are listed, not deleted.
-6. The hash check (below). When it fails the game is not started (exit 4), unless `--play-force` is given.
-7. `--exe` (default `Morrowind.exe`) is started detached in the game folder with `SteamAppId` and `SteamGameId` set to `--steam-appid` (default 22320), so the Steam copy doesn't hand itself back to Steam and open the Launcher. On Windows it warns when `steam.exe` is not running.
+The fixed, reported and left cases go to `MWSE\config\mwconditionals_data.json` for the suite's Conditionals page. `run_mwrecompile` compiles rewritten scripts with `tools\MWRecompile\MWRecompile.exe` into `mwdialog_check - MWScriptFix.esp`. A script is changed only when its unchanged source recompiles to its shipped bytecode. `--scriptfix-report` writes the report only; `--scriptfix-undo` removes the patch; `--scriptfix-loop-mode` chooses `flag` (default, with in-game re-arm) or `restart` (also on cell change). `--mwrecompile` sets the compiler path. `--preserve-saves` skips the step because it adds script variables.
 
-With the game closed, run `python mwdialog_paths.py --deploy-lua [--data-dir PATH]` after updating the Lua
-payload. It performs the Lua deployment and records the installed hashes without launching the game.
-Exit 2 signals a deployment conflict or error. Make suite edits in `lua tools` so both copies stay in sync.
+`--repair-sounds` (`run_repair_sounds`) re-saves damaged sound files the active plugins play (24/32-bit or odd WAVs, damaged or huge MP3 tags) with bundled ffmpeg, keeping the original under `Off\<plugin>\<path>`. No plugin is changed. Missing files get silent stand-ins from `--fix` or `--asset-check`.
 
-### The hash check before starting
-
-`mwdialog_hashes.py` keeps SHA-256 hashes of the files the game must load as you set them up:
-
-- **The core files** in Data Files: `Morrowind.esm`, `Tribunal.esm`, `Bloodmoon.esm`, `Morrowind.bsa`, `Tribunal.bsa`, `Bloodmoon.bsa`. Tribunal and Bloodmoon are optional: when one is not installed it is skipped quietly and never counts as a mismatch. A missing `Morrowind.esm` or `Morrowind.bsa` does count.
-- **Our patches**: every plugin these tools generate (the ESM fixes and PlaceholderCell patches, Multipatch, Cell Fixes, MWScriptFix, `--auto-merge` and `--merge` outputs). The code that writes one records its hash once the file is final: `write_plugin_bytes` tells `mwdialog_hashes` about every plugin it writes into a `Data Files` folder whose TES3 header names `mwdialog_check` as author (or that is already recorded), and the merge steps record their output directly. A rebuild records the new hash, which is expected.
-
-The record is `mwdialog_play_hashes.json` in the tools' generated folder (`conflict-tools\generated\` when installed in the game; never the game folder, never Data Files, never the repository). Tools run from outside the game keep one record per game, `generated\mwdialog_play_hashes-<game folder name>-<8 hex>.json` beside the tools, so two installs never share a baseline. A caller that routes the tools' state elsewhere (MWManager: its `outputs\`) keeps it there; a caller can also choose the folder with `mwdialog_hashes.RECORD_DIR` or the `MWDIALOG_PLAY_HASHES_DIR` environment variable. A record an older version left in the game folder (or the per-game file, when a folder is chosen) is moved to the new place the first time it is read, and read where it is if it can't be moved. A core file's hash is recorded the first time `--play` sees it, and later runs compare against it.
-
-Before starting the game, `--play` hashes every recorded file again. When all match it prints one line. Otherwise it prints a block framed by `=` lines, `HASH CHECK FAILED - NOT starting the game`, with one line per file: `CHANGED <name> (core file|our patch): SHA-256 was <old>... (recorded <date>), now <new>...`, or `MISSING <name>` for a required core file, or for a recorded patch that is gone from Data Files while the load order still lists it. Then it says how to fix it and exits 4; nothing else in the run is blocked, and `Play Morrowind.bat` pauses so the message stays on screen. A recorded patch that is gone from both Data Files and the load order was taken out on purpose; it is dropped from the record with one line. With `--play-force` the same block says `starting the game anyway (--play-force)` and the game starts.
-
-To accept a changed file: rebuild a patch with the step that made it (e.g. `--fix`), which records it again. For a core file you changed on purpose (cleaned with tes3cmd, patched, reinstalled), or a patch you edited on purpose, run `python mwdialog_check.py --rebaseline-hashes`. It records the current hash of every core file present, every recorded patch still in Data Files, and every other plugin of ours it finds there (one built before the record existed), and prints `unchanged`, `recorded` or `CHANGED, accepted` for each (`--dry-run` shows this and writes nothing). With `--play` it then starts the game.
-
-Reference values, not used by the check (your files may be cleaned or patched, and other releases differ): the English Game of the Year release (Steam, GOG) has CRC32 `7B6AF5B9` (Morrowind.esm), `F481F334` (Tribunal.esm) and `43DD2132` (Bloodmoon.esm). TES3MP servers require those values by default; the Russian GOTY release and unpatched disc expansions have others. No official SHA-256 list is published. On a Steam English GOTY install with those CRC32 values, the SHA-256 values are `5c3c8c2cbd20e25901b59b3ece33d36b7ef0e3d60ad8d11828bcc61a5ead1647` (Morrowind.esm, 79,837,557 bytes), `2ace511f23cc2a9ddd5f3aa59c7919789b9378cf4b17c8ae3375dd6b782f3f2b` (Tribunal.esm, 4,565,686 bytes) and `bd27090d0e6ad4c1bf1abc83f1a2dac56fcc82cae7bfe8263c413fb301801357` (Bloodmoon.esm, 9,631,798 bytes).
-
-`Play Morrowind.bat` is the end-user shortcut for this: it calls `mwdialog_check.bat --play` (the `mwdialog_check.bat` next to it, or else the one in `conflict-tools\` next to it, so it works from either folder; relative paths only) and pauses only when the run ends with an error code, such as exit 3 from the master check. Steps added before `--play` in it (e.g. `--sort --yes --play`) run every time.
-
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `run_sort` | `--sort`, `--full` | `mwdialog_check.py` | Evaluates rules, resolves the dependency graph, sets plugin dates, and writes `generated\mwdialog_load_order.txt`. | Sorted the active plugins into topological load order |
-| `compute_order` | *(internal)* | `mwdialog_check.py` | Builds and resolves the order graph, recording which rule steps were skipped and why. | Reported a skipped mlox step that contradicted a user rule |
-| `parse_rules` | `--sort` | `mwdialog_loadorder.py` | Parses mlox-style `[Order]`, `[NearStart]`, `[NearEnd]` and `[Exact]` blocks; counts the other mlox tags (`[Note]`, `[Conflict]`, `[Requires]`, `[Patch]`, `[Version]`) as ignored. The `[Context]` section `--sort` writes is all comments, for reading only. | Loaded rules from `mwdialog_check.rules.txt` and `mlox_base.txt` |
-| `content_rules` / `cell_filter_rules` | `--sort` | `mwdialog_check.py` / `mwdialog_cellorder.py` | Automatic patch-after-mod and dialogue cell-filter rules, unless `--no-content-order`. | A small patch loaded after the `.esp` whose records it changes |
-| `run_update_rules` | `--update-rules` | `mwdialog_check.py` | Comments out or splits contradicted mlox `[Order]` steps; never edits your rules file; never downloads. | `mlox_base.txt: N contradicting step(s) removed (old file saved as ...)` |
-| `check` / `disable` | `--disable-mismatched` | `mwdialog_mastercheck.py` | Compares a patch against the installed master and can take a mismatch out of the load order. | Flagged a preview patch built for an older `TR_Mainland.esm` |
-| `find_redundant` | `--redundant` | `mwdialog_redundant.py` | Finds plugins doing the same job as another: nothing of theirs would be missed (exact: every record ITM or an identical copy in one other plugin; covered: copies spread over two or more, the pieces of a combined plugin, which stays; one differing or unique record keeps a plugin), or two versions of one mod; superseded: plugins later ones replace, either with no effect left (it only changes its masters' objects, and the plugins winning its records change every field it changes, compared with the version each was made against as the Multipatch does; records merged entry by entry - cells that place things, leveled lists, dialogue, repeated fields such as inventories - keep it) or an older build (one later plugin has at least 90% of its records, it still wins at most 5%, listed as lost, and that plugin was saved with newer versions of their shared masters, by the header sizes kept from before a size sync); also plugins that add only records nothing else uses (the orphan class: each record is ITM, or new and not placed, listed, carried, scripted, spoken or attached by any other active plugin; masters, this tool's own plugins and types whose uses aren't followed are never candidates). | Identified obsolete balance patches superseded by a later overhaul |
-| `launch_game` / `check_masters_for_play` | `--play` | `mwdialog_check.py` / `mwdialog_masters.py` | Checks masters, writes the ini, deploys `lua tools\`, starts the game without the Launcher. | `--play: NOT starting the game ... Missing masters / plugins` |
-| `apply_load_order_to_ini` | *(end of any run)* | `mwdialog_check.py` | Writes the changed load order into `Morrowind.ini`'s `[Game Files]`. | `Morrowind.ini's [Game Files] updated from mwdialog_load_order.txt` |
-| `build_compatibility_guard` | `--fix`, `--multipatch`, `--auto-merge`, `--merge` | `mwdialog_check.py` | Before anything is written, runs the incompatible-only cell-conflict check (asking in a console) and stops the run if it fails. | Asked about two land overhauls before the patches were built |
-| `disable_dependents` | `--cell-conflicts`, `--redundant-auto` | `mwdialog_redundant.py` | When a parent mod is disabled, also disables the plugins that depend on it. | Automatically disabled sub-patches when the parent mod was isolated |
+`write_sound_cache` (`mwdialog_soundcache.py`) writes `Data Files\MWSE\config\mwsoundguard_data.json` at the end of a `--fix` that changed something.
 
 ---
 
-## 12. State Management, Safety Guards, Backups & Rollback
+## 8. Asset checks and stand-ins
 
-### Architectural Narrative
-Modifying massive mod installations carries inherent risk. The suite employs defensive engineering across all modules:
-1. **Run Lock (`mwdialog_paths.acquire_run_lock`)**: Holds `mwdialog.lock` beside the tools until the process ends, so two runs of `mwdialog_check.py`, `vortex_tidy.py` or `mwdialog_luafix.py` cannot overlap. A second lock per game folder (`acquire_game_lock`, in `%TEMP%\mwmanager-locks\`) shuts out MWManager jobs on the same game; MWManager can hand its lock to a tool it starts through `MWMANAGER_DELEGATED_LOCKS`. A busy lock ends the run with exit 1 and "Another Morrowind tool or MWManager is still working on this game".
-2. **Two-Tier Backup Rotation (`mwdialog_backup.py`)**: Backups go to `conflict-tools\backups\` (or `<game>\mwdialog_backup\` when the tools are not installed in the game folder), at the file's path under the game folder (`Data Files\X.esp` -> `backups\Data Files\X.esp.bak`). The top level preserves the single newest backup per file (`stamped_backup` / `backup_path`), while older backups rotate into `backups\legacy\`. The tools' own files in `generated\` and `plans\` keep their one backup as `<file>.bak` next to the file. `backups\Off\cleanup\` holds backups `--clean-up` couldn't safely delete. Run folders: `backups\luafix\<run>\`, `backups\tidy\<run>\` (with `assets\<mod>\`: the originals tidy `--undo` puts back), `backups\lua deploy\<date>\`; `backups\fixes.archive.txt` holds older fix-log runs.
-3. **Atomic Plan Execution (`mwdialog_planfile.py`)**: Operations are written to temporary files and enacted via atomic OS renames, eliminating incomplete writes if interrupted.
-4. **`--restore` / `--restore-all` / `--clean-up` / `--restore-dates`**: Newest-backup restore, oldest-original restore (what is replaced is backed up first), prune backups (`--clean-up`, below; `--clean-up-undo` puts back what it moved), and undo the last `--sort`'s dates, respectively.
-5. **Start-of-run clean-ups**: each run first drops masters it added that are gone, turns back on a plugin turned off in favour of another (doubled, conflicting, or redundant) when that other one is gone, rebuilds Cell Fixes when a mod one of its doubled-object deletions favoured is gone (not with `--fix`, which rebuilds it anyway), and notes an auto-merge that still holds a plugin `--redundant` turned off.
-6. **Other undo switches**: `--unmerge`, `--reenable`, `--redundant-undo`, `--remove-generated`, `--restore-textures`, `--restore-unused`, `--longpaths-undo`, `--scriptfix-undo` (see the README's switch tables).
+`mwdialog_media.py` reads DDS headers, NIF structure and sound formats. `mwdialog_assets.py` checks loose files and BSAs (`mwdialog_bsa.py`, `mwdialog_datatree.py`).
 
-### Function & Switch Reference Table
-
-| Function | Primary Switch | Subsystem / Module | Description & Mechanics | Real-World Empirical Fix Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `write_atomic` | *(internal)* | `mwdialog_planfile.py` | Writes a file via a unique temporary file and an atomic rename. | Safely wrote `plans\vortex_tidy_plan.txt` |
-| `stamped_backup` | *(internal)* | `mwdialog_backup.py` | Saves a timestamped copy before a rule file or plugin is edited. | Saved `mlox_base.txt` before `--update-rules` edited it |
-| `restore_backups` | `--restore` | `mwdialog_restore.py` | Restores specified plugins from their newest backup copies. | Restored `Clean_Mines and Caverns.esp` from its newest backup |
-| `run_undo_all` | `--undo-all` | `mwdialog_check.py` | Runs `--restore-all`, `--redundant-undo`, `--reenable`, `--remove-generated` and `--restore-textures` in that order, each as its own run, then `undo_tidy` (`vortex_tidy.py --undo` once per journaled `--apply`, as a separate process, until none is left or one can't be put back), passing on `--yes`, `--dry-run` and `--ini`; prints one closing line with each step's result; exit 2 when a step failed. | Put every plugin back and turned back on what `--full` turned off, with one command |
-| `restore_all` | `--restore-all` | `mwdialog_restore.py` | Reverts all modified plugins back to their oldest original backups (the current files are backed up first). | Reverted the load order back to the original backups |
-| `run_clean_up` | `--clean-up` | `mwdialog_restore.py` | Finds every plugin `.bak` in Data Files and the backups folder (with `legacy\`, not its `Off\`). A plugin that is installed or parked (a plugin file directly in Data Files; any plugin under a `Grass`, `Off`, `Extras`, `Docs`, `OpenMW`, `bugreports` or `MCPatch` folder at the top of Data Files or the game folder; anywhere in this game's Vortex staging folder; named in the tools' records: the auto-merge and what it merged, `mwdialog_merge_rebuild.txt`, `mwdialog_disabled.txt`, `mwdialog_redundant.txt`; MGE XE's `grass_plugins` in `mgeXE.toml`; or one of the tools' own generated patches and the AutoMerge) keeps its oldest (the original) and newest backup. A plugin confirmed gone has every backup deleted. When the inventory is incomplete (a folder or record that can't be read, Vortex staging that can't be read, a `--vortex-dir` that isn't a folder, or `--no-vortex`), a plugin not found is not treated as gone: its backups are moved to `<backups>\Off\cleanup\<path relative to the backups or game folder>` and journaled with their SHA-256 in `generated\mwdialog_cleanup_journal.jsonl`. `--dry-run` lists the in-between, orphan and uncertain groups; asks unless `--yes`; logged to the fix log. | Freed disk space by pruning intermediate backup files |
-| `run_clean_up_undo` | `--clean-up-undo` | `mwdialog_restore.py` | Puts back the backups the last `--clean-up` moved to `Off\cleanup\`: each must still have its journaled SHA-256, and a different file at the old path is never overwritten. What can't be put back stays in the journal (exit 1). | Brought back the backups of a plugin parked in a folder the scan couldn't read |
-| `restore_dates` | `--restore-dates` | `mwdialog_restore.py` | Undoes the last `--sort` by putting the old plugin dates back. | Restored dates after an experimental sort |
-| `cap_fix_log` | *(internal)* | `mwdialog_console.py` | Caps `mwdialog_fixes.log` at 20 MB by appending older sessions to `backups\fixes.archive.txt`. | Rotated the oldest session log into the archive |
-| `wrap` | *(internal)* | `mwdialog_text.py` | Formats and wraps report and log lines at 115 characters with hanging indents. | Formatted a long conflict report for the console |
+- `--asset-check` checks models, textures, icons, sounds, music, videos and fonts named by records, scripts and `Morrowind.ini`.
+- Textures over 2048 pixels are reduced unless `--no-reduce-textures` or `--no-reduce-splash`. `--restore-textures` puts them back.
+- Unused textures and sounds move to `Off\<plugin>\unused assets\`; `--restore-unused` puts them back.
+- Missing files get stand-ins: a small code-made texture, icon or sound, or a copy of a core game file. The list is `mwdialog_generated_files.txt`; `--remove-generated` removes them when their size is unchanged.
+- Models with no model or a broken model get the Dwemer coin from `Morrowind.bsa`, or an empty model made in code (`--no-coins`), or always when the coin is missing. A one-time warning says when core game files are altered.
+- `mwdialog_mip_exempt.txt` lets the user exempt textures or meshes from mipmap checks. `mwdialog_longpaths.json` records paths shortened to fit MAX_PATH (`--longpaths-undo`).
+- Bug reports: `--bug-reports` writes `<plugin>.bugreport.txt`; `--no-bug-reports` turns them off.
+- A failed actor-model or mipmap pass is a WARN in the report, not a silent gap. Asset repairs journal a move before it is made (`--restore-unused` still finds it after a crash); the `broken` repair keeps a dated copy when a mod update puts a new file over the first kept original; an unknown repair kind is left as it is.
 
 ---
 
-## 13. MWSE Suite Notes (CR-18)
+## 9. Vortex staging (vortex_tidy)
 
-The first-party MWSE modules live in `lua tools\MWSE\mods\mwsuite\` and are deployed to `Data Files` by `mwdialog_check.py --play` (and by MWManager). They are not patched by luafix unless `--include-own` is passed (then only rules A1-A5 and F1). The first-party names themselves are listed in `lua tools\MWSE\mods\mwsuite\ownmods.json`, which deploys with the suite so luafix can read it at `Data Files\MWSE\mods\mwsuite\ownmods.json`. `lua tools\` also holds each module's `*-metadata.toml` (`mwsuite` itself is the module search path, load priority 1000001) and `MWSE\config\mwguard.json`. `mwmanagermenu` gathers every suite module's settings page into one Mod Config Menu entry (MW Conflict Tools).
+`vortex_tidy.py` reads mod folders in Vortex staging (from Vortex settings or `--staging`). It writes a plan to `plans\vortex_tidy_plan.txt`. `--apply` recomputes the plan and refuses (exit 2) when it differs from the reviewed plan. `--undo` reverses the last apply. `--force` lets undo overwrite files changed since.
 
-| Module | What it does (from its header) | Data from `mwdialog_check` |
-| :--- | :--- | :--- |
-| `mwcollide` | Hides doubled objects as cells load (two unrelated plugins placing the same thing in the same spot); optionally ("Move clipping items aside") moves a loose item that clips into an unrelated mod's object up to 48 units onto the same surface, clear of everything near it | `mwcollide_data.json` (`--cell-conflicts`, `--fix`) |
-| `mwcompanions` | Following, warping and follower combat in one place. A companion roster (`tes3.player.data.mwcompanionsKnown`, id -> base id) holds every loaded NPC with `companion = 1`; it leaves on death, disable or `companion = 0`, never set back by us, each join and leave logged with the reason. Warp Now and the left-behind warp read the roster, warp only one marked `mwcompanionsFollowed`, and find an unloaded actor by its base id; one seen not following for 10 s is marked waiting (`mwcompanionsWaiting`) and skipped until it follows again; the 10 s timer starts over on load. Never followers: every creature the plugins on its Excluded Plugins page define (read from the plugin files; abot's water life and birds to begin with) and the actors on its Blacklist; its Whitelist wins over both (three core exclusion pages). Companion Aggression (dej (dejunai)): a detection slider (percent of the game's AI Distance, 100 = unchanged) and two switches, `ignorePassive` (followers don't attack actors that aren't fighting the player or a follower) and `waitForPlayer` (followers don't start fights until the player is in combat), applied at `combatStart`; a follower who is attacked always fights back, and Attend Me Attack orders go through; `debugLog` logs each stopped fight; `backOff` (on by default, needs the master switch): a follower doesn't start or restart a fight with a target more than 350 units above it (a flier also more than 350 below), or one it started three times in 10 s with no hit either way (never a target fighting the player), for 30 s, one log line per back-off, and its Attack and Hit lines are muted on repeat starts; a hit between the two ends the back-off at once | |
-| `mwconsole` | Console commands (More Console Commands compatible), Tab completion, selection details (panel next to the console; Alt+I window, also with the console open, with a Show Effects button) and the effect inspector; off by default | |
-| `mwcriminal` | Sneaking, theft and door locks in one place | |
-| `mwcustomclasspersistence` | Saves custom classes from the Create Class menu for later games; picks the last character's race, sex, face, hair, name and birthsign again in a new game's chargen menus | |
-| `mwexitguard` | Clean fast exit: avoids the on-exit freeze and the renderer unloading crash | |
-| `mwfloatfix` | Settles the floating loose items `mwfloatfix_data.json` lists, only in their cells and once per playthrough (a cell is marked done in the save once its listed items are handled); without the list, or with a stale one, nothing is checked and one line in MWSE.log says so. Puts back people a save left under water | `mwfloatfix_data.json`, `mwfloatfix_rescue.json` (`--fix`) |
-| `mwguard` | Passive profiler and issue logger for MWSE Lua mods (priorities, per-frame costs, log spam); owns the **MW Suite: Guard & Hang Watch** Mod Config menu shared with `mwhangwatch` (pages *Memory & Hang Log* and *Lua Profiler*); `EnableLogTimestamps` and `logTimestampMode` (on *Memory & Hang Log*) | |
-| `mwhangwatch` | Finds what a hang is doing (`MWSE\logs\mwhangwatch.log`); off by default. No Mod Config tab of its own: its settings are on mwguard's **MW Suite: Guard & Hang Watch** page and are saved in its own `mwhangwatch.json` | |
-| `mwinfoloop` | Finds dialogue response lists that go round in a circle and keeps them from freezing the game | |
-| `mwmanagermenu` | One Mod Config Menu entry for the suite | |
-| `mwmouseguard` | Multi-monitor cursor containment and scroll-bleed protection | |
-| `mwperformers` | One performer per inn (see section 6), in the interiors its list names | `mwperformers_data.json` (`--cell-conflicts`, `--fix`) |
-| `mwpluginpatches` | Targeted runtime patches for specific plugins, on only when the target plugin is active: `aiVoicesConsole`, `autoStartup`, `bardicInstruments`, `coastGuardContraband`, `friendsAndFrensLore`, `graphicHerbalismRespawn`, `jiubDelay`, `lostHeirDelay`, `mabrDist`, `pandsfixes`, `personalEffects`, `talesHandwritingFix`, `trainerLogUnlock`, `uiExpansionTopics`, `ysmirShield`, `hudCompanionMirror` (HUD Companion Health Bar's blacklist and mwcompanions' never-followers list kept the same, each change carried from the side it was made on; the last sync's lists in `MWSE\config\mwpluginpatches_hudmirror.json`) ; `keepThisSale` (Keep This: marked items cannot be placed in a barter offer, and an offer that already has one is blocked; Keep This's files are not edited) ; `gitdWindowLights` (Glow in the Dahrk: interior window lights are kept to one per window so they do not stack on each visit; Glow in the Dahrk's files are not edited) ; `mapFastTravel` (Mechanics Remastered: world-map fast travel only to places visited, recorded in `tes3.player.data.mwpluginpatches_mapVisited`; Improved Global Map Markers: a click on its map icon is passed on to the map so fast travel gets it; with both, travel is allowed where an icon is shown; neither mod's files are edited) ; `storeEntranceChimesExit` (Store Entrance Chimes: leaving a chimed shop through a door rings the same chime once; Store Entrance Chimes' files are not edited) ; `affreshShippingLog` (AFFresh: any book named Warehouse Shipping Log counts for Raflod's fetch-a-book quest; AFFresh's files are not edited) ; `immersiveTravelAutosave` (Immersive Travel: the cannot-save-while-travelling message is hidden for autosaves only; a menu save or quicksave still shows it, and the save stays blocked; Immersive Travel's files are not edited) ; `immersiveTravelHours` (Immersive Travel: Take me to... always stays beside vanilla Travel; when the engine's Travel service check refuses the speaker (any Service Refusal info, including Sorry We're Closed night hours and vanilla cases such as Blatta Hateria), a click on it does not start Immersive Travel and the NPC gives the same refusal as the vanilla Travel button, or a short generic refusal in the dialogue when there is no Travel button; nothing is checked when the menu opens and the patch never reads a refusal's text itself; Immersive Travel's files are not edited) ; `immersiveTravelBubble` (Immersive Travel: during a trip, any actor within about half a cell of the player or hostile to the player gets Fight 0 and its combat stopped, so nothing can attack a player who cannot fight back; its own Fight, kept in `ref.data.mwpluginpatches_travelFight`, comes back when the trip ends or it is left behind; companions and Immersive Travel's own crew and passengers are left alone; Immersive Travel's files are not edited) ; `killMertaFix` (Guild of Vampire Hunters: the rumor stage of Vampire Hunters: Kill Merta is not marked finished, so hearing the rumor does not complete the quest; Ordinators, including YAGD Guard-class ones matched by name or id, do not tell that rumor; Guild of Vampire Hunters' files are not edited) ; `potionDrinkSound` (drinking a potion, including from the inventory paper doll or a quick key, plays a gulp from Character Sound Overhaul or Impact Sounds when those files are present, or the game's Drink sound if they are not; those mods' files are not edited; on by default) ; `emptyBarterHide` (the Barter service is hidden when the speaker has no barter gold and no items the engine would currently sell, including stock in containers they own in the same cell; equipped items, gold coins, and sold-out restock slots do not count; a merchant with gold or with stock keeps Barter; on by default) ; `mcaSitters` (Morrowind Comes Alive: bar sitters and other NPCs held in place by their own animation keep their facing when clicked, instead of Small QoL Improvements turning them off their stool; eaters (MCA's and Danae's Edits' own, not Repopulated's) are lifted onto their stool once when a seat-rooted `AM\xAM_Eater.kf` from Danae's Edits or Repopulated Morrowind wins over MCA's own, detected from the file's own idles; MCA's bar drinkers keep their seated drink as their resting pose instead of standing between drinks; a sitter with no seat where it was placed (a layout mod, Cell Fixes or mwstranded moved its stool) is moved onto the nearest free stool, chair or bench on its floor within 192 units, facing the seat's way, one per seat, else left and logged; no mod's files are edited; any other NPC with its own animation whose live pose is chair-sitting with no seat under it is moved onto the nearest free seat too, without MCA, switch `posedSittersEnabled`) ; `ltbdRebuiltCells` (Let There Be Darkness: the interiors Cell Fixes rebuilt, listed by `--fix` in `MWSE\config\mwpluginpatches_rebuilt.json`, are taken out of its per-place colour table, made for the original layout, so it scales the rebuilt room's own lighting with its sliders; Let There Be Darkness's files are not edited) ; `trainerLogUnlock` also answers the training topics for trainers Trainer Log doesn't name (added by other mods), from their own top three skills, and blocks every training line of a trainer whose Service Refusal would refuse training ; `qcvlSemperioHello` (Quests for Clans and Vampire Legends: Semperio Elayne says his Hello, which removes the fallen tree, as soon as the player is in his greeting range; if the global it sets is still 0 two seconds later, the patch sets it and opens his dialogue) ; `plantLights` (Graphic Herbalism: each hidden light with no mesh and a radius of at most 256 is paired, in the loaded cells, with the organic unscripted containers (GH herbs) within 160 units of it; in an exterior cell, or an interior with at most 40 such plants, each unpicked plant carries its own attached light (the hidden light's colour, half its radius, at least 48) and the hidden light is turned off, so picking a plant puts its own light out and regrowing brings it back; in a busier interior (egg mines, crowded caves) the hidden light's dimmer is set to the share of its plants still unpicked, so every pick dims it and the last one turns it off; worked out in game on load, cell change and rest, with no list or cache; lights are attached and dimmed in memory only, so nothing is saved; does not start while Harvest Lights is on; no mod's files are edited) ; `diseasesRestoredStats` (Diseases Restored: its `h11_dr_` creature scripts add +15 or +20 to some attributes on every cell change, so a diseased creature's bonus piled up (a Decayed Skeleton reached 895 Agility); an `h11_dr_` creature's attributes are kept within 20 over its own record, checked a second after each load and cell change, which also brings back creatures already piled up; Diseases Restored's files are not edited) ; `shipyardsTombDoor` (Shipyards of Vvardenfell: the kidnap quest's door over Thelas Ancestral Tomb, which leads to the quest's copy of the tomb, is disabled once ShipyardMOD3 reaches 90, on that journal update or on a later load, so the real tomb can be entered again; the plugin is not edited) ;  `uiExpansionStatDamage` (UI Expansion: after its attribute or skill tooltip is built, any difference between the stat and its base that the listed active spells don't account for (damage left after its spell ended) is added as a Damaged line, and the part UI Expansion hid for having no spells is shown; UI Expansion's files are not edited) ; `jiubCliffRacers` (Friends & Frens: while `aa_FF_jiub` is below 10, a cliff racer the player or Jiub kills that is not the plain id `cliff racer` (model `r\CliffRacer.nif`, or `cliff racer`/`cliffracer` in its id or name; not Dak or `aa_ff_jiub_cliffracer`) adds one to the kill count of `cliff racer` that Jiub's `GetDeadCount` reads, and `aacliffkilled` follows that count after each racer death; earlier kills added once per save, `tes3.player.data.mwpluginpatches_jiubCliffRacers`; Friends & Frens' files are not edited) ; `pandsfixes` also hides Privileges & Services' `scout's services` topic (its way of taking a companion on a scout's trip) while mwcompanions or Attend Me warps companions to the player ; `intruderKeyholder` (Intruder: while the player carries a key that opens a door in the interior they are in, that cell is on Intruder's cell blacklist in memory, so its night trespassing does not apply there; the entry is taken out while any menu is open and when the player leaves, so Intruder's MCM never saves it; Intruder's files are not edited) ; `animatedDialogueCamera` (Animated Dialogue: a close-up the ray test cuts to under 35 units keeps the player's view instead of ending inside the speaker) ; `ssqnIcons` (SSQN: missing icon files fall back to SSQN's default; off by default, a button guesses generic icons for quests without one from plain words in the quest name, kept in `MWSE\config\mwpluginpatches_ssqnGuesses.json`); `readBooksTake` (Book Worm: activating a book on its read list, or a skill book abot's Tooltip marks as read, takes it like plain paper without opening it, through mwcriminal's plain-paper take so ownership and theft count; a key, Left Shift by default, opens it anyway; books with a script and magic scrolls always open; notes and letters opened join Book Worm's list; off unless Book Worm is installed; neither mod's files are edited). ; `stAlchemyMossWebs` (ST Alchemy: hanging moss and spider webs always become ingredient containers; kelp, coal piles and burnt ashtrees keep the pack's usual chance; moss and webs already walked past and left as statics are rolled again; ST Alchemy's and Dynamic Object Replacer's files are not edited). ; `cleanTalesDazagh` (Clean Tales of Seyda Neen: after den_russula reaches 15, den_dazagh is disabled when he is out of sight or his cell is not loaded; the plugin is not edited) ; `stuckCreatureGuard` (any creature that drifts into the ceiling, with a ceiling within about 60 units above its origin (0.8 of its height for a small creature) or no floor within about 100 below, is moved to the nearest clear path grid point of its cell, and disabled if flagged a second time; checked when its mobile activates, on a cell change, and once a second only while a creature is in combat; fliers, swimmers, levitating or falling creatures, companions, essential creatures (never disabled) and creatures its plugin placed that way are skipped; one mwsuite.log line per move or disable; no mod's files are edited) ; `quickLootScriptedCorpses` (when More QuickLoot is detected: no QuickLoot menu opens on a dead creature that carries nothing and whose script has an OnActivate block, from any plugin, so a normal activation reaches its script; a script has an OnActivate block when its compiled code (`tes3script.byteCode`) holds the OnActivate opcode 0x1018, scanned once per script and cached; creatures with loot, live creatures and dead ones with no such script still use the menu. A higher-priority handler on More QuickLoot's `herbert:MQL.pick_container` event blocks the empty corpses, and no third-party files are edited) ; `alchemyChanceRefresh` (Visible Alchemy Success Chance: the success chance shown in the Alchemy menu is refreshed when Alchemy, Intelligence or Luck changes while the menu is open; Visible Alchemy Success Chance's files are not edited) ; `koCompanionBars` (Seph's Enemy Bars, HUD Companion Health Bar: mwcompanions announces a companion it knocks out and one that gets up (`mwcompanions:collapsed`, `mwcompanions:recovered`); while someone is down, low-priority `enterFrame` and `activationTargetChanged` handlers, registered only then, set a bar whose current and maximum equal that companion's health and base health to 1, and the "(10000/48)" in Seph's name label; the 10000 health that soaks unblockable splash damage is not changed; neither mod's files are edited) ; `animatedDialogueGuard` (when Animated Dialogue is detected: while MenuDialog is open, a render handler at priority 1000, before Animated Dialogue's, drops each particle controller in its particle and storm lists whose target is gone or has no parent, each particle entry whose reference or scene node is no longer live, and each flicker light with no parent; the same pass runs once after its dialogueStarted. A torch flame the engine takes out of the scene when a greeting runs StartCombat (Samarys Tomb Guard) crashed its next update at Morrowind.exe+0x2e80ac. Property reads inside pcall only, nothing outside dialogue; one mwsuite.log line per item dropped (at most 50); if its tables are missing, one log line and nothing else. Animated Dialogue's files are not edited) | |
-| `mwquicktoggle` | A quick key on an equipped item unequips it and restores what it displaced | |
-| `mwsaveguard` | Guards against save corruption and save crashes; `wbsr_bard` | |
-| `mwscriptfix` | The MWSE side of `--scriptfix` (re-arms rewritten sound loops); its **Script Repairs** page lists the repairs, one tab per kind (Sound Fix; Recursion Loop: Add/Remove Item) | `mwdialog_check - MWScriptFix.esp` helper data |
-| `mwsoundguard` | Stops one object from stacking the same sound over and over | `mwsoundguard_data.json` (`--fix`) |
-| `mwstranded` | Objects left in the void when another mod rebuilt an interior | `mwstranded_data.json` (`--cell-conflicts`, `--fix`) |
-| `mwteleportguard` | Defers scripted dialogue teleports until the conversation closes. Doors whose destination no plugin provides any more are removed with their frame, or locked in place when removing them would leave a hole; the **Doors** tab lists those left in place, by the plugin that placed each and the plugin that removed its destination | `mwteleportguard_doors.json` (`--fix`) |
-| `mwwarnsuppression` | Suppresses benign engine warning spam in MWSE.log and Warnings.txt | |
-
-The `*_data.json` files go to `Data Files\MWSE\config\`. `--fix` refreshes the suite's data last, from the final load order (with Cell Fixes, the auto-merge, the sound patch and the Multipatch included).
-
-
-- **Log shim v8** (`mwdialog_luafix.py`, `SHIM_V = 8`): the lifecycle line count starts again when a save loads.
-- **Log shim v7**: logs are new in each game session (the previous one kept as `.old.log`), including a mod's own append-mode log under `Data Files\MWSE\logs\`; see Log Shimming. The earlier v6 change: the lifecycle allowlist no longer uses the bare substring `"start"`. Real init lines still pass; "Dialogue started with..." is sent only to the mod's own log under `Data Files\MWSE\logs\`.
-- **mwsaveguard swallowed-save logging**: if a save handler earlier in the chain returns false, MWSE never calls saveguard's own handler. A low-priority follow-up now logs that the save was swallowed and lists the registered save handlers (this is how WBSR's block was identified). The handler list is read by a breadth-first walk of the event register's upvalues, so it still works behind mwguard / mwhangwatch / mwpluginpatches wrappers of `event.register` (and so the `wbsr_bard` lift finds WBSR's save block). The log shows the requested name, whether the save-renaming mod (Sophisticated Save System) was reached, and the final name; a swallowed save is asked for again every second for up to 20 seconds (Mod Config toggle) with a message to the player. A save blocked because Immersive Travel is in progress is logged the same way, plus a note that travel was happening, and is left to pass without a retry or notice; Immersive Travel's own warning still shows for a menu save or a quicksave.
-- **mwsaveguard `wbsr_bard`**: when WBSR is installed and loaded, this module is on by default (and off, registering nothing, when WBSR is absent). For a bard or performer song only, it unregisters the one save block WBSR just added; real dialogue and shrine speeches still block saving. WBSR, Bards of Bardenfell, and mwperformers are not edited.
-- **mwhangwatch**: no Mod Config tab of its own; its settings are on the **MW Suite: Guard & Hang Watch** page that mwguard registers (page *Memory & Hang Log*), and closing that menu saves `mwhangwatch.json` (its own settings file) as well as `mwguard.json`. The in-game MW Conflict Tools list (`mwmanagermenu`) has no separate mwhangwatch tab either. `enabled` (the hang watch) defaults to false. The address-space warning is a separate opt-in (`memWarn` defaults to false; it comes up at `memLimit`, 80% of the 4 GB by default, and works with the hang watch off) and is a non-modal toast, so clicking it cannot leave the cursor stuck in menu mode after alt-tab.
-- **mwfloatfix data stamp and exterior z pass**: `write_float_data` records size and an FNV-1a hash of `mwdialog_check Cell Fixes.esp` in `mwfloatfix_data.json`, because `--fix` stamps plugin dates for load order and a file time cannot identify the build. `find_float_drops` during `--fix` writes exterior z corrections into Cell Fixes; interiors remain the in-game module's job. A list made before one of those patches was rebuilt counts as stale: `mwfloatfix` then checks nothing (one line in MWSE.log) until `mwdialog_check --fix` writes it again. Only this tool's own patches are fingerprinted, so adding, updating or reordering other mods since the list was written is not noticed.
-- **mwsoundguard attribution**: for an object whose id is just a number, the log also records mesh, name, source mod, and the Lua caller when `tes3.playSound` was wrapped.
-- **mwguard `EnableLogTimestamps`**: off by default (a saved `mwguard.json` that already has it on stays on). When on, global `print` and `mwse.log` are wrapped once, as mwguard loads, and every MWSE.log line written through them gets a time prefix. `logTimestampMode` picks the style: `wallclock` (the default, `[HH:MM:SS]`) or `elapsed` (whole seconds since launch, six digits, `[000042]`; the width grows only past 999999 s). Both are on the Memory & Hang Log page (*Timestamp MWSE.log Lines* and *MWSE.log Timestamp Style*): the switch needs a restart, a style change applies to the next line. MWSE has no timestamp setting of its own for this.
-- **mwcriminal evening locks and Blacklist**: the Blacklist (Shift+K on a door or container, or the Blacklist tab) stops that object being night-locked. It does not make opening it legal: an ESP or script lock is left in place, and picking or entering still follows the usual crime rules. Adding an entry removes a lock mwcriminal placed; removing one applies the evening rule again to the loaded cells. With Intruder installed and "Lock doors on Intruder's hours" on, a door is night-locked only when entering its destination would be trespassing under Intruder's own check (its cell keywords, blacklist and hours, read live from its detectSneak handler; Intruder's files are not edited). mwcriminal's own public-name and interior-type rules are unused then. A door is not night-locked if its owner NPC is dead, disabled or deleted, if a faction owner has no living member in the loaded destination, or if an unowned door's destination household is all dead; a lock mwcriminal placed is then removed, and an ESP or script lock is left in place. Without Intruder, or with that switch off, the previous evening-lock rules apply (with the same dead-owner rule first).
-- **mwcriminal knock sound**: the shipped `Sound\mwcriminal\knock.wav` (id `mwcKnock`) is abot's door knock (`Sound\abot\knockdoor.wav` from his Door Locks mod), shipped unchanged. Knock sound by abot, used with permission. abot says he may have reworked it from a Pixabay knocking-door sound effect. SHA-256 `febe87a70c08a9ad47f9578bac40684e0a52cb09afb55ede18fe5a8a543d3d17`. Details: `lua tools\MWSE\mods\mwsuite\mwcriminal\NOTICE.md`.
-
-Other suite modules include `mwcollide`, `mwstranded`, `mwperformers`, `mwinfoloop`, `mwcriminal`, `mwcompanions`, `mwexitguard`, `mwpluginpatches`, and the remaining folders under `mwsuite`.
+- **File layout**: documents go to `Docs\` and root images to `Screenshots\`, both renamed `<mod name> - <file>`. Everything else that is not game data goes to `Extras\`. Game folders, plugins, archives, `*-metadata.toml` files and `Off\` stay. Mods that install into the game folder (an `.exe`, `.dll` at root) and blacklisted mods are left alone. `--only` and `--skip` filter folders.
+- **Off folder**: everything set aside goes to `Off\<plugin>\<reason>\<path>`, one fixed layout. `docs\dev\OFF-LAYOUT.md` lists the reasons. Older layouts in a mod are migrated in the same plan and journal.
+- **Grass plugins**: MGE XE grass plugins (only statics and cells) move to `Grass\`.
+- **OpenMW content**: OpenMW-only files of a mod that has MWSE Lua go to `Off\<plugin>\OpenMW\`. An `.omwaddon` with no `.esp` or `.esm` and no OpenMW scripts is renamed `.esp`.
+- **OpenMW-only mods**: a mod with `*.omwscripts` and no MWSE Lua of its own is handled by the optional `omw2mwse` converter if it is found on PATH or beside the tools. Nothing ships it. `--convert-omwscripts=normal` or `hardcode` picks the mode; `--no-convert-omwscripts` turns conversion off. The plan shows a preview. `--apply` checks a preview digest and refuses when it changed. A blocked or failed conversion writes nothing and is noted. Without conversion, the whole package moves to `Off\<plugin>\OpenMW\`.
+- **Normal maps**: OpenMW-only normal maps whose diffuse texture exists move to `Off\<plugin>\normal maps\`.
+- **Broken assets**: empty, wrong-format, truncated, crashing or silent files move to `Off\<plugin>\broken\` and a small valid stand-in takes their place, marked `<original>.tidy-dummy`. The stand-in builders and core game file lookups live in `mwdialog_dummies.py`. `--no-coins` chooses the invisible model over the Dwemer coin.
+- **Asset journal**: `mwdialog_assetjournal.py` (`AssetJournal`) keeps every file a repair can change before the repair, and `--undo` puts the originals back.
+- **Lua**: the Lua check runs on staged mods (or only with `--lua-only`); `--no-lua` skips it. See section 10.
+- **Console output**: progress stays short: one line per mod for moves and asset repairs, one line for the normal-map note, and one heading with one line per Lua file. Lua findings print by degree and rule (`reported 2 [A3], 1 [G5]`; then `reported-serious`, `medium ...`, `high ...`). `high` findings are patched by `--apply`; `medium` findings need medium confidence (`--lua-level medium`); the rest are reports. `Lua findings by rule` and the patch count print above the summary block, which ends with plain-English lines. Full details stay in the plan file.
+- **Empty bugreports**: an empty `bugreports\` folder that tidy made or emptied in this run is removed at the end.
+- **Safety**: Data Files and the game folder are refused as staging paths. A write over a staged file replaces it, so a Vortex hard link is broken, not written through. Names from plugins, models, archives and staging packages are checked to stay inside their own folder. In-place writes keep hard links but refuse symbolic links and junctions. Reads and pattern matches on untrusted data have size and time limits. `--pack-report` packs logs and generated files into a zip with paths, user name, PC name and SID replaced.
+- **After MWSE update**: `--after-mwse-update <code>` with `--mwse-version-before` re-applies the core KnownBugs patches only when the update succeeded and `mwse-version.txt` changed. A hand update is noticed on the next run through `vortex_tidy_mwse_version.txt`.
 
 ---
 
-## 14. Files, Exit Codes & Environment
+## 10. Lua analysis and KnownBugs
 
-### Files the tools keep
+`mwdialog_luafix.py` parses each `.lua` under `MWSE\mods` with `mwdialog_lua.py` (a real tokenizer and parser, not regexes). Each finding has a confidence: `high` is patched by `--apply`, `medium` only with `--level medium`, the rest are reported. The console groups each file's findings by degree and rule: reported, reported-serious, medium and high, with counts in brackets. A patch is a few token edits; encoding, line endings and line numbers stay the same. A patched file is written only when LuaJIT (or `luac`, or `lupa`) compiles it. Results are cached by content (`--no-cache` reads again).
 
-When the tools are installed in `<game>\conflict-tools\`, the records, caches, journals and reports below are in `conflict-tools\generated\` (a copy left in the game folder by an older version is moved there the first time). Run from anywhere else, they are kept in the game folder.
+- `--staging`, `--luajit`, `--no-syntax-check`, `--diff`, `--json`, `--all`, `--include-own`, `--log-shim-always`, `--lua-log` shape the run.
+- `--core-only [FOLDER]` checks and patches only the MWSE core files named by a KnownBugs rule (KB3 and KB4 in `exclusionspage.lua`). It uses no plan file and returns one status per file: `applied`, `already-patched`, `no-match`, `partial` or `refused`. Exit codes: 0 done, 1 lock held, 2 refused, 3 partial, 4 no such folder.
+- `--apply` takes the reviewed plan; `--undo` puts patched files back from the journal (a changed file stays unless `--force`).
+- The suite's own mods (listed in `ownmods.json`, plus `exemptMods`) are skipped. With `--include-own` only A1-A5 and F1 apply to them.
+- Rules run before KnownBugs. A KnownBugs part applies only where no rule matched. A new KB entry must state why no rule can express it.
 
-| File | Written by | What it holds |
-| :--- | :--- | :--- |
-| `mwdialog_load_order.txt` | `--sort`, `--add-all-esp`, merges, plugins turned off | The active plugins, in load order |
-| `mwdialog_check.rules.txt` | you; `--sort` (`[Context]`), `--cell-conflicts` | Your load order rules |
-| `mwdialog_loadorder_undo.txt` | `--sort` | The previous dates, for `--restore-dates` |
-| `mwdialog_added_masters.json` | `--sort` | Masters added to patches |
-| `mwdialog_merged.txt`, `mwdialog_merge_rebuild.txt` | `--auto-merge`, `--redundant` | What each merged plugin replaces; merges still holding a plugin `--redundant` turned off |
-| `mwdialog_merge_plan.txt`, `.json` | `--merge-plan` | Recommended merges |
-| `mwdialog_disabled.txt` | `--fix`, `--cell-conflicts` | Plugins turned off (for `--reenable`) |
-| `mwdialog_cleanup_journal.jsonl` | `--clean-up` | Backups moved to `<backups>\Off\cleanup\` (for `--clean-up-undo`) |
-| `mwdialog_redundant.txt` | `--redundant` | Plugins turned off as redundant, and keep-both choices |
-| `mwdialog_unneeded.txt` | `--redundant`, `--full` | Report of the plugins disabled as unneeded (orphans: only records nothing else uses): each with why, its records by type and the name hint, then the orphans kept and why. Rewritten each run |
-| `mwdialog_conflict_answers.json`, `mwdialog_new_conflicts.txt` | `--cell-conflicts` | Remembered answers; pairs the last `--use-answers` run had none for |
-| `mwdialog_check.conflict.blacklist.txt` | generated (the tool makes it at the first `[7]` / `[8]` "<plugin> always loses" pick in `--cell-conflicts`, and adds a plugin per pick; remove a plugin by editing it by hand) | Plugins that always lose cell conflicts: left out of `--cell-conflicts`, loaded early by `--sort`. A hand-written one is converted once (entries kept, old file backed up) |
-| `mwdialog_incompatible_losers.txt` | generated (`--cell-conflicts` adds a line when you turn off one side of an INCOMPATIBLE pair) | `loser<TAB>lost to<TAB>when`. While the winner is still active the loser is turned off again, unasked, in any incompatibility it is in; when the winner is gone the line lapses. Delete a line to take it back |
-| `mwdialog_auto-merge.blacklist.txt` | created if missing; you may edit it | Plugins `--auto-merge` never merges. If missing, created with `XE Sky Variations.esp`. An existing file is never overwritten or added to. |
-| `mwdialog_cell_winners.txt` | `--cell-conflicts` | Whose version of a rebuilt interior wins (built by `--fix` into `mwdialog_check Cell Fixes.esp`) |
-| `mwdialog_doubled_deleted.txt` | `--fix` | Doubled objects deleted in Cell Fixes |
-| `mwdialog_copies_removed.txt` | `--fix` | Originals Cell Fixes deleted because a later mod's copy of that companion stands in the same cell |
-| `companion_copies.txt` | you (made the first time a real run needs it, beside `mwdialog_load_order.txt`; `mwdialog_voicecarry.RULES_DIR` or the `MWDIALOG_COMPANION_COPIES_DIR` environment variable chooses another folder) | `keep = <npc id>` leaves an original in place; `no-voice = <npc id or plugin>` skips voice-line carry for that NPC or plugin |
-| `mwdialog_cell_fixes.txt` | `--fix` | Objects Cell Fixes moves along with the piece they were placed by, which another mod moved |
-| `mwdialog_door_owners.txt` | `--fix` | Owners changed in Cell Fixes, and questionable ones left as they are |
-| `mwdialog_pathgrid_fixes.txt`, `mwdialog_pathgrid_cache.json` | `--fix` | Pathgrid repairs and their cache |
-| `mwdialog_play_hashes.json` | `--play` (core files, first time seen), the writers of our patches, `--rebaseline-hashes` | SHA-256, size and date of each core `.esm`/`.bsa` and each of our generated plugins, checked by `--play` before it starts the game |
-| `mwdialog_patch_inputs.json` | `note_patch_inputs`, after `fix_cell_winners` writes `mwdialog_check Cell Fixes.esp` | Patch file name -> the active plugins it was last built with; read by `keeps_deletions` under `--preserve-saves`. Written only after a successful write of Cell Fixes: in `--fix` / `--all` / `--full` (not with `--preserve-saves=strict`), and when a run without `--fix` rebuilds it because a mod in `mwdialog_doubled_deleted.txt` left the load order (`release_lost_doubles`). Never on `--dry-run`, or when `keeps_deletions` keeps the current build |
-| `mwdialog_generated_files.txt` | `--fix`, `--asset-check --fix` | Stand-ins put in Data Files (for `--remove-generated`) |
-| `generated\dummy\` | `--asset-check`, `--fix` | The game's own stand-in models (the Dwemer coin, an animation, the editor marker) copied out of `Morrowind.bsa` the first time one is needed: the folder is made only then. Never shipped, never in the game folder. `mwdialog_media.DUMMY_DIR` or the `MWDIALOG_DUMMY_DIR` environment variable chooses another folder; a caller that routes the tools' state keeps it there (MWManager: `outputs\dummy`). An old `dummy assets\` folder next to the script is left alone and no longer used |
-| `mwdialog_reduced_textures.txt` | `--asset-check --fix` | Textures reduced to 2048 (for `--restore-textures`) |
-| `mwdialog_unused_assets.txt` | `--asset-check --fix` | Unused files moved to `Off\<plugin>\unused assets\` and actor models with a crashing Bounding Box moved to `Off\<plugin>\broken\` (for `--restore-unused`; older paths are followed to where tidy migrated them) |
-| `mwdialog_longpaths.json` | `--fix`, `vortex_tidy` | Files moved to a short path (for `--longpaths-undo`) |
-| `mwdialog_short_meshes.txt` | `--fix` | Body part / armor / clothing models given a path of at most 31 characters |
-| `mwdialog_ignored_normal_maps.txt` | asset check | Normal maps models name that don't exist (`--fix` puts a flat stand-in in their place) |
-| `mwdialog_mip_exempt.txt` | you | Extra (or, with `!`, dropped) patterns for textures that need no mipmaps (`texture:`, `texture-name:`, `mesh:`, `mesh-name:`) |
-| `mwdialog_master_sizes.json`, `mwdialog_mastercheck_cache.json`, `mwdialog_mastercheck_facts.json` | master check | Original header sizes and cached master analysis |
-| `mwdialog_object_cache.json`, asset cache | scans | Per-plugin and per-file caches, keyed by content |
-| `mwdialog_scriptfix_report.txt` | `--scriptfix`, `--fix` | Scripts rewritten or left alone, and why |
-| `mwdialog_report.txt` | `mwdialog_check.bat` (no arguments) | The last scan's report |
-| `mwdialog_fixes.log` (`--fix-log`) | `--fix` and other writing steps | Dated record of every fix; trimmed to 20 MB, older runs moved to `backups\fixes.archive.txt` |
-| `mwdialog_luafix.json` | you | luafix settings (see section 10) |
-| `mwdialog_luafix_known_bugs.txt`, `mwdialog_luafix_journal.jsonl` | `mwdialog_luafix` | KnownBugs fingerprints found; patch journal |
-| `vortex_tidy_dummy_sources.json` | `vortex_tidy` | The core game file picked as the dummy for each file type that can't be made in code; renewed when the plugins, `Morrowind.ini` or the core BSAs change; delete it to force a new pick |
-| `vortex_tidy_journal.jsonl`, `vortex_tidy_blacklist.txt` | `vortex_tidy` | Move journal; mods never touched. The blacklist file is created if missing (built-in patterns and `*Breezify*`) and an existing file is never overwritten. |
-| `vortex_tidy_mwse_version.txt` | `vortex_tidy` | `mwse-version.txt` as it was when tidy last re-applied the MWSE core patches; a different version makes `--apply` re-apply them. Delete it to force that. |
-| `vortex_paths.json` | any tool | The last Vortex staging/download folders that resolved (only ones Vortex's marker file vouches for) |
-| `plans\vortex_tidy_plan.txt`, `plans\mwdialog_luafix_plan.txt` | plan mode | The plans `--apply` enacts (`.prev.txt` after a refusal) |
+### Rules
 
-In the game: `Data Files\MWSE\config\` gets the suite's data files (section 13); `<plugin>.bugreport.txt` goes to `<mod folder>\bugreports\` (the plugin's Vortex mod folder), else `<game>\bugreports\`, from `--bug-reports`, `--fix` and `--asset-check`; asset originals go to `<mod folder>\Off\<plugin>\<path>`; `mge3\Conflict Tools Ghost Statics.toml` / `.ovr` for MGE XE.
+| ID | Finds | Action |
+| --- | --- | --- |
+| G1 | Event priority 10000 or more in absolute value | Compress to 9000-9999, order kept (`priorityMode` `keepOrder`), or 1000-1999 (`clamp`) |
+| G2 | Per-frame handler that only polls state | Run every `minInterval` (0.35 s) |
+| G2S | Per-frame handler that scans the world and shows nothing frame-critical | Run every `minInterval` |
+| G3 | Repeating timer under 0.35 s that only polls | Raise to 0.35 s |
+| G4 | One-shot handler that never unregisters | Unregister when done |
+| G5 | Per-frame costs: uncached lookups, file I/O, allocations, message boxes | Report |
+| G6 | `tes3.getReference` in a frequent handler or fast timer | Report |
+| G7 | `tes3.rayTest` every frame or in a frequent handler without limit | Report |
+| G8 | Same message box in a combat-event handler | Show at most once per `messageInterval` (10 s) |
+| A1-A8 | Nil-unsafe access: `ref.data`, keybind, lookup results, event fields, `.head`/`.hair`, cell `.region`, `e.target.mobile`, `.animationController` | Nil guard |
+| B1 | UI element used after `:destroy()` | Report |
+| C1 | Console command sent through `tes3.runLegacyScript` | Report |
+| D1 | `infoFilter` handler doing costly work before checking `e.passes` | Early return |
+| F1 | Log spam | Log shim |
+| F2 | Logger at DEBUG or TRACE | Set to INFO |
+| F3 | Boolean concatenated into log text | `tostring()` |
+| H1 | `event.register` inside a handler that runs again | `isRegistered` guard for named handlers; report for anonymous |
+| H2 | Repeating timer started again and never cancelled | Cancel old timer (medium) or report |
+| H3-H7 | Accidental globals, game data read at load, `require` cycles, message box in a loop, missing table field | Report |
+| I2, I3 | UI timer running through a save; config written in a save handler | Skip while saving; write after |
+| L1 | Link-walking or counting `while` loop with no limit | Cap at 10000 turns |
+| M1 | `enterFrame` handler with no UI work | Return in menu mode |
+| HK1 | Input handler that does world work without a menu check | Return in menu mode |
+| P1 | `ref.data` written on a non-actor without `ref.modified` | Report |
+| R1 | Timer callback holding an unguarded reference | Safe handle; return when gone |
+| S1 | `tes3.getSoundPlaying` on a non-player reference to decide a restart | Report (`mwsoundguard` caps it) |
+| T1 | Named timer callback with no `timer.register` | Report |
+| U1 | Per-frame `.text` write with the same value; list drawn all at once | Write only when changed; page at 100 rows |
+| V1 | Number before a vector in `*`, `+`, `-` | Move the number after the vector |
+| Y1 | Syntax LuaJIT always rejects: `(` on a later line, missing `,` | Move `(` up; add the comma |
 
-### Vortex folders
+### KnownBugs and reference-safety patches
 
-`mwdialog_paths.py` reads Vortex's staging folder (`settings###mods###installPath`) and download folder from Vortex's `state.v2` LevelDB database under `%APPDATA%\Vortex` (read directly, no Vortex needed), or from its settings backups. When those can't be read, it falls back to a folder that carries Vortex's marker file (`__vortex_staging_folder` / `__vortex_downloads_folder`): the one remembered in `generated\vortex_paths.json`, then Vortex's default location. `--vortex-dir` and `--vortex-downloads` (mwdialog_check) or `--staging` (vortex_tidy) override all of it; `--no-vortex` (mwdialog_check) skips the staging search. When Vortex is not installed at all (no `%APPDATA%\Vortex`) and no folder is given, mwdialog_check runs as `--no-vortex` and says so. Otherwise, when a folder that is needed can't be found, the error lists every place looked at, and the run ends with exit 2.
+KnownBugs are exact text replacements for a named third-party mod or MWSE core file. Each applies whole or not at all, and only where no general rule matched. Ranges in use: **KB1-KB4, KB6-KB17, KB19, KB23, KB29-KB50, KB52-KB54**. There is no KB18. KB5, KB28 and KB51 were retired because a rule now covers them.
+
+- KB1-KB4: Attend Me followers, UI Expansion dialogue cache, MWSE core `ExclusionsPage` crash and unbounded list (pages of 100).
+- KB6-KB17 and KB19: specific nil and logic bugs in OpenUI, Friends & Frens, Tamriel Data, Directional Sunrays, Robe'n'Hood, Nocturnal Moths, UI Expansion, Keg Drip and others.
+- KB23 and KB29-KB50: listed in `mwdialog_luafix_kb.py` (`WHAT` and `PARTS`). Main themes: missing globals, nil checks before cell and reference reads, handlers that register again every load, stacking timers, read-only item data, wrong event fields, NPC items on the player.
+- KB52: Tamriel Data `magic.lua` keeps stale references between saves in its invisibility pass.
+- KB53: Animated Dialogue 2.4.0 caches particle controller pointers across a freed object during dialogue.
+- KB54: Keep This does not refresh its tile icon when an item is marked or unmarked in the inventory.
+- KR1-KR3: reference-safety patches for AURA's fade timer and Attend Me's follow and recall timers. Applied by default; `skipKnown` leaves a named patch out.
+
+### Settings and log shim
+
+luafix reads its defaults, then `Data Files\MWSE\config\mwguard.json` (shared keys and its `luafix` section), then `generated\mwdialog_luafix.json`. Keys include `priorityLimit`, `priorityMode`, `priorityClampTo`, `minInterval`, `messageInterval`, `exemptMods`, `enabled`, `logSpamGuard`, `logShimWhenMwguard`, `skipKnown`, `skipRules` and the `log` table (`scope`, `perSecond` 25, `maxMB` 2, `keepOld` 1, `flushSeconds` 2, `lifecycleMax` 5, `keepPatterns`).
+
+The log shim (F1) wraps `print` and `mwse.log`. A mod's routine lines past its allowance go to `Data Files\MWSE\logs\<mod>.log`, which starts new each session (the last one is kept as `<mod>.old.log`). Errors and lifecycle lines still reach `MWSE.log`. The shim is version 8. Lua files are read as bytes, so CRLF line endings stay as the mod shipped them.
+
+---
+
+## 11. Load order, rules and --play
+
+`--sort` orders active plugins: masters first, then rules. The order is written to `generated\mwdialog_load_order.txt`, and plugin dates are set one day apart from 2000-01-01.
+
+- Rules come from `generated\mwdialog_check.rules.txt` (`[Order]`, `[NearStart]`, `[NearEnd]`, `[Exact]`), then `mlox\mlox_user.txt` and `mlox_base.txt` in the game folder. A rule that contradicts an earlier one is skipped. `--no-mlox-rules` uses only the tools file.
+- `--sort` writes a `[Context]` section into the rules file for patches. `mwdialog_cellorder.py` adds rules from dialogue cell filters. `--no-content-order` turns these off; `--no-add-masters` keeps only the order rule.
+- `compute_order`, `run_sort`, `content_rules`, `run_update_rules` live in `mwdialog_check.py`. `--update-rules` comments out contradicted mlox steps in a copy, with backups, and never edits your own file.
+- `--add-all-esp` turns on every plugin in Data Files except MGE XE grass plugins, merged-away plugins and plugins turned off by `--fix` or `--redundant`.
+- `--restore-dates` undoes the last sort's dates.
+- **Follow-ups**: when a sort changes which version of a record wins, and after `--auto-merge` or `--unmerge`, `--fix --multipatch` runs. `--no-follow-up` / `--no-follow-fix` skips it. `mwdialog_sortcheck.py` decides whether a swap matters. Inside `--full`, sorts carry `--no-follow-up`; when swapped plugins change the same record, the sort lists them and prints `--fix and --multipatch are deferred to the end of --full.`
+
+**`--play`** starts `Morrowind.exe` directly, skipping the launcher, after any other steps, or alone:
+
+1. `check_masters_for_play`: every active plugin's masters must be active, present and loaded before it. Else refuse with exit 3 (`PLAY_REFUSED 3 masters`). `--play-anyway` starts it anyway.
+2. Sort snapshot check: a mod added or updated since `--sort` that would load among or after our patches is refused with exit 6 (`sort_needed`). `--play-anyway` starts it.
+3. `check_plugins_for_play`: plugins added, removed or resized since our patches were built refuse with exit 5 (`plugins_changed`). In a console it asks `[y/N]`. `--play-anyway` starts it.
+4. Hash check (`mwdialog_hashes.py`): core `.esm`/`.bsa` files and our patches must match `mwdialog_play_hashes.json`. Else refuse with exit 4 (`hash_check`). `--play-force` starts anyway; `--rebaseline-hashes` accepts the current files.
+5. Write `Morrowind.ini`'s `[Game Files]` from the list, then deploy `lua tools\` into Data Files (`deploy_lua_tools` in `mwdialog_paths.py`), with backups. Files an earlier deploy made for items no longer in `lua tools\` are removed, backed up and listed; `mwdialog_paths.py --undo-lua-prune` puts them back.
+6. Start the game with `SteamAppId` set (`--steam-appid`, `--exe`).
+
+`--capture-logs` with `--play` starts a hidden watcher. It copies and scrubs `MWSE.log`, logs, `Warnings.txt`, `Morrowind.ini` and crash events into `reports\log-captures\<date-time>\` when the game exits. Folder names end in `-crash` on a crash. The newest 20 captures are kept.
+
+`mwdialog_check` also reads `--plugins`, `--ini`, `--openmw-cfg` (never writes the ini; skips ScriptFix and suite data), `--only`, `--encoding`, `--csv`, `--min-severity` and the Vortex options (`--vortex-dir`, `--staging`, `--no-vortex`, `--vortex-downloads`, `--downloads`, `--no-archive-lookup`).
+
+---
+
+## 12. State, backups and undo
+
+- **Plan then apply**: `vortex_tidy` and `mwdialog_luafix` write a plan first and apply it only when a fresh plan matches.
+- **Backups**: plugin changes keep a `.bak` beside the original. Tidy and luafix keep originals under `backups\tidy\<run>\` and `backups\luafix\<run>\`. Journals are `generated\vortex_tidy_journal.jsonl` and `generated\mwdialog_luafix_journal.jsonl`.
+- **Run lock**: `mwdialog_paths.py` takes `mwdialog.lock`. MWManager passes its lock token through `MWMANAGER_DELEGATED_LOCKS`.
+- **Undo switches**: `--undo-all` runs `--restore-all`, `--redundant-undo`, `--reenable`, `--remove-generated` and `--restore-textures`, then `vortex_tidy --undo` once per journaled apply. Others: `--restore`, `--unmerge`, `--scriptfix-undo`, `--clean-up` / `--clean-up-undo` (prunes old `.bak` files, journaled), `--longpaths-undo`, `--update-saves-undo`, `--undo-lua-prune`.
+- **Start-of-run clean-ups**: each run drops added masters that are gone, turns back on a plugin whose winner is gone, and rebuilds Cell Fixes when a rival mod is gone.
+- **Logs and reports**: `mwdialog_fixes.log` records dated fixes and is trimmed at 20 MB into `backups\fixes.archive.txt`. `mwdialog_report.txt` holds the last scan report. `--full` trims progress lines, remembered-answer echoes and repeated detail blocks from the console only. `mwdialog_cell_conflicts.txt` holds the complete cell-conflict list and its resolutions by context or saved answers; each `--cell-conflicts` run overwrites it with no backup.
+
+---
+
+## 13. MWSE suite notes
+
+The suite is in `lua tools\MWSE\mods\mwsuite\` (163 Lua files, 22 modules) with `*-metadata.toml` files and `MWSE\config\mwguard.json`. `--play` deploys it to Data Files. The player guide is [MWSUITE-README.md](MWSUITE-README.md).
+
+- Large modules: `mwpluginpatches` (75 patch files, one per mod or feature), `mwconsole`, `mwcriminal`, `mwcompanions`.
+- Small modules: `mwcollide`, `mwfloatfix`, `mwstranded`, `mwperformers`, `mwinfoloop`, `mwdialogtrace`, `mwsaveguard`, `mwsoundguard`, `mwscriptfix`, `mwteleportguard`, `mwexitguard`, `mwguard`, `mwhangwatch`, `mwmouseguard`, `mwwarnsuppression`, `mwmanagermenu`, `mwquicktoggle`, `mwcustomclasspersistence`.
+- Patches hook other mods from outside. They do not edit the other mod's files.
+- Settings are under **Mod Config -> MW Conflict Tools**, one tab per module. The suite's own mods log to `Data Files\MWSE\logs\` and are listed in `ownmods.json`.
+
+### mwpluginpatches patch files
+
+A patch for a mod runs only when that mod is detected. A suite fix runs in any load order. Each file is `lua tools\MWSE\mods\mwsuite\mwpluginpatches\patches\<name>.lua`.
+
+| Patch | Works with | What it does |
+| --- | --- | --- |
+| `abotFishingRod` | Abot's Water Life | A fishing pole you get becomes Abot's fishing rod, the only item its fish react to (one rod at most). |
+| `affreshShippingLog` | AFFresh | Any book named Warehouse Shipping Log counts for Raflod's fetch-a-book quest. |
+| `aheadOfTheClassesEquip` | Ahead of the Classes | Starting gear. |
+| `aiVoicesConsole` | Voices of Vvardenfell | Hides its routine console lines. |
+| `alchemyChanceRefresh` | Visible Alchemy Success Chance | The shown success chance is refreshed when Alchemy, Intelligence or Luck changes while the Alchemy menu is open. |
+| `alchemySearch` | UI Expansion | The ingredient search matches all four effects. |
+| `animatedDialogueCamera` | Animated Dialogue | Blocked close-up camera in cramped rooms. |
+| `animatedDialogueGuard` | Animated Dialogue | Drops particle controllers and lights that left the scene, so a torch put away mid-greeting does not crash the game. |
+| `attendMeRays` | Attend Me | The command wheel shares one eye ray per frame. |
+| `attendMeRecruitLabel` | Attend Me | The recruit label refreshes every third frame. |
+| `autoStartup` | Morrowind Comes Alive, Ebonheart Underworks | Answers their startup questions. |
+| `bardicInstruments` | Bardic Inspiration | Which items count as musical instruments. |
+| `cleanTalesDazagh` | Clean Tales of Seyda Neen | den_dazagh is disabled out of sight once the russula quest is finished. |
+| `coastGuardContraband` | Seyda Neen Coast Guard | Bulk contraband turn-in. |
+| `commandHandOff` | Any (suite fix) | An actor a script took over while commanded is not sent back to where the command found it. |
+| `companionLevelerInnate` | Companion Leveler | Innate abilities and powers in its ability list. |
+| `contrabandIcon` | Buying Game | Items the merchant would report get a red mark while you barter. |
+| `diseasesRestoredStats` | Diseases Restored | A diseased creature's bonus is applied once. |
+| `emptyBarterHide` | Any (suite fix) | Hides Barter when the speaker has no barter gold and nothing to sell. |
+| `enchantingRealismSpells` | Enchanting Realism | No paralysis from enchanters. |
+| `essentialAttackerFilter` | Essential Indicators | The prophecy warning only for the player's own hits. |
+| `etheralGhostsSolid` | Etheral Ghosts | A ghost turns solid at low health and when it dies. |
+| `fakeGoldCoin` | Quests for Clans and Vampire Legends | Fake gold coin fix. |
+| `friendsAndFrensLore` | Friends & Frens | Restores generic dialogue for converted vanilla NPCs. |
+| `g7ContainersLinkCache` | MWSE Containers Extended | Finds each linked container once. |
+| `gitdWindowLights` | Glow in the Dahrk | Interior window lights are kept to one per window. |
+| `graphicHerbalismRespawn` | Graphic Herbalism | Multi-day herb respawn delay. |
+| `hiddenRobeArmorParts` | Hidden Robe Armor | Hides every pauldron and bracer part under a robe. |
+| `hudCompanionMirror` | HUD Companion Health Bar | Its blacklist and mwcompanions' never-followers list are kept the same. |
+| `immersiveTravelAutosave` | Immersive Travel | The cannot-save-while-travelling message is hidden for autosaves only. |
+| `immersiveTravelBubble` | Immersive Travel | Safe trips: actors near the mount or hostile to you get Fight 0 until the trip ends. |
+| `immersiveTravelHours` | Immersive Travel | When the Travel service check refuses the speaker (any Service Refusal info), Take me to... gives the same refusal. |
+| `immersiveTravelPassengers` | Immersive Travel | Corpses are not picked as passengers. |
+| `intruderKeyholder` | Intruder | You are not a trespasser in a room while you carry a key to it. |
+| `jiubCliffRacers` | Friends & Frens | Every cliff racer kind counts for Jiub's hunt. |
+| `jiubDelay` | Friends & Frens | Jiub companion delayer. |
+| `jiubJoinedJournal` | Friends & Frens | Jiub's quest advances once he has joined. |
+| `keepThisSale` | Keep This | Marked items stay out of a barter offer. |
+| `kegDripCadence` | Keg Drip | Refreshes every 3 seconds instead of every second. |
+| `killMertaFix` | Guild of Vampire Hunters | The rumor stage of Kill Merta does not finish the quest. |
+| `koCompanionBars` | Seph's Enemy Bars, HUD Companion Health Bar | A knocked-out companion's bar shows 1 health. |
+| `lostHeirDelay` | The Lost Heir | Delayer: people and creatures wait until Mehra Milo vanishes. |
+| `ltbdRebuiltCells` | Let There Be Darkness | Interiors Cell Fixes rebuilt keep their own lighting. |
+| `mabrDist` | Mabrigash Distribution | Startup pop-up suppression. |
+| `magicantMenuGuard` | Magican't | The fill-bar check pauses while a menu is open. |
+| `mapFastTravel` | Mechanics Remastered, Improved Global Map Markers | Map fast travel only to visited places, and from map icons. |
+| `mcaSitters` | Morrowind Comes Alive | Bar sitters keep their facing and seat; an NPC sitting on nothing is moved onto a free seat. |
+| `mwcaInterop` | Animated Containers Rewritten | MWCA interop stub. |
+| `npcBirthsignsContextGuard` | NPC Birthsigns | Script instance guard. |
+| `pandsfixes` | Privileges & Services | Guard and topic fixes. |
+| `partyAlchemyModuleBox` | Party Alchemy | Hides the Switched to module message. |
+| `personalEffects` | Personal Effects | Its Census and Excise scripts run in Lua. |
+| `plantLights` | Graphic Herbalism | A glowing plant group's light dims as you pick it. |
+| `potionDrinkSound` | Any (suite fix) | Drinking a potion plays a gulp. |
+| `qcvlSemperioHello` | Quests for Clans and Vampire Legends | Semperio says his Hello as soon as you are in range. |
+| `questTidy` | Any quest plugin (suite fix) | Topics and journal entries of finished or unfinishable quests are tidied. |
+| `quickLootScriptedCorpses` | More QuickLoot | No QuickLoot menu on an empty corpse whose script has an OnActivate block. |
+| `readBooksTake` | Book Worm | Read books go straight to the inventory. |
+| `robenHoodCompanions` | Robe-n-Hood | Leaves companions alone. |
+| `robenHoodHelmets` | Robe-n-Hood | Keeps given helmets. |
+| `ruinesRelicsJournal` | Ruins'n'Relics | The Old Journal is on Oris Palius instead of a pop-up. |
+| `scriptedItemStacks` | Any (suite fix) | Scripted items with no variables stack in the inventory. |
+| `shipyardsTombDoor` | Shipyards of Vvardenfell | Thelas tomb door. |
+| `shrineMenus` | Any (suite fix) | Shrine blessing boxes get a Cancel button and spell tooltips. |
+| `ssqnIcons` | Skyrim Style Quest Notifications | Missing icons. |
+| `stAlchemyMossWebs` | ST Alchemy | Hanging moss and spider webs always become ingredients. |
+| `storeEntranceChimesExit` | Store Entrance Chimes | Leaving a chimed shop rings the chime once. |
+| `stuckCreatureGuard` | Any (suite fix) | A creature stuck in the ceiling or off the floor is moved to a clear spot. |
+| `textFixes` | Any plugin (suite fix) | Typo fixes from the typo list. |
+| `trainerLogUnlock` | Trainer Log | Auto-unlocks training topics. |
+| `transferUnequipGuard` | Any (suite fix) | Item transfers do not hand freed item data to unequip handlers (Static Set Bonus crash). |
+| `uiExpansionStatDamage` | UI Expansion | Tooltips list stat damage no active spell explains. |
+| `uiExpansionTopics` | UI Expansion | Topic colors wait until the topic list exists. |
+| `wtsMetadataLog` | Watch the Skies | Missing metadata is logged instead of stopping the mod. |
+| `ysmirShield` | YARR | Ysmir combat shield only while fighting. |
+
+---
+
+## 14. Files, exit codes and environment
+
+When the tools sit in `<game>\conflict-tools\`, records, caches, journals and reports live in `\generated\` inside that folder. If run from somewhere else, they live in the game folder.
+
+| Path | Written by | Holds |
+| --- | --- | --- |
+| `plans\vortex_tidy_plan.txt`, `plans\mwdialog_luafix_plan.txt` | tidy, luafix | Reviewed plans |
+| `generated\mwdialog_load_order.txt` | `--sort`, `--add-all-esp`, merges, turn-offs | Active plugins in load order |
+| `generated\mwdialog_check.rules.txt` | you; `--sort`, `--cell-conflicts` | Order rules |
+| `generated\mwdialog_loadorder_undo.txt` | `--sort` | Previous dates for `--restore-dates` |
+| `generated\mwdialog_added_masters.json` | `--sort` | Masters added to patches |
+| `generated\mwdialog_merged.txt`, `mwdialog_merge_rebuild.txt`, `mwdialog_merged_built.txt` | `--auto-merge`, `--redundant` | What each merge replaces; hashes |
+| `generated\mwdialog_merge_plan.txt`, `.json` | `--merge-plan` | Suggested merges |
+| `generated\mwdialog_disabled.txt` | `--fix`, `--cell-conflicts` | Plugins turned off (for `--reenable`) |
+| `generated\mwdialog_redundant.txt`, `mwdialog_unneeded.txt` | `--redundant`, `--full` | Redundancy choices; unneeded-plugin report |
+| `generated\mwdialog_conflict_answers.json`, `mwdialog_new_conflicts.txt` | `--cell-conflicts` | Saved answers; unanswered pairs |
+| `generated\mwdialog_check.conflict.blacklist.txt`, `mwdialog_incompatible_losers.txt` | `--cell-conflicts` | Always-loses list; incompatible losers |
+| `generated\mwdialog_auto-merge.blacklist.txt`, `companion_copies.txt` | created if missing; you edit | Never-merge list; copy/voice rules |
+| `generated\mwdialog_cell_winners.txt`, `mwdialog_cell_fixes.txt`, `mwdialog_doubled_deleted.txt`, `mwdialog_door_owners.txt`, `mwdialog_copies_removed.txt`, `mwdialog_cell_conflicts.txt` | `--cell-conflicts`, `--fix` | Cell Fixes decisions and reports; full cell-conflict list and answers (fresh each run) |
+| `generated\mwdialog_pathgrid_fixes.txt`, `mwdialog_pathgrid_cache.json` | `--fix` | Pathgrid repairs and cache |
+| `generated\mwdialog_play_hashes.json` | `--play`, patch writers, `--rebaseline-hashes` | SHA-256 of core files and our patches |
+| `generated\mwdialog_patch_inputs.json` | `--fix` | Plugins each patch was built with |
+| `generated\mwdialog_generated_files.txt`, `generated\dummy\` | `--fix`, `--asset-check` | Stand-ins put in Data Files; core dummy sources |
+| `generated\mwdialog_reduced_textures.txt`, `mwdialog_unused_assets.txt`, `mwdialog_longpaths.json`, `mwdialog_short_meshes.txt`, `mwdialog_ignored_normal_maps.txt` | `--fix`, `--asset-check` | Asset repair records |
+| `generated\mwdialog_mip_exempt.txt` | you | Exemptions from mipmap checks |
+| `generated\mwdialog_master_sizes.json`, `mwdialog_mastercheck_*.json` | master check | Original sizes and cached analysis |
+| `generated\mwdialog_object_cache.json`, asset cache | scans | Caches keyed by content |
+| `generated\mwdialog_scriptfix_report.txt` | `--scriptfix`, `--fix` | Scripts changed or left, and why |
+| `generated\mwdialog_report.txt` | `mwdialog_check.bat` | Last scan report |
+| `generated\mwdialog_fixes.log` | writing steps | Dated fix record |
+| `generated\mwdialog_fix_answers.json`, `mwdialog_luafix.json` | fixes; you | Saved keep answers; luafix settings |
+| `generated\mwdialog_luafix_known_bugs.txt`, `mwdialog_luafix_journal.jsonl`, `vortex_tidy_journal.jsonl` | luafix, tidy | KnownBugs report; undo journals |
+| `generated\mwdialog_lua_manifest.json`, `vortex_paths.json` | `--play`; path lookup | Deployed Lua hashes; last Vortex folders |
+| `generated\mwdialog_cleanup_journal.jsonl`, `mwdialog_ascii_journal.jsonl` | `--clean-up`; ASCII renames | Undo records |
+| `Data Files\MWSE\config\mw*_data.json`, `mwpluginpatches_rebuilt.json` | `--cell-conflicts`, `--fix`, `--scriptfix` | Data for the in-game suite |
+| `Data Files\MWSE\config\mwguard.json`, `mwsoundguard_data.json` | you; `--fix` | Runtime settings; sound durations |
+| `Data Files\MWSE\logs\` | game and suite | Suite and mod logs |
 
 ### Exit codes
 
 | Tool | Code | Meaning |
-| :--- | :--- | :--- |
+| --- | --- | --- |
 | `mwdialog_check` | 0 | Done, no ERROR left |
-| `mwdialog_check` | 1 | Done, ERRORs reported; also a busy lock, and some steps with nothing to do |
-| `mwdialog_check` | 2 | Failed or refused (Vortex folder not found, bad rules entry, `--full` stopped, sound cache not written, `--play`'s game file missing...) |
-| `mwdialog_check` | 3 | `--play` refused because of masters |
-| `mwdialog_check` | 4 | `--play` refused: the hash check failed (`--play-force` starts anyway) |
-| `mwdialog_check` | 5 | `--play` refused: mods were added, removed or updated since our patches were built (`--fix`; `--play-anyway` starts anyway) |
-| `mwdialog_check` | 6 | `--play` refused: a mod updated or added since the last `--sort` would load among or after our patches (`--sort` first; `--play-anyway` starts anyway) |
-| `vortex_tidy` | 0 / 1 / 2 | Done / busy lock, nothing to undo, `--undo` refused (an original missing or altered, a file changed since) or items left in the journal, or actions left unapplied / no plan, plan mismatch, staging folder not found |
-| `mwdialog_luafix` | 0 / 1 / 2 | Done / busy lock or nothing to undo / no plan, plan mismatch, or no syntax checker for `--apply` |
-| `mwdialog_luafix --core-only` | 0 / 1 / 2 / 3 / 4 | Done (applied, already patched or no match) / busy lock / a file refused / partial match, nothing written / no such Morrowind folder |
-| `mwdialog_check.bat` | 9009 | Python 3 was not found |
-
-Inside `--full`, a step that ends with anything but 0 or 1 stops the run; `--play` after other steps starts the game only when they ended with 0 or 1.
+| | 1 | ERRORs reported; or lock held; or a step had nothing to do |
+| | 2 | Failed or refused (bad rules file, missing Vortex folders, `--full` stopped, and so on) |
+| | 3 | `--play` refused: a master is missing, off, or loads after its plugin |
+| | 4 | `--play` refused: hash check failed |
+| | 5 | `--play` refused: mods added, removed or updated since patches were built |
+| | 6 | `--play` refused: mod added or updated since `--sort` would load among or after our patches |
+| `vortex_tidy`, `mwdialog_luafix` | 0 | Done |
+| | 1 | Lock held; nothing to undo; an undo refused or left items; some actions not applied |
+| | 2 | No plan, plan mismatch, Vortex folder not found, or (luafix) no syntax checker |
+| `mwdialog_luafix --core-only` | 0-4 | Done; lock held; refused; partial; no such folder |
+| `mwdialog_check.bat` | 9009 | Python 3 not found |
 
 ### Environment variables
 
-| Variable | Used by | Meaning |
-| :--- | :--- | :--- |
-| `MWRECOMPILE` | `--scriptfix`, `--fix` | Path to `MWRecompile.exe` (after `--mwrecompile`) |
-| `APPDATA` | all | Where Vortex's settings are read from |
-| `MWDIALOG_PAUSE` | `mwdialog_check.py` | Set by `mwdialog_check.bat` when started from Explorer: wait for Enter at the end (only when the output is on screen, and not after starting the game) |
-| `MWMANAGER_DELEGATED_LOCKS` | all | MWManager's hand-off of its game lock to a tool it starts |
-| `SteamAppId`, `SteamGameId` | `--play` | Set (not read) for the started game |
-| `MW_SRC` | `tests\` | The folder of scripts the tests load (default: the repository) |
+| Name | Used for |
+| --- | --- |
+| `MWRECOMPILE` | Path to `MWRecompile.exe` |
+| `APPDATA` | Where Vortex settings are read |
+| `MWDIALOG_PAUSE` | Set by `.bat` from Explorer: wait for Enter at the end |
+| `MWMANAGER_DELEGATED_LOCKS` | Lock token passed by MWManager to child tools |
+| `MWDIALOG_CACHE_DIR`, `MWDIALOG_PLAY_HASHES_DIR`, `MWDIALOG_DUMMY_DIR`, `MWDIALOG_COMPANION_COPIES_DIR`, `MWDIALOG_OUR_AUTHORS` | Caller-chosen state folders and extra author names (MWManager) |
+| `TES3CONV` | Path to tes3conv for `tes3diff.py`; `off` skips lookup |
+| `MW_SRC` | Tests only: folder of scripts to test |
 
 ---
 
-## 15. Keeping a Game in Progress (`--preserve-saves`)
+## 15. Keeping a game in progress
 
-A saved game holds copies of some records and references, and values for script variables. Some fixes change exactly those, which can break a game in progress (an object that comes back beside the copy the save holds, a script variable the save has a value for, a reference moved between groups). `--preserve-saves` holds those fixes back and says what it held back.
+`--preserve-saves` means `basic`; `--preserve-saves=strict` adds more. The bare flag still treats a following path as Data Files.
 
-**Syntax.** `--preserve-saves` takes an optional value (`choices=("basic", "strict")`): the bare flag means `basic`; `--preserve-saves=strict` (or `--preserve-saves strict`) for the stricter level; not given, it is off. A bare `--preserve-saves` followed by anything other than `basic` or `strict` (including a Data Files path, or nothing) is rewritten to `--preserve-saves=basic` before argparse runs, so the path is parsed as the folder. The same applies when abbreviations are allowed and `--preserve-saves` is typed as a unique shorter prefix of itself. `preserve_saves()` reads this run's arguments, or the outermost run's, so it also holds inside every `--full` step (`run_full` passes it on to each step).
+A bare `--full` with `.ess` saves in `Saves` asks `[y/N]` first. `--yes` skips the question. With no console and no `--yes`, it refuses and changes nothing.
 
-A bare `--full` (not `--dry-run`, no `--preserve-saves`) that finds `.ess` saves in the game's `Saves` folder asks for `[y/N]` confirmation first, because it rewrites plugins and the load order. Mid-playthrough, use `--preserve-saves=strict`. `--yes` skips the question. With no console and no `--yes`, the run refuses with a nonzero exit and changes nothing.
+**`basic`**:
+- No topic renames.
+- ScriptFix is skipped (it adds script variables). `--scriptfix` alone exits 1.
+- Cell Fixes is not rebuilt in the one case where the new build would stop deleting an object the current build deletes while all its plugins are still active.
+- An old Performers patch is not set aside.
+- Cell Fixes is still rebuilt otherwise, so new objects can be deleted (doubled objects, objects in the sky) or gain owners.
 
-### `basic` (the bare flag)
+**`strict`** adds:
+- Active plugins stay as they are. `--unmerge` and `--reenable` are refused (exit 2). `--auto-merge` keeps the merge. `--fix` doubled check and `--redundant` only report.
+- No start-of-run re-enables or Cell Fixes rebuild from `release_lost_winners` / `release_lost_doubles`.
+- Cell Fixes is not rebuilt at all; `mwdialog_patch_inputs.json` is not written.
+- `--clean` leaves CELL records alone; `fix_cell_layouts` deletes no moved references.
+- `fix_ref_groups` does not move references between persistent and temporary groups.
+- `--full` skips unmerge, re-enable and the redundant step.
 
-- **Topic renames** (`apply_plan`): nameless topics keep no name; a rename would move their responses to another topic.
-- **ScriptFix** (`--scriptfix`, and inside `--fix`): not built, since it adds script variables a saved game holds values for. `--scriptfix` on its own exits 1; `--fix` prints "Script-fix patch: not rebuilt". `--scriptfix-undo` and `--scriptfix-report` still work.
-- **Cell Fixes** (`keeps_deletions`): a rebuild of `mwdialog_check Cell Fixes.esp`, or its removal when no rebuilt interior is chosen any more, is skipped when the new build would no longer delete an object the current build deletes while every plugin it was built on is still active (the object would come back beside the copy the save has). "Built on" is the active plugins recorded in `mwdialog_patch_inputs.json` (else the patch's masters). When one of them is gone, the rebuild goes ahead (keeping the old build would leave a missing master, or delete an object whose other copy went with that plugin). This also covers the start-of-run rebuild by `release_lost_doubles`.
-- **Old Performers patch**: an earlier version's `mwdialog_check Performers Patch.esp` is not set aside.
-- **Still done in `basic`:** Cell Fixes is rebuilt (only the case above is held back), so a new build can delete
-  more objects mid-playthrough: objects left hanging in the sky, doubled objects. It can also give owners to
-  things a mod added with none, and put together objects one mod moved and another replaced. A save made
-  before keeps its own copies of objects it has already loaded. Only `strict` leaves Cell Fixes as it is.
-
-### `strict` (everything in `basic`, and)
-
-- **Active plugins stay as they are:** `--unmerge` and `--reenable` are refused (exit 2); `--auto-merge` keeps the merge as it is (exit 0); `--fix`'s doubled-plugin step and `--redundant` / `--redundant-auto` report only; in `--cell-conflicts`, an incompatible pair, or a remembered answer that turns a plugin off, is left as it is and reported, turn-off choices are not offered, and incompatible plugins left active are not an ERROR; incompatible moved-land plugins (`run_cell_conflicts`) are only a warning.
-- **Start-of-run clean-ups:** `release_lost_winners` (turning back on a plugin turned off in favour of one that is gone) and `release_lost_doubles` (rebuilding Cell Fixes when a doubled object's rival is gone) don't run.
-- **Cell Fixes is not rebuilt at all** (`fix_cell_winners` is skipped in `--fix`), so `mwdialog_patch_inputs.json` is not written either.
-- **Reference clean-ups:** `--clean` leaves CELL records alone (no duplicate object instances or junk cells removed; the rest of `--clean` still runs), and `fix_cell_layouts` deletes no misplaced duplicate reference (late scales are still moved).
-- **Persistence flips:** `fix_ref_groups` doesn't move references between a master's persistent and temporary groups.
-- **`--full`:** no "undo the auto-merge", no "turn back on what earlier runs turned off" and no redundant step; the other steps run with `strict`, so the auto-merge step keeps the merge.
-
-Not affected at either level: the report itself, the ESM patch and in-place `.esp` fixes, the Multipatch, `--sort`, the asset check, and the other start-of-run checks (added masters that are gone, `release_redundant`).
-
-`--preserve-saves` keeps fixes from changing what saves hold. To change the saves to fit the fixes instead, see section 16.
+Report, ESM fixes, in-place `.esp` fixes, Multipatch, `--sort` and asset checks are not held back at either level.
 
 ---
 
-## 16. Bringing Saves Up to Date (`--update-saves`)
+## 16. Bringing saves up to date
 
-`--preserve-saves` holds fixes back; `--update-saves [N|all]` (`mwdialog_saves.update_saves`) goes the other way and rewrites saved games to fit the load order as it is now. It reads the N newest `.ess` files in `Saves` (default 15, or `all`), compares each with the load order, reports, and repairs what it can prove. A `--full` that finds saves ends with a line recommending it.
+`--update-saves [N|all]` repairs recent saves after the load order changes. It uses the load order file (or `Morrowind.ini` if there is none). It refuses while Morrowind runs, and refuses when a listed plugin is missing from Data Files. On an install the tools never managed, run it with `--dry-run` first.
 
-**Load order.** The plugins are the ones `generated\mwdialog_load_order.txt` switches on (`game_order_for_saves` in `mwdialog_loadorder.py`; Morrowind.ini's `[Game Files]` is only written from that file at `--play` or when a run changes the order, so outside a run it can be cut off or stale; the ini's list is read only when there is no load order file, and one line says when the two differ), in the order the game loads them: masters first, then by file date (`sort_vanilla`; plugins with the same date by name, which is not verified against the engine). A list in another order than the dates is reported and the date order used. A listed plugin not in Data Files (a mod manager's virtual folder, or a removed mod still switched on) is refused (exit 2): its scripts and objects would look gone. On an install these tools never managed, start with `--dry-run`. The tools' own records (merges, plugins turned off, doubled plugins) only add the reason a plugin is gone to the report; a missing record reads as empty. So it works on any load order, even one these tools never managed; there, a healthy save reports nothing to repair. A cut-off plugin list (Morrowind.ini's section limit) is refused (exit 2) instead of re-sorted, and so is a missing, unreadable or empty list: the tools' own order is not the game's. Plugin names are written in `--encoding`.
+Repairs:
+- **Header**: the save's plugin list is written in the current order with current sizes. Gone plugins are removed. Renamed patches (MWSoundFix to MWScriptFix) are renamed. An order difference alone makes the game reload every plugin.
+- **References**: reference keys are remapped to new plugin positions. Changes to removed plugins, to references Cell Fixes now deletes, and to objects no loaded plugin defines are dropped.
+- **Scripts**: scripts no loaded plugin defines are removed. Saved locals of scripts that `--scriptfix` rewrote are padded with zeros.
+- **Objects**: saved states of removed objects, and made objects whose mesh is gone, are dropped.
 
-**Repairs** (`repair`):
+Not repaired yet (reported): references inside merged plugins, other scripts whose locals changed, renamed IDs and topics.
 
-- **Header:** the save's plugin list is rewritten in the current load order, with current sizes; plugins no longer loaded are taken out, and renamed patches (`MWSoundFix` to `MWScriptFix`) renamed. A list that differs from the load order, even only in order, makes the game reload every plugin to load the save.
-- **References:** every reference key (`FRMR`, 4 bytes up to plugin 255, 8 bytes past it; `MVRF` for moved references) is remapped to the new plugin positions. Changes to references of plugins that are gone, references `Cell Fixes` now deletes, and references to objects no loaded plugin defines are dropped.
-- **Scripts:** running scripts and script variables of scripts no loaded plugin defines are taken out; the saved locals of scripts `--scriptfix` rewrote are padded with zeros (only those: `MWSE\config\mwscriptfix_data.json` says which).
-- **Objects:** saved states (`NPCC`, `CREC`, `CNTC`) of objects that are gone are dropped, and objects the game made whose mesh is gone (checked in loose files and the active archives); a made object an inventory holds is kept.
-
-Not updated yet (reported): merged plugins' references (dropped, not mapped to the merge: things moved, taken or killed in a merged plugin's cells are back as the plugin placed them), scripts whose locals changed other than by `--scriptfix`, renamed object IDs and topics.
-
-**Safety.** Refused while Morrowind runs (and when Windows can't say whether it does). Each original is zipped into `backups\saves\update-saves-<date>.zip` and checked before its save is replaced; the run's manifest (`.json` beside the zip) names each save before it is replaced, so a run stopped midway can still be undone. The new save is read back before it replaces the old one, and keeps its date. `--dry-run` only reports. `--update-saves-undo` puts back the saves of the last run, except those saved over since (their hash no longer matches the repaired one); a save the run never replaced is said to be so. Each undo undoes only the latest run not yet undone; run it again for the one before. Two runs in the same second get separate backups (`-2`). A save that couldn't be read or repaired makes the run exit 1, and a `.mwdtmp` left in `Saves` by a write that didn't finish is reported.
+Safety: each original save goes into `backups\saves\update-saves-<date>.zip` and is checked before its save is replaced. A repaired save is read back and keeps its date. `--update-saves-undo` puts back the last run's saves, except any saved over since.

@@ -155,5 +155,5 @@ def test_full_sort_says_fix_and_multipatch_run_once_at_the_end(tmp_path, monkeyp
     assert rc in (0, 1), out
     assert "1 pair(s) of plugins that change the same thing swapped places" in out
     assert "so --fix and --multipatch run" not in out
-    assert "--fix and the Multipatch run once, at the end of --full" in fold(out)
+    assert "--fix and --multipatch are deferred to the end of --full" in fold(out)
     assert "FOLLOW-UP: --fix --multipatch with the new load order" not in out

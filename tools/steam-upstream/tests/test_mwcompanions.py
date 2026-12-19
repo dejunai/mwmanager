@@ -310,16 +310,13 @@ tick()
 check(tes3.player.data.mwcompanionsKnown.jiub and tes3.player.data.mwcompanionsKnown.waits, "followers kept in the save")
 w.package = { type = tes3.aiPackage.wander }          -- told to wait
 party(j, near)
-local clock = 0
-os.clock = function() return clock end
 tick()
 check(not (tes3.player.data.mwcompanionsWaiting or {}).waits, "a moment off its package is not enough")
-clock = 11
-handlers.loaded()                                     -- another save: the 10 s start over
-tick()
-check(not (tes3.player.data.mwcompanionsWaiting or {}).waits, "a load doesn't carry the waiting timer over")
-clock = 22
-tick()
+for _, t in ipairs(timers) do t.cancelled = true end  -- MWSE cancels the timers on a load
+handlers.loaded()                                     -- another save: the sweep count starts over
+for _ = 1, 9 do tick() end
+check(not (tes3.player.data.mwcompanionsWaiting or {}).waits, "a load doesn't carry the sweep count over")
+tick()                                                -- the tenth sweep in a row
 check(tes3.player.data.mwcompanionsKnown.waits and tes3.player.data.mwcompanionsWaiting.waits,
     "one told to wait stays on the roster, marked waiting")
 w.reference.context.companion = 0                     -- dismissed, or a mod's script clears it
@@ -1096,11 +1093,7 @@ party(j, ko, w)
 tick()                                                  -- seen following: kept in the save
 w.package = { type = tes3.aiPackage.wander }            -- told to wait
 party(j, ko)
-local clock = 0
-os.clock = function() return clock end
-tick()
-clock = 11
-tick()
+for _ = 1, 10 do tick() end                              -- ten sweeps not following: marked waiting
 -- the player takes a door while Jiub is in a fight: he is not carried through, his cell unloads
 j.inCombat = true
 j.package = nil                                         -- the engine clears the package as the cell is taken down
@@ -1254,4 +1247,88 @@ check(not me.stopped, "and the player's own fight with it is not ended")
 skeleton.isDead = true
 handlers["timer:mwcompanions:recover"]({ timer = { data = t.p.data } })
 check(not j.reference.data.mwcompanionsCollapsed, "a dead one does not")
+""")
+
+
+WAIT_SETUP = r"""
+on("warp")
+local cave = { id = "cave", isInterior = true }
+local function waiting() return tes3.player.data.mwcompanionsWaiting or {} end
+local function mk(id)
+  return actor(id, { companion = 1, package = "follow", data = { mwcompanionsFollowed = true } })
+end
+local waits, unseen, torn, follows = mk("waits"), mk("unseen"), mk("torn"), mk("follows")
+party(waits, unseen, torn, follows)
+tick()                                                -- all seen following: on the roster
+check(tes3.player.data.mwcompanionsKnown.waits and tes3.player.data.mwcompanionsKnown.torn, "roster")
+waits.package = { type = tes3.aiPackage.wander }      -- told to wait
+torn.package = { type = tes3.aiPackage.wander }
+tick()                                                -- one sweep: seen not following once
+unseen.package = { type = tes3.aiPackage.wander }     -- told to wait after the last sweep
+check(not waiting().waits and not waiting().unseen, "not marked yet: far fewer than ten sweeps")
+"""
+
+
+def test_a_companion_told_to_wait_is_not_fetched_when_the_player_leaves_at_once():
+    run(WAIT_SETUP + r"""
+-- the player leaves for an interior; the cell goes: each mobile deactivates, then its reference has none
+tes3.player.cell = cave
+torn.aiPlanner = nil                                  -- an actor being taken down has no planner left to read
+for _, m in ipairs({ waits, unseen, torn, follows }) do
+  handlers.mobileDeactivated({ reference = m.reference, mobile = m })
+end
+check(waiting().waits, "told to wait and seen not following: marked as it is left behind")
+check(waiting().unseen, "told to wait since the last sweep: its package is read as it deactivates")
+check(waiting().torn, "no planner to read: the last sweep's reading counts")
+check(not waiting().follows, "one that was following is not marked")
+for _, m in ipairs({ waits, unseen, torn, follows }) do m.reference.mobile = nil end
+party()                                               -- nobody is in the player's cell
+positioned = {}
+tick(); tick()
+check(#positioned == 1 and positioned[1].reference == follows.reference, "only the follower is brought, " .. #positioned)
+check(waits.reference.cell.id == "Balmora" and unseen.reference.cell.id == "Balmora" and torn.reference.cell.id == "Balmora",
+  "the ones told to wait stay where they were")
+""")
+
+
+def test_cell_change_marks_a_waiter_that_deactivation_missed_and_following_clears_it():
+    run(WAIT_SETUP + r"""
+tes3.player.cell = cave
+waits.reference.mobile = nil                          -- gone with its cell, no deactivation seen
+torn.reference.mobile = nil
+handlers.cellChanged({ previousCell = { id = "Balmora" }, cell = cave })
+check(waiting().waits and waiting().torn, "seen not following and no longer loaded: marked on the cell change")
+check(not waiting().unseen and not waiting().follows, "the others are loaded, or were following")
+-- back in its cell, told to follow again: between packages nothing clears, a follow package does
+tes3.player.cell = waits.reference.cell
+waits.reference.mobile = waits
+waits.package = nil
+tick()
+check(waiting().waits, "no package yet is not positive evidence")
+tick()
+check(waits.package and waits.package.type == tes3.aiPackage.follow and not waiting().waits, "following again clears it")
+-- and it is marked again after another wait followed by a departure
+waits.package = { type = tes3.aiPackage.wander }
+tick()
+handlers.mobileDeactivated({ reference = waits.reference, mobile = waits })
+check(waiting().waits, "marked again")
+""")
+
+
+def test_waiting_count_is_sweeps_not_clock_time_and_menus_do_not_count():
+    run(r"""
+on("warp")
+os.clock = function() error("the waiting count must not read the clock") end
+local w = actor("waits", { companion = 1, package = "follow", data = { mwcompanionsFollowed = true } })
+party(w)
+tick()
+w.package = { type = tes3.aiPackage.wander }
+tes3.menuMode = function() return true end
+for _ = 1, 30 do tick() end
+check(not (tes3.player.data.mwcompanionsWaiting or {}).waits, "sweeps skipped in a menu are not counted")
+tes3.menuMode = function() return false end
+for _ = 1, 9 do tick() end
+check(not (tes3.player.data.mwcompanionsWaiting or {}).waits, "nine sweeps are not enough")
+tick()
+check(tes3.player.data.mwcompanionsWaiting.waits, "ten sweeps are")
 """)

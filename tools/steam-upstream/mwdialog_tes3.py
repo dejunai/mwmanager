@@ -8,6 +8,7 @@ import hashlib
 import contextlib
 import os
 import struct
+import tempfile
 from threading import Lock
 
 import mwdialog_staged as MS
@@ -204,47 +205,59 @@ def atomic_open(path, encoding="utf-8", errors="strict", newline=None):
 
 def safe_write_bytes(path, data, validate=None, keep_times=None):
     """Write `data` over `path` safely, keeping hard links (Vortex) intact:
-      1. the new contents go to <path>.mwdtmp first, flushed to disk, and are read back and checked
-         (validate(bytes) may raise to stop here, with the original untouched);
-      2. then they are copied over the existing file in place (same file, so its hard links stay) and
-         flushed; a brand-new file is simply moved into place.
-    If step 2 fails, the checked copy is left as <path>.mwdtmp and the error is raised.
+      1. the new contents go to a fresh, exclusively created temporary file next to `path` (tempfile.mkstemp:
+         unpredictable name, new file), are flushed to disk, and are read back and checked (validate(bytes) may
+         raise to stop here, with the original untouched);
+      2. then they are copied over the existing file in place (same file, so its hard links stay) and flushed;
+         a brand-new file is simply moved into place. A symbolic link or junction at `path` is refused (never
+         written through); a failed write removes the temporary file and leaves the original bytes.
     keep_times: an os.stat_result whose dates are put back afterwards (date-based load order).
     In a staged run (mwdialog_staged: tidy / luafix before deploy) a write into Data Files is refused, and a staged
     file is replaced by a new file instead (step 2 would write through a hard link into Data Files)."""
     data = bytes(data)
     MS.check_write(path)
-    tmp = path + ".mwdtmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    folder = os.path.dirname(os.path.abspath(os.fspath(path)))
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(os.fspath(path)) + ".", suffix=".mwdtmp", dir=folder)
     try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         with open(tmp, "rb") as f:
             back = f.read()
         if back != data:
             raise OSError(f"{tmp}: read back differently from what was written")
         if validate is not None:
             validate(back)
+        why = MS.link_target_problem(path)
+        if why:
+            raise OSError(f"{path}: refusing to write through a link ({why})")
+        forget_cached(path)
+        if not os.path.exists(path) or MS.must_replace(path):
+            os.replace(tmp, path)
+        else:
+            before = os.stat(path)
+            with open(path, "r+b") as f:         # in place: no truncation until the new bytes are written
+                st = os.fstat(f.fileno())
+                if before.st_ino and st.st_ino and (st.st_dev, st.st_ino) != (before.st_dev, before.st_ino):
+                    raise OSError(f"{path}: the file changed identity before the write")
+                if not os.path.samestat(os.stat(path), st):
+                    raise OSError(f"{path}: the file changed before the write")
+                f.write(data)
+                f.truncate()
+                f.flush()
+                os.fsync(f.fileno())
+        if os.path.exists(tmp):                 # in place: the temporary copy is done
+            os.remove(tmp)
+        forget_cached(path)
+        if keep_times is not None:
+            os.utime(path, ns=(keep_times.st_atime_ns, keep_times.st_mtime_ns))
     except BaseException:
         try:
             os.remove(tmp)
         except OSError:
             pass
         raise
-    forget_cached(path)
-    if not os.path.exists(path) or MS.must_replace(path):
-        os.replace(tmp, path)
-    else:
-        with open(path, "r+b") as f:             # in place: no truncation until the new bytes are written
-            f.write(data)
-            f.truncate()
-            f.flush()
-            os.fsync(f.fileno())
-        os.remove(tmp)
-    if keep_times is not None:
-        os.utime(path, ns=(keep_times.st_atime_ns, keep_times.st_mtime_ns))
-    forget_cached(path)
 
 
 def check_unchanged(seen, key, data):
@@ -255,6 +268,21 @@ def check_unchanged(seen, key, data):
 
 def content_id(data):
     return hashlib.sha1(data, usedforsecurity=False).hexdigest()
+
+
+def record_at(data, off, tag=None):
+    """(record tag, body) of the record at off in data. Raise FormatError if off and its record size do not fit
+    data, or if tag is given and the record there is another type: an offset kept from an earlier read of the
+    file gives a clean error when the file changed since."""
+    if off < 0 or off + 16 > len(data):
+        raise FormatError(f"record offset {off} does not fit the file ({len(data)} bytes)")
+    t = bytes(data[off:off + 4])
+    size = struct.unpack_from("<I", data, off + 4)[0]
+    if off + 16 + size > len(data):
+        raise FormatError(f"record {t!r} at offset {off} runs past the end of the file")
+    if tag is not None and t != tag:
+        raise FormatError(f"record at offset {off} is {t!r}, not {tag!r}: the file changed since it was read")
+    return t, data[off + 16:off + 16 + size]
 
 
 AFTER_PLUGIN_WRITE = []    # callables (path, data) run after each plugin write_plugin_bytes finishes (mwdialog_hashes)

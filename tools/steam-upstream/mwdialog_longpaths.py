@@ -218,6 +218,13 @@ def _lookup(pairs, key):
     return _lookup_key(pairs, key)[1]
 
 
+def deps(fx):
+    """Every old path key a record fix depends on (its 'longpath' field keeps only the first, for old callers)."""
+    if fx.get("longpaths"):
+        return list(fx["longpaths"])
+    return [fx["longpath"]] if fx.get("longpath") else []
+
+
 def retarget_plugin_bytes(data, pairs, m):
     """A plugin with every path field (PATH_FIELDS) that names an old path in `pairs` ({old key: new path
     under Data Files}) changed to the new one (any length: record sizes are rebuilt). Returns (bytes,
@@ -391,17 +398,18 @@ def check(world, m):
             idx, plugin, fields, deleted, oid = x
             if deleted or (not plugin.lower().endswith(m.FIXABLE_EXT) and x is not last_master):
                 continue
-            new, orig = {}, None
+            new, origs = {}, []
             for (sub, kind), v in fields.items():
                 ok, np_ = _lookup_key(pairs, ref_key(KIND_TOP.get(kind, "meshes"), v))
                 if np_:
                     new[sub] = under_top(np_)
-                    orig = orig or ok
+                    if ok not in origs:
+                        origs.append(ok)
                     by_orig.setdefault(ok, []).append(plugin)
             if new:
                 fixes += 1
                 world.item_fixes.append({"plugin": plugin, "tag": tag, "id": oid, "set": new, "npco": set(),
-                                         "longpath": orig,
+                                         "longpath": origs[0], "longpaths": origs,
                                          "msgs": [(f"names a path too long for Windows ({', '.join(new)})",
                                                    "now names " + ", ".join(new.values()))]})
     # loose models naming a moved texture: their texture names are rewritten
@@ -475,9 +483,9 @@ def apply(world, m, data_dir, log):
                 except OSError:
                     pass
             continue
-        esp = sorted({fx["plugin"] for fx in world.item_fixes if fx.get("longpath") == norm(p["orig"])
+        esp = sorted({fx["plugin"] for fx in world.item_fixes if norm(p["orig"]) in deps(fx)
                       and fx["plugin"].lower().endswith(m.FIXABLE_EXT)})
-        esm = sorted({fx["plugin"] for fx in world.item_fixes if fx.get("longpath") == norm(p["orig"])
+        esm = sorted({fx["plugin"] for fx in world.item_fixes if norm(p["orig"]) in deps(fx)
                       and not fx["plugin"].lower().endswith(m.FIXABLE_EXT)})
         rec.add({"orig": p["orig"], "short": p["short"], "files": moved,
                  "esp": [os.path.join(data_dir, e) for e in esp], "esm": esm, "nif": [], "when": when,

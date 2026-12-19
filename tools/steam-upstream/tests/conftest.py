@@ -135,7 +135,7 @@ def tes3conv():
         pytest.skip("tes3diff.py is a repository-only dev tool, not vendored here")
     t = _load("tes3diff")
     exe = t.find_tes3conv()
-    if exe is not None and os.name != "nt" and exe.lower().endswith(".exe"):
+    if exe is not None and os.name != "nt" and str(exe).lower().endswith(".exe"):
         exe = None                                   # the Windows build can't run here
     if exe is None:
         pytest.skip("tes3conv not found (optional: set TES3CONV, or see 'Developer Tools' in the README)")

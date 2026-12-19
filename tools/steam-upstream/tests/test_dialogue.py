@@ -506,3 +506,121 @@ def test_the_gate_counts_a_delete_the_writer_refuses_as_unresolved(tmp_path):
     plugins = [(n, str(tmp_path / n)) for n in ("Master.esm", "Mod.esp", "Later.esp")]
     rows = m._classify_errors(args, (r, w, plugins))[3]
     assert [route for i, route in rows if i[4] == issue] == [None]
+
+
+def _written_chain(entries):
+    """[(response id, previous id or None when deleted)] of the INFO records written, in file order."""
+    out = []
+    for _d, raw in entries:
+        if raw is None:
+            continue
+        subs = dict(m.iter_subs(raw[16:]))
+        out.append((m.cstr(subs["INAM"]), None if "DELE" in subs else m.cstr(subs.get("PNAM", b""))))
+    return out
+
+
+def test_chained_moves_never_link_to_a_deleted_response_and_save_the_target_first(tmp_path):
+    import mwdialog_multipatch as MP
+    # b.esp's 9 and 8 and c.esp's 7 (linked below 9, so the order is 9, 7, 8). A plan moving 9 below 7 and then 7
+    # below 8 makes the second move take away the response the first one was linked to
+    a = ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", text="Mine.")])
+    b = ("b.esp", [dial("proposal"), info("9", prev="1", text="Anyone's."), info("8", prev="9", text="Anyone's 2.")])
+    c = ("c.esp", [dial("proposal"), info("7", prev="9", text="Anyone's 3.")])
+    w, _r = load(tmp_path, a, b, c)
+    names = ["a.esp", "b.esp", "c.esp"]
+    # (the planner only moves a line below one it strictly covers, so it no longer plans this chain; the writer
+    # must still never produce a dangling link from any plan it is given)
+    assert w.hidden_moves == []
+    w.hidden_moves = [(w.topics["proposal"], [("9", "7"), ("7", "8")])]
+    entries = []
+    MP.hidden_line_moves(w, [(n, str(tmp_path / n)) for n in names], entries)
+    chain = _written_chain(entries)
+    deleted = {i for i, p in chain if p is None}
+    assert deleted == {"9", "7"}
+    copies = {MP.moved_id("proposal", "9"), MP.moved_id("proposal", "7")}
+    saved = []
+    for iid, prev in chain:
+        if prev is None:
+            continue
+        assert prev not in deleted, (iid, prev)                  # no previous link names a deleted response
+        assert prev not in copies or prev in saved, (iid, prev)                # a moved copy is saved before its follower
+        saved.append(iid)
+    # the order the planner meant is what the game ends with
+    world, report, _p = _patched_world(tmp_path, names, entries)
+    assert not issues(report, "which has been deleted")
+    got = world._merged_order(world.topics["proposal"])
+    assert got[0] == "1" and sorted(got) == sorted(["1", "8", MP.moved_id("proposal", "9"), MP.moved_id("proposal", "7")])
+
+
+def _beds(tmp_path):
+    a = ("a.esp", [dial("beds"), info("1", text="Rent it?", result="Set rent to 1")])
+    b = ("b.esp", [dial("beds"), info("2", text="Rent it?", result="Set rent to 2")])
+    return load(tmp_path, a, b)
+
+
+def test_two_mods_unconditional_lines_are_reported_but_never_moved(tmp_path):
+    """Equal filters: neither line is more specific, so moving one below the other would only reverse the load
+    order's winner. It stays reported (never shown), and nothing is planned."""
+    import mwdialog_multipatch as MP
+    w, r = _beds(tmp_path)
+    before = w._merged_order(w.topics["beds"])
+    assert before == ["2", "1"]                                     # b.esp's line (no previous) loads on top
+    assert [i[3] for i in issues(r, "never shown")] == ["1"]        # and hides a.esp's
+    assert w.hidden_moves == []
+    entries = []
+    assert MP.hidden_line_moves(w, [(n, str(tmp_path / n)) for n in ("a.esp", "b.esp")], entries) == []
+    assert entries == []
+
+
+def test_a_specific_line_below_a_fallback_still_moves_and_a_rebuild_changes_nothing(tmp_path):
+    import mwdialog_multipatch as MP
+    a = ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", text="Mine.")])
+    b = ("b.esp", [dial("proposal"), info("9", text="Anyone's.")])        # the fallback loads above Ulvil's line
+    w, _r = load(tmp_path, a, b)
+    names = ["a.esp", "b.esp"]
+    assert len(w.hidden_moves) == 1
+    entries = []
+    MP.hidden_line_moves(w, [(n, str(tmp_path / n)) for n in names], entries)
+    world, report, plugins = _patched_world(tmp_path, names, entries)
+    new = MP.moved_id("proposal", "9")
+    assert world._merged_order(world.topics["proposal"]) == ["1", new] and not issues(report, "never shown")
+    again = []
+    MP.hidden_line_moves(world, plugins, again)
+    assert world.hidden_moves == [] or [m.cstr(m.first_sub(r[16:], b"INAM")) for _d, r in again] == ["9", new]
+    # the second build from the same load order writes the same records as the first
+    assert [(d, r) for d, r in again] == [(d, r) for d, r in entries]
+
+
+def test_a_moved_copy_that_is_still_hidden_is_reported_under_the_multipatch(tmp_path):
+    """A copy the Multipatch saved is no longer skipped by the hidden-line report."""
+    import mwdialog_multipatch as MP
+    a = ("a.esp", [dial("beds"), info("1", text="One.")])
+    b = ("b.esp", [dial("beds"), info("2", prev="1", text="Two.")])
+    load(tmp_path, a, b)                                            # writes both plugins
+    entries = [(dial("beds"), info(MP.moved_id("beds", "2"), prev="1", text="Two moved."))]
+    world, report, _p = _patched_world(tmp_path, ["a.esp", "b.esp"], entries)
+    hidden = issues(report, "never shown")
+    assert any(i[1] == MP.MULTI_PATCH_NAME for i in hidden), report.issues
+
+
+def test_a_plugin_changed_after_the_scan_leaves_its_hidden_response_alone(tmp_path):
+    import mwdialog_multipatch as MP
+    a = ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", text="Mine."),
+                           info("2", prev="1", actor="ulvil", disp=50, text="Mine too.")])
+    b = ("b.esp", [dial("proposal"), info("9", text="Anyone's.")])
+    w, _r = load(tmp_path, a, b)
+    plugin(tmp_path / "b.esp", [], [dial("proposal"), info("9", text="Changed.")])   # rewritten after the scan
+    entries = []
+    assert MP.hidden_line_moves(w, [(n, str(tmp_path / n)) for n in ("a.esp", "b.esp")], entries) == []
+
+
+def test_a_response_offset_past_a_truncated_plugin_is_left_alone(tmp_path):
+    import mwdialog_multipatch as MP
+    a = ("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", text="Mine."),
+                           info("2", prev="1", actor="ulvil", disp=50, text="Mine too.")])
+    b = ("b.esp", [dial("proposal"), info("9", text="Anyone's.")])
+    w, _r = load(tmp_path, a, b)
+    w.file_sha.pop("b.esp", None)                    # pretend the scan did not record the hash
+    plugin(tmp_path / "b.esp", [], [dial("proposal")])   # the response at its old offset is gone
+    entries = []
+    assert MP.hidden_line_moves(w, [(n, str(tmp_path / n)) for n in ("a.esp", "b.esp")], entries) == []

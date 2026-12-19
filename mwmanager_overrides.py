@@ -1155,6 +1155,8 @@ def run_full(args):
         # The Multipatch is built once, after the auto-merge (which ignores this tool's patches): before it,
         # the old one is set aside and only clean + fix (+ the asset check) run on the unmerged order.
         ("set the old Multipatch aside (rebuilt after the auto-merge)", "multipatch_aside"),
+        # Conflict Tools 0.100.1: --full removes masters a plugin lists but never uses, before clean and fix
+        ("remove unused masters", ["--remove-unused-masters"]),
         ("clean and fix with the asset check (no Multipatch yet)", ["--clean", "--fix", "--asset-check"]),
         # the fixes can change the plugin list (a plugin turned back on or off): sort again, without the
         # follow-up (it would rebuild the patches, which the second half does)
@@ -1548,6 +1550,9 @@ def _main(argv=None):
     tc.add_argument("--clean", action="store_true",
                     help="clean .esp plugins like 'tes3cmd clean': duplicate object instances, redundant AMBI/WHGT, "
                          "records duplicated from masters, Evil GMSTs, junk cells")
+    tc.add_argument("--remove-unused-masters", action="store_true",
+                    help="remove masters a plugin header lists but nothing in the plugin uses (in place: .esp "
+                         "only, backed up first and journaled; --dry-run only lists them; --full always does this)")
     fx.add_argument("--no-voice-carry", action="store_true",
                     help="with --multipatch: don't put a voice add-on's lines (StartScript of a voice script) back "
                          "on responses a later mod re-saved without them, or on a copied companion's responses with "
@@ -1893,7 +1898,7 @@ def _main(argv=None):
                    args.update_saves_undo, args.unmerge is not None, args.cell_conflicts,
                    args.reenable is not None, args.remove_generated,
                    args.redundant, args.redundant_auto, args.redundant_undo is not None, args.restore_textures,
-                   args.update_rules)
+                   args.update_rules, args.remove_unused_masters)
         if not any(actions):                 # --play on its own: just start the game
             GAME_STARTED.append(True)
             return launch_game(args)
@@ -2011,7 +2016,7 @@ def _main(argv=None):
                 return rc
         if getattr(args, "sort_changed", False) and not args.no_follow_fix and not (args.fix and args.multipatch):
             args.fix = args.multipatch = True
-        if not (args.clean or args.fix or args.multipatch):
+        if not (args.clean or args.fix or args.multipatch or args.remove_unused_masters):
             return 0
         plugins, bsas, data_dirs = resolve(args, report)
         if (args.fix or args.patch_esm or args.multipatch) and not hasattr(args, "esm_patch_pos"):
@@ -2058,6 +2063,9 @@ def _main(argv=None):
         return 2
 
     only = {o.lower() for o in args.only} if args.only else None
+    if args.remove_unused_masters:
+        if run_remove_unused_masters(args, plugins, only) and not args.dry_run:
+            plugins, bsas, data_dirs = resolve(args, Report())
     if args.clean:
         run_clean(args, plugins, only)        # cleaned files are what the checks below see
 

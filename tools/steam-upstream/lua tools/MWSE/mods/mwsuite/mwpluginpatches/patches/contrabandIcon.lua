@@ -12,6 +12,7 @@ local this = {}
 local active = false
 
 this.ICON = "icons/ui_exp/ownership_indicator.dds"
+this.NAME = "mwpp_contraband"   -- the mark's element id: found again on the next tile update, never added twice
 this.COLOR = { 1.0, 0.2, 0.2 }
 
 --- Would offering this item to this merchant set off Buying Game's contraband crime? (as its onBarterOffer)
@@ -19,7 +20,11 @@ function this.reported(item, merchant, bg)
     if not (item and merchant and bg and bg.forbidden) then return false end
     if not bg.forbidden[item.id] then return false end
     local obj = merchant.object
-    if obj and obj.race and obj.race.id == "Khajiit" and item.id == "ingred_moon_sugar_01" then return false end
+    -- only an NPC has a race (a creature merchant has none)
+    if obj and obj.objectType == tes3.objectType.npc and obj.race and obj.race.id == "Khajiit"
+        and item.id == "ingred_moon_sugar_01" then
+        return false
+    end
     local base = obj and obj.baseObject
     if bg.smuggler and base and bg.smuggler[base.id] then return false end
     if merchant.alarm == 0 then return false end
@@ -27,11 +32,15 @@ function this.reported(item, merchant, bg)
 end
 
 function this.onItemTileUpdated(e)
+    -- our mark from an earlier update of this tile goes first: a tile is rebuilt in place, so the item may no longer
+    -- be contraband (or the barter may be over), and marks must not pile up
+    local old = e.element:findChild(this.NAME)
+    if old then old:destroy() end
     local merchant = tes3ui.getServiceActor()
     if not merchant or not tes3ui.findMenu("MenuBarter") then return end
     local ok, common = pcall(require, "buyingGame.common")
     if not (ok and type(common) == "table" and this.reported(e.item, merchant, common.config)) then return end
-    local icon = e.element:createImage({ path = this.ICON })
+    local icon = e.element:createImage({ id = this.NAME, path = this.ICON })
     icon.consumeMouseEvents = false
     icon.width = 16
     icon.height = 16

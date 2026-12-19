@@ -404,3 +404,95 @@ def test_a_second_run_still_counts_the_plugins_still_off_as_unneeded(tmp_path, m
     assert "Disabled as unneeded (0):" in text
     assert "Disabled as unneeded by an earlier run, still off (1):\n  Orph.esp" in text
     assert text.rstrip().endswith("1 mod disabled as unneeded")
+
+
+# --- an orphan used only by a plugin that may stay on is not turned off ---
+
+TD_BOXES = ("TD.esm", [cont(f"c{i}") for i in range(5)], [], "")
+
+
+def _torches_game(tmp_path):
+    """Torches.esp attaches script "darkscript" to five containers; Flames.esp (later) changes the same field of all
+    five, so Torches has no effect left (superseded, high confidence). Orph.esp adds only that script: it is
+    unused only if Torches goes."""
+    td = [("TD.esm", 0)]
+    return game(tmp_path, [TD_BOXES,
+                           ("Torches.esp", [cont(f"c{i}", scri="darkscript") for i in range(5)], td, ""),
+                           ("Flames.esp", [cont(f"c{i}", scri="otherscript") for i in range(5)], td, ""),
+                           ("Orph.esp", [scpt("darkscript")], [], "")])
+
+
+def test_an_orphan_records_the_redundant_plugins_that_use_it(tmp_path):
+    df, _p = _torches_game(tmp_path)
+    r = find(df, ["TD.esm", "Torches.esp", "Flames.esp", "Orph.esp"])
+    assert [e["plugin"] for e in r["superseded"]] == ["torches.esp"]
+    assert [(e["plugin"], e["pending"]) for e in r["orphan"]] == [("orph.esp", ["torches.esp"])]
+
+
+def _order_after(tmp_path, monkeypatch, answers, *flags):
+    asked = console(monkeypatch, answers)
+    run(tmp_path, "--redundant", *flags)
+    return asked, order(tmp_path)
+
+
+def test_answering_keep_keeps_the_orphan_only_that_plugin_uses(tmp_path, monkeypatch, capsys):
+    _torches_game(tmp_path)
+    asked, got = _order_after(tmp_path, monkeypatch, ["k"])
+    assert len(asked) == 1 and "Torches.esp" in str(asked[0])
+    assert got == ["TD.esm", "Torches.esp", "Flames.esp", "Orph.esp"]
+    assert "records it adds are used by Torches.esp, which stays on" in fold(capsys.readouterr().out)
+
+
+def test_answering_turn_off_takes_the_orphan_with_it(tmp_path, monkeypatch):
+    _torches_game(tmp_path)
+    _asked, got = _order_after(tmp_path, monkeypatch, ["o"])
+    assert got == ["TD.esm", "Flames.esp"]
+
+
+def test_a_report_only_run_turns_nothing_off(tmp_path, monkeypatch):
+    _torches_game(tmp_path)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    run(tmp_path, "--redundant", "--no-interactive")
+    assert order(tmp_path) == ["TD.esm", "Torches.esp", "Flames.esp", "Orph.esp"]
+
+
+def test_the_auto_run_turns_both_off(tmp_path, monkeypatch):
+    _torches_game(tmp_path)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+    run(tmp_path, "--redundant-auto", "--no-interactive")
+    assert order(tmp_path) == ["TD.esm", "Flames.esp"]
+
+
+def test_stopping_the_questions_keeps_the_orphan_too(tmp_path, monkeypatch):
+    _torches_game(tmp_path)
+    _asked, got = _order_after(tmp_path, monkeypatch, ["q"])
+    assert got == ["TD.esm", "Torches.esp", "Flames.esp", "Orph.esp"]
+
+
+def test_a_remembered_keep_both_plugin_stays_a_version_and_a_user(tmp_path):
+    df, _p = game(tmp_path, [BASE, ("Small.esp", [misc("a", 7)], MW, ""), ("Big.esp", [misc("a", 7), misc("b", 9)], MW, "")])
+    names = ["Morrowind.esm", "Small.esp", "Big.esp"]
+    assert [e["plugin"] for e in find(df, names)["exact"]] == ["small.esp"]
+    r = find(df, names, keep_both={frozenset(("small.esp", "big.esp"))})
+    assert r["exact"] == [] and r["covered"] == []
+
+
+# --- JSON data of a Lua mod: a byte order mark is fine, keys are not ids ---
+
+def test_a_json_file_with_a_byte_order_mark_still_protects_its_ids(tmp_path, monkeypatch):
+    spec = [BASE, ANCHOR, ("Token.esp", [misc("quest_token", 1)], MW, "")]
+    assert _cli_keeps(tmp_path, monkeypatch, spec, "Token.esp",
+                      files={"services/boats.json": '\ufeff{"mount": ["Quest_Token"]}'})
+
+
+def test_a_json_key_is_not_a_record_id_but_a_value_and_the_file_name_are(tmp_path):
+    df = tmp_path / "Data Files"
+    for rel, text in (("MWSE/mods/m/a.json", '{"quest_key": 1, "list": [{"deep_key": "Value_Id"}]}'),
+                      ("MWSE/mods/m/file_name_id.json", "[1, 2]"),
+                      ("MWSE/mods/m/broken.json", '{"x": ')):
+        f = df / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text, encoding="utf-8")
+    _names, ids = m.lua_mentions(str(df))
+    assert {"value_id", "file_name_id", "broken"} <= ids
+    assert not ({"quest_key", "deep_key", "list", "x"} & ids)

@@ -3,6 +3,7 @@ renumbering references, leveled-list and object merging, and what a plugin defin
 """
 from collections import Counter, defaultdict
 import os
+import re
 import struct
 import sys
 
@@ -313,6 +314,14 @@ def split_cell(body, off=0):
     return head, pers, nam0, temp
 
 
+def cell_head(body, off=0):
+    """A CELL's settings (the subrecords before its references): {name: first value}."""
+    hd = {}
+    for n, d in split_cell(body, off)[0]:
+        hd.setdefault(n, bytes(d))
+    return hd
+
+
 def block_key(block, masters_l, own):
     """(owner file, reference index) of a reference block, or None for a moved reference."""
     if block[0][0] != "FRMR" or len(block[0][1]) < 4:
@@ -348,10 +357,8 @@ def index_masters(needs, lookup):
             if rid in want_recs:
                 r[rid] = (digest(body), flags)
             if tag == "CELL" and rid[1] in want_cells:
-                head, pers, _nam0, temp = split_cell(body, off)
-                hd = {}
-                for n, d in head:
-                    hd.setdefault(n, bytes(d))
+                _head, pers, _nam0, temp = split_cell(body, off)
+                hd = cell_head(body, off)
                 refs = {}
                 for b in pers + temp:
                     bk = block_key(b, mmasters, m)
@@ -426,11 +433,85 @@ def clean_cell(body, off, masters_l, own, infos, persistent):
     return b"".join(pack_sub(n, d) for n, d in out), what
 
 
+def cell_owner_keys(tag, body):
+    """The cell keys (cell_key form) a LAND or PGRD record belongs to, for keeping an empty CELL record
+    that carries landscape or a pathgrid: LAND's INTV grid; PGRD's DATA grid and NAME (interior cell)."""
+    out = set()
+    if tag == "LAND":
+        iv = first_sub(body, b"INTV")
+        if iv is not None and len(iv) >= 8:
+            out.add(("e",) + struct.unpack_from("<ii", iv))
+    elif tag == "PGRD":
+        d = first_sub(body, b"DATA")
+        if d is not None and len(d) >= 8:
+            out.add(("e",) + struct.unpack_from("<ii", d))
+        nm = first_sub(body, b"NAME")
+        if nm is not None and cstr(nm):
+            out.add(("i", cstr(nm).lower()))
+    return out
+
+
+def empty_cell(body, off=0):
+    """True when a CELL body holds no references at all (no persistent or temporary blocks, and no NAM0
+    count): the TESTool 'empty cell' check."""
+    _head, pers, nam0, temp = split_cell(body, off)
+    if pers or temp:
+        return False
+    return nam0 is None or len(nam0) < 4 or struct.unpack_from("<I", nam0)[0] == 0
+
+
 SPEAKER_SUBS = {"ONAM": "speaker", "RNAM": "race", "CNAM": "class", "FNAM": "faction", "ANAM": "cell",
                 "DNAM": "PC faction"}
 
 COND_KINDS = {"4": "journal", "5": "item", "6": "dead", "7": "not id", "8": "not faction", "9": "not class",
               "A": "not race", "B": "not cell"}
+
+
+SCRIPT_CELL_RE = re.compile(r'\b(GetPCCell|PositionCell|PlaceItemCell|AIFollowCell|AIEscortCell|CenterOnCell|COC)\b'
+                            r'[^"\n;]*"([^"\n]+)"', re.I)
+
+
+def script_cell_refs(text):
+    """(function, cell name) pairs from a script source that look a cell up by name."""
+    out = []
+    for line in text.splitlines():
+        code = line.split(";", 1)[0]
+        for mo in SCRIPT_CELL_RE.finditer(code):
+            cell = mo.group(2).strip()
+            if mo.group(1).lower() == "placeitemcell":     # PlaceItemCell "obj" "cell" ...
+                m2 = re.match(r'\s*,?\s*"([^"\n]+)"', code[mo.end():])
+                if not m2:
+                    continue
+                cell = m2.group(1).strip()
+            if cell:
+                out.append((mo.group(1), cell))
+    return out
+
+
+def plugin_cell_names_used(data):
+    """Lowercase cell names a plugin's dialogue or scripts look up by name: INFO cell filters (ANAM),
+    'not cell' conditions (SCVR 'B'), and script cell functions. A CELL record whose name one of these uses
+    is not junk: without it the game warns 'Cell not found', or a script stops with 'Unable to find cell id'."""
+    names = set()
+    for off, tag, _flags, body in iter_records(data):
+        if tag == "INFO":
+            for n, d in iter_subs(body, off):
+                if n == "ANAM":
+                    v = cstr(d).strip().lower()
+                    if v:
+                        names.add(v)
+                elif n == "SCVR":
+                    raw = d.decode(_T.ENC, MW_ERRORS)
+                    if len(raw) > 5 and raw[1] == "B":
+                        v = raw[5:].split("\0")[0].strip().lower()
+                        if v:
+                            names.add(v)
+        elif tag == "SCPT":
+            tx = first_sub(body, b"SCTX")
+            if tx:
+                for _func, cell in script_cell_refs(tx.decode(_T.ENC, MW_ERRORS)):
+                    names.add(cell.lower())
+    return names
 
 
 def plugin_references(data):

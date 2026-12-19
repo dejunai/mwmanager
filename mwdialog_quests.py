@@ -136,16 +136,21 @@ def quest_rules(infos, scripts):
     blob = "\x00".join(parts)
 
     def mentions(topic):
+        if not topic:                       # an empty topic name would never advance the search
+            return
         pat = re.compile(r"(?<![\w'])" + re.escape(topic) + r"(?![\w'])")
+        step = max(1, len(topic))
         i = blob.find(topic)
         while i >= 0:
             r = talk[bisect.bisect_right(starts, i) - 1]
             if r["topic"] != topic and pat.search(r["text"].lower()):
                 yield r
-            i = blob.find(topic, i + len(topic))
+            i = blob.find(topic, i + step)
 
     topics = {}
     for topic, lines in by_topic.items():
+        if not topic:                       # nameless topics get placeholder names elsewhere; not stale here
+            continue
         if len(plugins[topic]) != 1:
             continue
         quests = set().union(*(condition_quests(r["conds"]) for r in lines))

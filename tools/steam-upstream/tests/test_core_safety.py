@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from conftest import _load, ah, m, vt
+from conftest import _load, ah, fold, m, vt
 
 T = _load("mwdialog_tes3")
 LO = _load("mwdialog_loadorder")
@@ -214,3 +214,72 @@ def test_master_check_facts_are_kept_between_runs_and_dropped_when_a_plugin_chan
     assert len(calls) == 2
     saved = json.loads((tmp_path / MC.FACTS_FILE).read_text())
     assert len(saved["facts"]) == 1                                               # the old entry is gone
+
+
+# ---------------------------------------------------------------- inspection-report fixes
+CF = _load("mwdialog_cellfix")
+
+
+def test_record_at_checks_offset_tag_and_size():
+    good = b"CELL" + struct.pack("<III", 4, 0, 0) + b"DATA"
+    assert T.record_at(good, 0, b"CELL") == (b"CELL", b"DATA")
+    assert T.record_at(good, 0) == (b"CELL", b"DATA")
+    with pytest.raises(T.FormatError):
+        T.record_at(good, 0, b"LAND")                  # another record type at the same offset
+    with pytest.raises(T.FormatError):
+        T.record_at(good, len(good))                    # offset past the end
+    with pytest.raises(T.FormatError):
+        T.record_at(good[:-1], 0)                       # record runs past the end
+
+
+def test_cell_fixes_master_limit_is_255_and_names_the_plugins_left_out(capsys):
+    needed = {f"p{i}.esm" for i in range(1, 261)}
+    lookup = {f"p{i}.esm": os.path.join("Data Files", f"P{i}.esm") for i in range(1, 261)}
+    pos = {f"p{i}.esm": i for i in range(1, 261)}
+    masters = CF.patch_masters(needed, lookup, pos)
+    assert len(masters) == 255 and masters[0] == "P1.esm" and masters[-1] == "P255.esm"
+    out = fold(capsys.readouterr().out)
+    assert "masters (255)" in out
+    assert "left out: P256.esm, P257.esm, P258.esm, P259.esm, P260.esm" in out
+
+
+def test_a_broken_conflict_rules_file_is_reported_not_silently_ignored(tmp_path, monkeypatch, capsys):
+    rules = tmp_path / "rules.txt"
+    rules.write_text("[Order]\nA.esp\nB.esp\n", encoding="cp1252")
+
+    def boom(*_a, **_k):
+        raise ValueError("bad [Order] line")
+    monkeypatch.setattr(m, "parse_rules", boom)
+    assert CF.ordering_rules_or_warn(str(rules)) == []
+    err = capsys.readouterr().err
+    assert "WARNING" in err and "rules.txt" in err and "bad [Order] line" in err and "ignored" in err
+
+
+def test_cellfix_reread_warns_when_a_plugin_changed_since_the_scan(tmp_path, capsys):
+    p = tmp_path / "A.esp"
+    p.write_bytes(b"first")
+    assert CF._reread(str(p), "A.esp", {"a.esp": T.content_id(b"first")}, "fixes") == b"first"
+    assert CF._reread(str(p), "A.esp", {"a.esp": T.content_id(b"other")}, "fixes") is None
+    err = capsys.readouterr().err
+    assert "A.esp" in err and "changed since it was scanned" in err and "left out" in err
+
+
+def test_tes3conv_fixture_takes_a_path_result_on_posix(tmp_path, monkeypatch):
+    import conftest as C
+
+    class FakeTes3Diff:
+        @staticmethod
+        def find_tes3conv():
+            return tmp_path / "tes3conv.exe"
+
+        @staticmethod
+        def checked(*_a, **_k):
+            raise AssertionError("the Windows build must be skipped off Windows")
+
+    class Skipped(Exception):
+        pass
+    monkeypatch.setattr(C, "_load", lambda _name: FakeTes3Diff)
+    monkeypatch.setattr(C.os, "name", "posix")
+    monkeypatch.setattr(C.pytest, "skip", lambda *_a, **_k: (_ for _ in ()).throw(Skipped()))
+    with pytest.raises(Skipped):
+        C.tes3conv.__wrapped__()

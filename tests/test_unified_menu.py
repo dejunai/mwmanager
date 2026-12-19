@@ -39,7 +39,7 @@ class UnifiedMenu(unittest.TestCase):
         text = MENU.read_text("utf-8")
         block = text[text.index("local SUITE = {"):]
         block = block[:block.index("}")]
-        listed = sorted(re.findall(r'"([^"]+)"', block))
+        listed = sorted(n for n in re.findall(r'"([^"]+)"', block) if "/" not in n)   # "mod/2": a second page
         # A suite mod gets a tab when it registers its own MCM page (template:register or
         # mwse.registerModConfig). A mod the menu declares as "has no tab of its own: its
         # settings are in <host>'s ... menu" is still part of the suite: its settings file

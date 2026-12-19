@@ -210,8 +210,13 @@ def apply_item_fixes(path, plugin, fixes, log, backup=True, collect=None, seen=N
                 log.append((plugin, msg, action))
             if fx.get("delete_in_patch") and collect is not None:
                 # a master's record can't be dropped from the master: the patch deletes it instead
-                nm = first_sub(body, b"NAME") or b""
-                nb = pack_sub("NAME", nm) + pack_sub("DELE", b"\0\0\0\0")
+                if tag == "CELL":                      # the cell's own header finds it, then marks it deleted
+                    head, _p, _n0, _t = split_cell(body, off)
+                    nb = b"".join(pack_sub(n, d) for n, d in head if n in ("NAME", "DATA"))
+                    nb += pack_sub("DELE", b"\0\0\0\0")
+                else:
+                    nm = first_sub(body, b"NAME") or b""
+                    nb = pack_sub("NAME", nm) + pack_sub("DELE", b"\0\0\0\0")
                 collect.append(tag.encode("ascii") + struct.pack("<I", len(nb)) + data[off + 8:off + 16] + nb)
             continue
         nb = fix_item_body(body, fx)

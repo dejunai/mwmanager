@@ -1010,7 +1010,7 @@ def actor_box_check(world, A, data_dir, cache=None, ini_path=None, stat=os.stat,
                           read_try_archive_first(ini_path), stat)
     names = meshes.names()
     data_abs = os.path.normcase(os.path.abspath(data_dir)) + os.sep
-    found, fixes, seen = [], [], set()
+    found, fixes, seen, bsa_seen = [], [], set(), {}
     for base in sorted(users):
         who = users[base][0] + (f" (+{len(users[base]) - 1} more)" if len(users[base]) > 1 else "")
         for rel in (base, _x_twin(base)):
@@ -1040,16 +1040,23 @@ def actor_box_check(world, A, data_dir, cache=None, ini_path=None, stat=os.stat,
                 bsa, off, size = win[1]
                 try:
                     st = os.stat(bsa)
-                    key = "aboxb:" + os.path.basename(bsa).lower() + "|" + rel
+                    if off < 0 or size < 0 or off + size > st.st_size:
+                        continue
+                    # one archive range is parsed once, however many model names (aliases) point at it
+                    key = "aboxb:" + os.path.normcase(os.path.abspath(bsa)) + "|" + str(off) + "|" + str(size)
                     stamp = stamp_of(st)
-                    got = cache.get(key, stamp) if cache is not None else None
-                    if got is None:
-                        with open(bsa, "rb") as f:
-                            f.seek(off)
-                            b = nif_bounding_box(f.read(size))
-                        got = [list(b[0]), list(b[1])] if b else []
-                        if cache is not None:
-                            cache.put(key, stamp, got)
+                    if key in bsa_seen:
+                        got = bsa_seen[key]
+                    else:
+                        got = cache.get(key, stamp) if cache is not None else None
+                        if got is None:
+                            with open(bsa, "rb") as f:
+                                f.seek(off)
+                                b = nif_bounding_box(f.read(size))
+                            got = [list(b[0]), list(b[1])] if b else []
+                            if cache is not None:
+                                cache.put(key, stamp, got)
+                        bsa_seen[key] = got
                 except OSError:
                     continue
                 box = (tuple(got[0]), tuple(got[1])) if got else None
@@ -1179,6 +1186,10 @@ def _rgb555(v):
 _RGB555 = [_rgb555(v) for v in range(1 << 15)]
 
 
+TGA_MAX_EDGE = 16384                     # a TGA edge over this is refused before any expansion
+TGA_MAX_BYTES = 256 * 1024 * 1024        # decoded-image budget (bytes), including palette expansion
+
+
 def _tga_read(data):
     """(width, height, bytes per pixel, rows top to bottom) of an uncompressed or RLE TGA: true-colour (16/24/32-bit;
     16-bit comes back as 24-bit, its alpha bit dropped), or 8-bit with a 24/32-bit colour map (palette), expanded
@@ -1187,11 +1198,16 @@ def _tga_read(data):
     first, cmap_len, cmap_depth = struct.unpack_from("<HHB", data, 3)
     w, h = struct.unpack_from("<HH", data, 12)
     depth, desc = data[16], data[17]
+    if w <= 0 or h <= 0 or w > TGA_MAX_EDGE or h > TGA_MAX_EDGE:
+        raise ValueError(f"TGA dimensions {w}x{h} are out of range (max {TGA_MAX_EDGE} per edge)")
     paletted = kind in (1, 9) and cmap_type == 1 and depth == 8 and cmap_depth in (24, 32)
     short = kind in (2, 10) and not cmap_type and depth in (15, 16)      # 5-5-5 (+1 alpha bit): made 24-bit below
     if not paletted and not short and (cmap_type or kind not in (2, 10) or depth not in (24, 32)):
         raise ValueError(f"not a 16/24/32-bit true-colour or 8-bit palette TGA (type {kind}, {depth} bits)")
     bpp = (depth + 7) // 8
+    out_bpp = (cmap_depth // 8) if paletted else (3 if short else bpp)
+    if w * h * max(bpp, out_bpp) > TGA_MAX_BYTES:
+        raise ValueError(f"TGA {w}x{h} needs more than the {TGA_MAX_BYTES} byte image budget")
     pos = 18 + id_len                         # true colour: no colour map, its spec fields are junk if set
     palette = None
     if paletted:
@@ -1204,6 +1220,8 @@ def _tga_read(data):
     else:
         out = bytearray()
         while len(out) < need:
+            if pos >= len(data):
+                raise ValueError("truncated RLE TGA")
             head = data[pos]
             pos += 1
             count = (head & 0x7F) + 1
@@ -1217,7 +1235,15 @@ def _tga_read(data):
     if palette is not None:
         if pixels and (min(pixels) < first or max(pixels) - first >= len(palette)):
             raise ValueError("a pixel's colour index is outside the colour map")
-        pixels, bpp = b"".join(palette[i - first] for i in pixels), eb
+        ent = [bytes(eb) for _ in range(256)]
+        for i, col in enumerate(palette):
+            k = first + i
+            if 0 <= k < 256:
+                ent[k] = col.ljust(eb, b"\0")
+        expanded = bytearray(len(pixels) * eb)
+        for c in range(eb):                   # one translate per colour plane: no per-pixel Python loop
+            expanded[c::eb] = pixels.translate(bytes(ent[k][c] for k in range(256)))
+        pixels, bpp = bytes(expanded), eb
     if short:                                 # the alpha bit is dropped; 5 bits spread over 8
         pixels = b"".join(_RGB555[v & 0x7FFF] for v in struct.unpack(f"<{len(pixels) // 2}H", pixels))
         bpp = 3
@@ -1500,6 +1526,17 @@ def sound_job(top, info):
     return job
 
 
+def _pass_or_warn(report, label, run, empty):
+    """Run one optional asset pass. If it fails, keep the run going, but say so on stderr and in the report."""
+    try:
+        return run()
+    except Exception as e:
+        print(f"Asset health: {label} skipped ({e})", file=sys.stderr)
+        report.add("WARN", "Data Files", "", "",
+                   f"{label} did not run ({e}); the problems it would find are not in this report")
+        return empty
+
+
 def check(world, m):
     """Runs the checks for World `world` (module `m` = mwdialog_check). Stores world.asset_health (fix list)."""
     import builtins, time as _time
@@ -1611,15 +1648,11 @@ def check(world, m):
         if tf[0] != "dds":
             continue
         w, h, mips, hdr, block, bpp = tf[1]
-        need = hdr
-        lw, lh = w, h
-        for _ in range(mips):
-            need += m.dds_level_size(lw, lh, block, bpp)
-            lw, lh = max(1, lw // 2), max(1, lh // 2)
-        if size < need:
-            r.add("ERROR", "Data Files", "", "", f"{rel}: truncated ({size} of {need} bytes); can crash the game "
-                                                 f"when it loads. --fix moves it to Off\\...\\broken\\ and puts a "
-                                                 f"placeholder in its place (reinstall the mod for the real one)")
+        if _dds_total_size(m, w, h, mips, hdr, block, bpp, limit=size) is None:
+            r.add("ERROR", "Data Files", "", "", f"{rel}: truncated ({size} bytes on disk; its header needs more); "
+                                                 f"can crash the game when it loads. --fix moves it to "
+                                                 f"Off\\...\\broken\\ and puts a placeholder in its place "
+                                                 f"(reinstall the mod for the real one)")
             fixes.append(("broken", full, rel, "truncated"))
             continue
         job = {}                            # mipmaps: judged per model below (mip_pairs), not per file
@@ -1696,23 +1729,21 @@ def check(world, m):
             used.update(A.bsa_facts(bsa).get("stems", ()))
     cache.flush()
     # --- creature and NPC models whose Bounding Box makes a hit crash the game (spawnBloodParticle)
-    try:
-        box_found, box_fixes = actor_box_check(world, A, data_dir, cache, getattr(world, "ini_path", None),
-                                               tree.stat if tree is not None else os.stat, generated)
-    except Exception as e:                       # never stop the pass for this check
-        print(f"Asset health: actor model check skipped ({e})", file=sys.stderr)
-        box_found, box_fixes = [], []
+    box_found, box_fixes = _pass_or_warn(       # never stop the pass for this check, but never hide it either
+        r, "actor model check",
+        lambda: actor_box_check(world, A, data_dir, cache, getattr(world, "ini_path", None),
+                                tree.stat if tree is not None else os.stat, generated),
+        ([], []))
     for sev, rel, msg in box_found:
         r.add(sev, "Data Files", "", "", f"{rel}: {msg}")
     fixes += box_fixes
     # --- mipmaps, per pair: each winning world model and the winning texture it draws (loose or BSA)
     print("Asset health: mipmaps of the textures world models use...", file=sys.stderr)
-    try:
-        mip_loose, mip_bsa, mst = mip_pairs(A, tree, data_dir, m, cache, generated,
-                                            getattr(world, "ini_path", None), os.path.dirname(data_dir))
-    except Exception as e:                       # never stop the pass for this check
-        print(f"Asset health: mipmap check skipped ({e})", file=sys.stderr)
-        mip_loose, mip_bsa, mst = [], [], {}
+    mip_loose, mip_bsa, mst = _pass_or_warn(
+        r, "mipmap check",
+        lambda: mip_pairs(A, tree, data_dir, m, cache, generated,
+                          getattr(world, "ini_path", None), os.path.dirname(data_dir)),
+        ([], [], {}))
     tex_jobs = {f[1]: f[3] for f in fixes if f[0] == "tex"}
     for rel, full, users in mip_loose:
         more = f" (+{len(users) - 1})" if len(users) > 1 else ""
@@ -1904,9 +1935,14 @@ def apply(fixes, data_dir, game_dir, m, log, dry=False):
     ff = find_ffmpeg()
     done = {"tex": 0, "abs": 0, "snd": 0, "unused": 0, "broken": 0, "orphan": 0, "actorbox": 0}
     skipped = []
-    moves = []
     tmp = os.path.join(game_dir, "mwdialog_tmp_assets")
     shutil.rmtree(tmp, ignore_errors=True)            # left over from a run that stopped early
+
+    def note_move(rel, dest, why):
+        """Journal a move before it is made, so --restore-unused finds a file moved before a crash."""
+        with open(MP.state_path(game_dir, UNUSED_RECORD), "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{rel}\t{dest}\t{why}\n")
+
     for kind, full, rel, job in fixes:
         if dry:
             done[kind] += 1
@@ -1958,6 +1994,7 @@ def apply(fixes, data_dir, game_dir, m, log, dry=False):
                 if mod:
                     dest = broken_dest(mod, rel, "orphaned", _pl)
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    note_move(rel, dest, job)
                     stage = os.path.join(mod, rel)
                     if os.path.exists(stage) and not os.path.exists(dest):
                         os.replace(stage, dest)
@@ -1966,8 +2003,8 @@ def apply(fixes, data_dir, game_dir, m, log, dry=False):
                 else:
                     dest = os.path.join(MB.backup_root(game_dir), "asset_originals", "orphaned", rel)
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    note_move(rel, dest, job)
                     os.replace(full, dest)
-                moves.append((rel, dest, job))
                 done["unused"] += 1
                 log.append(("Data Files", f"'{rel}' ({job})", f"moved to {dest}"))
                 continue
@@ -1976,6 +2013,7 @@ def apply(fixes, data_dir, game_dir, m, log, dry=False):
                 if mod:                                # Vortex deployed it: its mod's Off\<plugin>\broken\
                     dest = _free_dest(broken_dest(mod, rel, "broken", _pl))
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    note_move(rel, dest, job)
                     stage = os.path.join(mod, rel)
                     if os.path.exists(stage):
                         os.replace(stage, dest)        # the staging copy (the hard link's other name)
@@ -1986,30 +2024,27 @@ def apply(fixes, data_dir, game_dir, m, log, dry=False):
                 else:
                     dest = _free_dest(os.path.join(MB.backup_root(game_dir), "asset_originals", "broken", rel))
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    note_move(rel, dest, job)
                     os.replace(full, dest)
-                moves.append((rel, dest, job))
                 done["actorbox"] += 1
                 log.append(("Data Files", f"'{rel}' ({job})", f"moved to {dest}: the next mod's copy (after Deploy "
                                                               f"in Vortex) or a BSA's is used"))
                 continue
             elif kind == "broken":                     # keep the broken file in Off, a stand-in in its place
-                mod, _pl = m.asset_owner_folder(data_dir, rel)
-                dest = broken_dest(mod, rel, "broken", _pl) if mod else \
-                    os.path.join(MB.backup_root(game_dir), "asset_originals", "broken", rel)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                if not os.path.exists(dest):
-                    shutil.copy2(full, dest)
+                bak = m.backup_asset_original(data_dir, rel, feature="broken")
                 m.replace_asset_in_place(full, m.stand_in_bytes(rel))
                 done.setdefault("broken", 0)
                 done["broken"] += 1
-                log.append(("Data Files", f"'{rel}' ({job})", f"broken file kept in {dest}; stand-in put in its place"))
+                log.append(("Data Files", f"'{rel}' ({job})",
+                            f"broken file kept in {bak}; stand-in put in its place"))
                 continue
-            else:                                      # unused / empty: move out of Data Files
+            elif kind in ("unused", "empty"):         # move out of Data Files
                 mod, _pl = m.asset_owner_folder(data_dir, rel)
                 if mod:
                     dest = broken_dest(mod, rel, "unused", _pl)
                     src_stage = os.path.join(mod, rel)
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    note_move(rel, dest, job)
                     if os.path.exists(src_stage) and not os.path.exists(dest):
                         os.replace(src_stage, dest)    # the staging copy moves into Off (never deployed)
                     if os.path.exists(full) and not os.path.exists(dest):
@@ -2019,10 +2054,13 @@ def apply(fixes, data_dir, game_dir, m, log, dry=False):
                 else:
                     dest = os.path.join(MB.backup_root(game_dir), "asset_originals", "unused", rel)
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    note_move(rel, dest, job)
                     os.replace(full, dest)
-                moves.append((rel, dest, job))
                 log.append(("Data Files", f"'{rel}' ({job})", f"moved to {dest}"))
                 done["unused"] += 1
+                continue
+            elif kind not in ("tex", "abs", "snd"):
+                skipped.append(f"{rel} ({kind}: unknown repair kind, left as it is)")
                 continue
             bak = m.backup_asset_original(data_dir, rel, feature=FEATURE_OF.get(kind, OL.REPAIRED))
             m.replace_asset_in_place(full, new)
@@ -2030,10 +2068,6 @@ def apply(fixes, data_dir, game_dir, m, log, dry=False):
             log.append(("Data Files", f"'{rel}' ({kind})", f"repaired (original: {bak})"))
         except OSError as e:
             skipped.append(f"{rel} ({e})")
-    if moves:
-        with open(MP.state_path(game_dir, UNUSED_RECORD), "a", encoding="utf-8") as f:
-            for rel, dest, why in moves:
-                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{rel}\t{dest}\t{why}\n")
     shutil.rmtree(tmp, ignore_errors=True)
     msg = (f"{done.get('broken', 0)} broken file(s) replaced by stand-ins (kept in Off\\...\\broken\\), "
            f"{done['actorbox']} actor model(s) with a crashing Bounding Box moved to Off\\...\\broken\\, "
@@ -2047,6 +2081,27 @@ def apply(fixes, data_dir, game_dir, m, log, dry=False):
 # <mod>\Off\<unused|orphaned|broken>\... (any case, either slash): a file these tools took out of a mod
 OFF_MARKER_RE = re.compile(r"[\\/]off[\\/](?:[^\\/]+[\\/])?(?:unused assets|orphaned animations|unused|orphaned|broken)[\\/]",
                            re.IGNORECASE)
+
+
+def _record_rel_ok(rel):
+    """A plain relative path: no drive, no root, no '.' or '..' components."""
+    if not rel or rel[0] in "\\/" or ":" in rel:
+        return False
+    return all(p not in ("", ".", "..") for p in rel.replace("\\", "/").split("/"))
+
+
+def _within_root(root, path):
+    """True when path is inside root (never root itself), by name and by real path (links followed)."""
+    try:
+        for base, p in ((os.path.abspath(root), os.path.abspath(path)),
+                        (os.path.realpath(root), os.path.realpath(path))):
+            base = os.path.normcase(base).rstrip("\\/")
+            p = os.path.normcase(p).rstrip("\\/")
+            if p == base or not p.startswith(base + os.sep):
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def restore_unused(game_dir, data_dir):
@@ -2064,6 +2119,10 @@ def restore_unused(game_dir, data_dir):
         if len(parts) < 3:
             continue
         rel, dest = parts[1], parts[2]
+        if not _record_rel_ok(rel):
+            failed.append(line)
+            print(f"  could not put back '{rel}': the record has an unsafe path")
+            continue
         if not os.path.exists(dest):
             dest = OL.relocated(dest)                # moved by vortex_tidy to the Off\\<plugin>\\<reason> layout
             if not dest:
@@ -2073,11 +2132,13 @@ def restore_unused(game_dir, data_dir):
             if m:                                    # from a Vortex mod: back into the mod, linked into Data Files
                 mod = dest[:m.start()]
                 staged = os.path.join(mod, rel)
+                target = os.path.join(data_dir, rel)
+                if not (_within_root(mod, staged) and _within_root(mod, dest) and _within_root(data_dir, target)):
+                    raise ValueError("the record points outside its mod folder or Data Files")
                 if os.path.exists(staged):
                     raise FileExistsError("a newer file is there")
                 os.makedirs(os.path.dirname(staged), exist_ok=True)
                 os.replace(dest, staged)
-                target = os.path.join(data_dir, rel)
                 if not os.path.exists(target):
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     try:
@@ -2085,12 +2146,15 @@ def restore_unused(game_dir, data_dir):
                     except OSError:
                         shutil.copy2(staged, target)
             else:
-                if os.path.exists(os.path.join(data_dir, rel)):
+                target = os.path.join(data_dir, rel)
+                if not (_within_root(data_dir, target) and _within_root(MB.backup_root(game_dir), dest)):
+                    raise ValueError("the record points outside its backup root or Data Files")
+                if os.path.exists(target):
                     raise FileExistsError("a newer file is there")
-                os.makedirs(os.path.dirname(os.path.join(data_dir, rel)), exist_ok=True)
-                os.replace(dest, os.path.join(data_dir, rel))
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.replace(dest, target)
             back += 1
-        except OSError as e:
+        except (OSError, ValueError) as e:
             failed.append(line)
             print(f"  could not put back '{rel}': {e}")
     if failed:                                       # keep the record so a later run can finish the job
@@ -2145,12 +2209,8 @@ def _examine_dds(rel, full, size, m, want_mips=None, out=None):
     if info is None:
         return [], None
     w, h, mips, hdr, block, bpp = info
-    need, lw, lh = hdr, w, h
-    for _ in range(mips):
-        need += m.dds_level_size(lw, lh, block, bpp)
-        lw, lh = max(1, lw // 2), max(1, lh // 2)
-    if size < need:
-        return [("ERROR", f"truncated ({size} of {need} bytes)")], "broken"
+    if _dds_total_size(m, w, h, mips, hdr, block, bpp, limit=size) is None:
+        return [("ERROR", f"truncated ({size} bytes on disk; its header needs more)")], "broken"
     job, why = {}, []
     if max(w, h) > m.TEXTURE_MAX_EDGE:
         job["max"] = m.TEXTURE_MAX_EDGE
@@ -2336,6 +2396,10 @@ def _plan_ascii(rel, full, root, data_dir, issues, fixes, is_dir=False):
     is edited in place; a master is never edited, and an override is journaled for the ESM
     fixes patch."""
     new_rel = ascii_name(rel)
+    if not (_record_rel_ok(rel) and _record_rel_ok(new_rel)
+            and _within_root(root, full) and _within_root(root, os.path.join(root, new_rel))):
+        issues.append(("WARN", rel, "non-ASCII name that would leave the mod folder when made ASCII; left as it is"))
+        return
     own_masters, others, by_model = _ascii_named_by(rel, root, data_dir)
     label = _ascii_label(rel, is_dir)
     if by_model:
@@ -2370,6 +2434,17 @@ def _image_size(path):
         return struct.unpack_from("<HH", h, 12) + (h[16],)
     except (OSError, struct.error):
         return 0, 0, 0
+
+
+def _dds_total_size(m, w, h, mips, hdr, block, bpp, limit=None):
+    """Total bytes of a DDS header and every mip level; None as soon as the sum passes `limit`."""
+    total, lw, lh = hdr, w, h
+    for _ in range(mips):
+        total += m.dds_level_size(lw, lh, block, bpp)
+        if limit is not None and total > limit:
+            return None
+        lw, lh = max(1, lw // 2), max(1, lh // 2)
+    return total
 
 
 def _dds_exists(full, rel, data_dir, bsa_names):
@@ -2704,20 +2779,35 @@ LOOKALIKES = dict(zip("аеорсхуікмтнвАЕОРСХУІКМТНВЅј�
                       "aeopcxyikmthbAEOPCXYIKMTHBSjsdqwoaptviABEHIKMNOPTXYZ"))
 
 
+def _ascii_char(c):
+    """One character made ASCII (NFKD), one character for one, or '_'."""
+    import unicodedata
+    if ord(c) < 128:
+        return c
+    if c in LOOKALIKES:                  # Cyrillic / Greek letters drawn like Latin ones (х, о, а...)
+        return LOOKALIKES[c]
+    d = unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode()
+    return d[:1] or "_"
+
+
 def ascii_name(rel):
     """rel with every non-ASCII letter made plain (é -> e, ß -> s), one character for one, so a name in a
-    plugin keeps its length."""
-    import unicodedata
+    plugin keeps its length. A folded character never becomes a path separator, drive colon or dot
+    component ('．' -> '_', '／' -> '_', '：' -> '_'), so a name cannot turn into '..' or a new folder."""
     out = []
-    for c in rel:
-        if ord(c) < 128:
-            out.append(c)
-        elif c in LOOKALIKES:                  # Cyrillic / Greek letters drawn like Latin ones (х, о, а...)
-            out.append(LOOKALIKES[c])
-        else:
-            d = unicodedata.normalize("NFKD", c).encode("ascii", "ignore").decode()
-            out.append(d[:1] or "_")
+    for comp in re.split(r"([/\\])", rel):
+        if comp in ("/", "\\") or comp == "":
+            out.append(comp)
+            continue
+        mapped = "".join(_ascii_char(c) for c in comp)
+        mapped = "".join("_" if ch in _UNSAFE_NAME_CHARS else ch for ch in mapped)
+        if mapped in (".", ".."):
+            mapped = "_" * len(mapped)
+        out.append(mapped)
     return "".join(out)
+
+
+_UNSAFE_NAME_CHARS = set('/\\:*?"<>|')
 
 
 def _differing_files(old, new):
@@ -2740,6 +2830,10 @@ def rename_ascii(root, full, rel, new_rel, log, data_dir=None, run_id=None, jour
     """Rename a file or folder (and the folders on its way) to its ASCII name, and change the name in the
     mod's own plugins (Windows-1252, as Morrowind writes them; same length, so changed in place)."""
     new_full = os.path.join(root, new_rel)
+    if not (_record_rel_ok(rel) and _record_rel_ok(new_rel) and _within_root(root, full)
+            and _within_root(root, new_full)):
+        log(f"WARN {rel}: not renamed; the name would leave the mod folder")
+        return False
     dest_dir = os.path.dirname(new_full)
     if dest_dir:
         os.makedirs(dest_dir, exist_ok=True)
@@ -3056,7 +3150,9 @@ def apply_folder(root, fixes, m, game_dir, plugin_name, data_dir=None, run_id=No
             if kind == "broken":
                 dest = broken_dest(root, rel, "broken", plugin_name)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                if not os.path.exists(dest):
+                if os.path.exists(dest):
+                    m.keep_new_original(dest, full)   # a new original (mod update) is kept beside the first
+                else:
                     shutil.copy2(full, dest)
                 m.replace_asset_in_place(full, m.stand_in_bytes(rel))
                 done += 1

@@ -449,7 +449,7 @@ local function getDynamicDefaults()
         -- NPC Birthsigns: its companion check skips an NPC whose script has no instance yet (engine crash)
         npcBirthsignsContextGuardEnabled = config.isNpcBirthsignsInstalled(),
 
-        -- Item transfers: unequipped handlers see no item data while tes3.transferItem moves an item (crash)
+        -- Item transfers: unequipped handlers see no item data while tes3.transferItem, removeItem or addItem runs (crash)
         transferUnequipGuardEnabled = true,
 
         -- Ahead of the Classes: its post-chargen equip pass fills each slot with at most one item

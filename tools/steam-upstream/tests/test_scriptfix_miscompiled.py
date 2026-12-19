@@ -33,3 +33,31 @@ def test_the_gate_takes_only_a_recompile_that_changes_nothing_but_the_broken_con
     assert SF.only_spans_differ(SHIPPED, FIXED, spans)
     assert not SF.only_spans_differ(SHIPPED, FIXED.replace(b"gems", b"gemz"), spans)     # stale source elsewhere
     assert not SF.only_spans_differ(SHIPPED, FIXED + b"\x00", spans)
+
+
+def _spans_pair(old_expr, new_expr):
+    old, new = cond(old_expr), cond(new_expr)
+    return old, new, SF.miscompiled_spans(old)
+
+
+def test_the_gate_rejects_a_different_digit_different_locals_or_a_reversed_subtraction():
+    # same length and the same bytes sorted, but a different expression
+    old, new, spans = _spans_pair(b" s\x01\x00 12 + s\x03\x00 >= 3 +", b" s\x01\x00 21 + s\x03\x00 + >= 3")
+    assert spans and not SF.only_spans_differ(old, new, spans)                    # 12 became 21
+    old, new, spans = _spans_pair(b" s\x01\x00 s\x02\x00 + s\x03\x00 >= 3 +", b" s\x02\x00 s\x01\x00 + s\x03\x00 + >= 3")
+    assert spans and not SF.only_spans_differ(old, new, spans)                    # locals 1 and 2 swapped
+    old, new, spans = _spans_pair(b" f\x02\x00 f\x03\x00 < 30 -", b" f\x03\x00 f\x02\x00 - < 30")
+    assert spans and not SF.only_spans_differ(old, new, spans)                    # b - a instead of a - b
+
+
+def test_the_gate_takes_the_same_operands_and_operators_moved_and_rejects_what_does_not_tokenize():
+    old, new, spans = _spans_pair(b" f\x02\x00 f\x03\x00 < 30 -", b" f\x02\x00 f\x03\x00 - < 30")
+    assert spans and SF.only_spans_differ(old, new, spans)
+    # a comparison turned into another one, or an operator dropped for another, is not a reordering
+    old, new, spans = _spans_pair(b" s\x01\x00 s\x02\x00 + s\x03\x00 >= 3 +", b" s\x01\x00 s\x02\x00 + s\x03\x00 + <= 3")
+    assert not SF.only_spans_differ(old, new, spans)
+    old, new, spans = _spans_pair(b" s\x01\x00 s\x02\x00 + s\x03\x00 >= 3 +", b" s\x01\x00 s\x02\x00 * s\x03\x00 + >= 3")
+    assert not SF.only_spans_differ(old, new, spans)
+    # something that is not locals, globals, numbers and operators (a string) is never accepted
+    assert SF.only_spans_differ(SHIPPED, FIXED, SF.miscompiled_spans(SHIPPED))        # the real fix still passes
+    assert not SF.only_spans_differ(b"xx o\x07abc yy", b"xx o\x07acb yy", [(3, 11)])

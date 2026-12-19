@@ -43,6 +43,18 @@ NOT_A_MOD = {"multipatch.esp", "mashed lists.esp", "merged_leveled_lists.esp", "
 MERGE_TAGS = ("NPC_", "CREA", "ARMO", "CLOT", "WEAP", "MISC", "BOOK", "ALCH", "INGR", "LIGH", "APPA", "LOCK",
               "PROB", "REPA", "CONT", "ACTI", "DOOR", "SPEL", "ENCH", "CLAS", "RACE", "BSGN", "BODY")
 
+HDR_PERSISTENT = 0x400                 # record header flag: persistent (tes3cmd's --summons-persist)
+# Known summoned creatures (the tes3cmd / TES3Merge multipatch list, lowercase). A later plugin that re-saves
+# one without the persistent flag brings back the crash when the player leaves a cell where one was summoned.
+SUMMONED_CREATURES = {
+    "centurion_fire_dead", "wraith_sul_senipul", "ancestor_ghost_summon", "atronach_flame_summon",
+    "atronach_frost_summon", "atronach_storm_summon", "bonelord_summon", "bonewalker_summon",
+    "bonewalker_greater_summ", "centurion_sphere_summon", "clannfear_summon", "daedroth_summon",
+    "dremora_summon", "golden saint_summon", "hunger_summon", "scamp_summon", "skeleton_summon",
+    "ancestor_ghost_variner", "fabricant_summon", "bm_bear_black_summon", "bm_wolf_grey_summon",
+    "bm_wolf_bone_summon",
+}
+
 
 def multipatch_source(plugin, cells=False):
     """Plugins the multipatch reads from. tes3cmd skips merged/patch plugins, and for cells also the
@@ -434,6 +446,17 @@ def beast_bones(read):
             and nd["name"].lower() not in human}
 
 
+def _safe_pose_model(model):
+    """True when a MODL value is a plain relative path under Meshes: no drive, no root, no parent ('..')
+    component. Such a value is the only kind the generated pose copy may be named after."""
+    raw = (model or "").strip().replace("/", "\\")
+    if not raw or raw.startswith("\\") or ":" in raw:
+        return False
+    if any(part in ("", ".", "..") for part in raw.split("\\")):
+        return False
+    return bool(model_key(raw))
+
+
 def beast_pose_copy_name(model):
     """The Multipatch's copy of pose model `model` for beast-race NPCs: BEAST_POSE_DIR\\<its folder>\\<name>
     BEAST_POSE_SUFFIX.nif (its x-file and .kf named to match, see actor_model_names)."""
@@ -459,7 +482,10 @@ def beast_pose_fixes(poses, read):
     for p in poses:
         k = model_key(p["before"])
         if k not in plans:
-            plans[k] = _beast_pose_plan(k, read, ref, need)
+            if _safe_pose_model(p["before"]):
+                plans[k] = _beast_pose_plan(k, read, ref, need)
+            else:
+                plans[k] = ({}, {}, [], "model path refused (not a plain path under Meshes)")
             report[k] = {"npcs": 0, "lacks": plans[k][2], "note": plans[k][3]}
         report[k]["npcs"] += 1
     out = []
@@ -516,8 +542,16 @@ def write_beast_pose_files(data_dir, fixes):
         for rel, data in f["files"].items():
             want["meshes\\" + rel] = data
     made = []
+    pose_root = os.path.normcase(os.path.abspath(os.path.join(data_dir, "Meshes", BEAST_POSE_DIR)))
     for rel, data in sorted(want.items()):
-        full = os.path.join(data_dir, rel)
+        full = os.path.abspath(os.path.join(data_dir, rel))
+        try:
+            inside = os.path.normcase(full).startswith(pose_root + os.sep) and os.path.commonpath(
+                [os.path.normcase(full), pose_root]) == pose_root
+        except ValueError:
+            inside = False
+        if not inside:
+            continue                                 # never write outside the generated pose folder
         try:
             with open(full, "rb") as fh:
                 if fh.read() == data:
@@ -595,10 +629,11 @@ def dangling_overrides(world, plugins, recs):
         try:
             if (pl, c["off"]) not in split_of:         # one split and FRMR index per source cell record
                 if pl not in data_of:
-                    data_of[pl] = read_plugin_bytes(path_of[pl])
+                    data = read_plugin_bytes(path_of[pl])
+                    _T.check_unchanged(getattr(world, "file_sha", None), pl, data)
+                    data_of[pl] = data
                 data = data_of[pl]
-                size = struct.unpack_from("<I", data, c["off"] + 4)[0]
-                body = data[c["off"] + 16:c["off"] + 16 + size]
+                _t, body = _T.record_at(data, c["off"], b"CELL")
                 head, pers, _n0, temp = split_cell(body)
                 refs = {}
                 for t, blocks in ((False, pers), (True, temp)):
@@ -665,6 +700,54 @@ def dangling_overrides(world, plugins, recs):
     return out, masters, notes
 
 
+def summon_persist_fixes(plugins, merged=None):
+    """Known summoned creatures (SUMMONED_CREATURES) whose last record in the load order lacks the persistent
+    record flag (HDR_PERSISTENT): the tes3cmd --summons-persist / TES3Merge summons patch. Returns
+    [(id, plugin, record bytes)]: the winning CREA record with the flag set, ready for the Multipatch (it
+    loads last). A later plugin that keeps the flag, or deletes the creature, clears the need. merged:
+    {creature id lower: CREA record bytes} the Multipatch already writes (its object merge); such a record
+    keeps its merged body and only gets the flag."""
+    merged = merged or {}
+    latest = {}
+    for n, p in plugins:
+        if not multipatch_source(n):
+            continue
+        try:
+            recs = list(iter_records(read_plugin_bytes(p)))
+        except (OSError, FormatError) as e:
+            print(f"  {n}: left out of the summoned-creature check ({e})", file=sys.stderr)
+            continue
+        for _pos, tag, fl, body in recs:
+            if tag != "CREA":
+                continue
+            try:
+                nm = first_sub(body, b"NAME")
+                if nm is None:
+                    continue
+                low = cstr(nm).lower()
+                if low not in SUMMONED_CREATURES:
+                    continue
+                deleted = bool(fl & 0x20) or first_sub(body, b"DELE") is not None
+                latest[low] = (n, fl, body, deleted)
+            except FormatError:
+                continue
+    out = []
+    for low in sorted(set(latest) | set(merged)):
+        if low not in latest and low not in SUMMONED_CREATURES:
+            continue
+        n, fl, body, deleted = latest.get(low, ("", 0, b"", False))
+        if deleted:
+            continue                             # a plugin deleted the creature: leave it deleted
+        mrec = merged.get(low)
+        if mrec is not None:
+            body = mrec[16:]
+            fl = struct.unpack_from("<I", mrec, 12)[0]
+        if fl & HDR_PERSISTENT:
+            continue                             # the last plugin keeps the flag already
+        out.append((low, n, b"CREA" + struct.pack("<III", len(body), 0, fl | HDR_PERSISTENT) + body))
+    return out
+
+
 def moved_id(topic_key, key):
     """The id a moved response gets in the Multipatch: the game changes a response it already has where it stands,
     so a move is a delete plus a copy under a new id. Stable, so a rebuild writes the same records."""
@@ -705,17 +788,29 @@ def hidden_line_moves(world, plugins, entries):
         path = paths.get(info.source.lower())
         if path is None or info.off is None:
             return None
-        data = cache.get(path) or cache.setdefault(path, read_plugin_bytes(path))
-        if info.off + 16 > len(data):
-            return None
-        size = struct.unpack_from("<I", data, info.off + 4)[0]
-        raw = data[info.off:info.off + 16 + size]
-        if raw[:4] != b"INFO" or cstr(first_sub(raw[16:], b"INAM") or b"").lower() != key:
+        data = cache.get(path)
+        if data is None:
+            try:
+                data = read_plugin_bytes(path)
+            except OSError:
+                return None
+            try:
+                _T.check_unchanged(getattr(world, "file_sha", None), info.source.lower(), data)
+            except OSError:
+                return None                  # the plugin changed since the scan: left for the next run
+            cache[path] = data
+        try:
+            _t, body = _T.record_at(data, info.off, b"INFO")
+        except FormatError:
+            return None                      # offset past the end or another record: left for next run
+        raw = data[info.off:info.off + 16 + len(body)]
+        if cstr(first_sub(body, b"INAM") or b"").lower() != key:
             return None                      # the plugin changed since the scan (an in-place --fix): left for next run
         return info, None, raw
 
     for t, moves in getattr(world, "hidden_moves", []) or []:
-        dial, new_ids = None, {}
+        dial, new_ids, fetched, done = None, {}, {}, []
+        # 1. every response that can still be moved gets its new id and its original deleted
         for key, target in moves:
             got = fetch(t, key)
             if got is None:
@@ -724,18 +819,33 @@ def hidden_line_moves(world, plugins, entries):
             if dial is None:
                 body = pack_sub("NAME", t.name.encode(_T.ENC, "replace") + b"\0") + pack_sub("DATA", bytes([t.dtype]))
                 dial = b"DIAL" + struct.pack("<III", len(body), 0, 0) + body
-            prev = new_ids.get(target) or world._info(t, target, ours).id
             new_ids[key] = moved_id(t.key, key)
+            fetched[key] = (info, raw)
+            done.append((key, target))
             if k is not None:
                 entries[k] = (entries[k][0], _info_copy(raw, delete=True))
             else:
                 entries.append((dial, _info_copy(raw, delete=True)))
-            entries.append((dial, _info_copy(raw, new_ids[key], prev)))
-            notes.append(f"[{t.name}] '{info.id}' ({info.source}) moved below '{prev}' as '{new_ids[key]}'")
         if not new_ids:
             continue
-        # the responses that followed a moved one: linked to the one before it, as the game already has them
+        # 2. the order the moves leave (replayed on the order without our own copies, as the scan planned them),
+        # and each copy linked to what is right above it there: a response that is itself moved is named by its
+        # new id (its original is deleted), and is saved earlier in the file, so the game has it when this one loads
         order = world._merged_order(t, ours)
+        final = list(order)
+        for key, target in done:
+            if key in final and target in final:
+                final.remove(key)
+                final.insert(final.index(target) + 1, key)
+        for i, key in enumerate(final):
+            if key not in new_ids:
+                continue
+            info, raw = fetched[key]
+            above = final[i - 1] if i else None
+            prev = (new_ids.get(above) or world._info(t, above, ours).id) if above else ""
+            entries.append((dial, _info_copy(raw, new_ids[key], prev)))
+            notes.append(f"[{t.name}] '{info.id}' ({info.source}) moved below '{prev}' as '{new_ids[key]}'")
+        # the responses that followed a moved one: linked to the one before it, as the game already has them
         for key in order:
             if key in new_ids:
                 continue
@@ -861,7 +971,22 @@ def run_multipatch(args, plugins, world):
             what = "pose with the beast bones" if b in pose_fixes else "beast skeleton"
             mnotes.append(f"NPC_ {b['id']} ({b['race']}, {b['plugin']}): {what} '{b['after']}' "
                           f"(was {repr(b['before']) if b['before'] is not None else 'no model'})")
-    recs += mrecs
+    mcrea = {}
+    for i, r in enumerate(mrecs):
+        if r[:4] == b"CREA":
+            nm = first_sub(r[16:], b"NAME")
+            if nm:
+                mcrea[cstr(nm).lower()] = i
+    summons = summon_persist_fixes(plugins, {low: mrecs[i] for low, i in mcrea.items()})
+    summon_recs = []
+    for low, plugin, raw in summons:
+        i = mcrea.get(low)
+        if i is not None:
+            mrecs[i] = raw                           # the merged record keeps its body, now flagged persistent
+        else:
+            summon_recs.append(raw)
+        mnotes.append(f"CREA {low}: summoned creature flagged persistent (last record: {plugin}, no persistent flag)")
+    recs += mrecs + summon_recs
     notes += mnotes
     # references to records that don't exist: removed with override records (after the merges, so none returns)
     drecs, dmasters, dnotes = dangling_overrides(world, plugins, recs)
@@ -892,7 +1017,8 @@ def run_multipatch(args, plugins, world):
                 print(f"      {n}")
     print(f"  {len(renamed)} cell name(s) protected, {len(fog)} fog-bugged cell(s), "
           f"{counts['LEVC']} creature and {counts['LEVI']} item list(s) merged, {len(mrecs)} object(s) several "
-          f"mods change merged, {len(beasts)} beast-race NPC(s) given the beast skeleton")
+          f"mods change merged, {len(beasts)} beast-race NPC(s) given the beast skeleton, "
+          f"{len(summons)} summoned creature(s) flagged persistent")
     print("  " + dangling_summary_line(world))
     if pose_report:
         lacking = {k: r for k, r in pose_report.items() if r["lacks"]}
@@ -900,6 +1026,8 @@ def run_multipatch(args, plugins, world):
               f"{len(pose_report) - len(lacking)} have every beast bone, {len(lacking)} lack some "
               f"({len(pose_fixes)} NPC(s) pointed at a copy with the bones grafted)")
     if args.dry_run:
+        for low, plugin, _raw in summons:
+            print(f"    {plugin}: {low} flagged persistent")
         for b in beasts:
             print(f"    {b['plugin']}: {b['id']} ({b['race']}) "
                   f"{repr(b['before']) if b['before'] is not None else 'no model'} -> '{b['after']}'")

@@ -887,6 +887,33 @@ def _converter_cmd(path):
     return [path]
 
 
+BATCH_EXT = (".cmd", ".bat")
+_BATCH_UNSAFE_CHARS = set('&|<>^%!"\r\n\x00')
+
+
+def _is_batch_command(cmd):
+    """True when `cmd` runs a Windows batch file (.cmd/.bat): cmd.exe parses its arguments even when Python
+    passes them as a list (shell=False), so shell syntax inside an argument becomes a command."""
+    return bool(cmd) and os.path.splitext(str(cmd[0]))[1].lower() in BATCH_EXT
+
+
+def _batch_arg_problem(cmd, argv):
+    """None when `argv` is safe to pass to `cmd`, else one sentence saying what is wrong. A .cmd/.bat converter
+    must never get & | < > ^ % ! " or a control character (a mod folder name, Vortex title or author could carry
+    them), because cmd.exe treats them as syntax. Ordinary arguments are allowed."""
+    if not _is_batch_command(cmd):
+        return None
+    for a in argv:
+        text = str(a)
+        bad = [c for c in text if c in _BATCH_UNSAFE_CHARS or ord(c) < 32]
+        if bad:
+            chars = ", ".join(repr(c) for c in dict.fromkeys(bad))
+            return (f"an argument contains command-shell character(s) {chars}, which a .cmd/.bat converter "
+                    "would run as commands; use an .exe or .py omw2mwse, or remove these characters from the "
+                    "mod folder name, title and author")
+    return None
+
+
 def find_converter(home=None):
     """(command, env, where) for omw2mwse, or (None, None, "") when it isn't there. Looked for on PATH, then as
     a sibling tool beside these tools (in this folder, its tools\\ folder or the folder above), as an
@@ -1249,10 +1276,14 @@ def run_converter(mod_dir, mode, dry_run=False):
         if converter_target_problem(os.path.dirname(result)) or MS.in_staging(result) \
                 or MP._is_under(result, os.path.abspath(mod_dir)):
             return None, None, f"no safe place for omw2mwse's result file ({result})"
+        argv = converter_argv(mod_dir, mode, result, dry_run)
+        unsafe = _batch_arg_problem(CONVERTER["cmd"], argv)
+        if unsafe:
+            return None, None, f"not handed to omw2mwse: {unsafe}"
         if not dry_run:
             MS.detach_tree(mod_dir)
         try:
-            r = subprocess.run(converter_argv(mod_dir, mode, result, dry_run), stdout=subprocess.PIPE,
+            r = subprocess.run(argv, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, env=CONVERTER["env"], timeout=CONVERTER_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
             return None, None, f"could not run omw2mwse ({e})"
@@ -1709,9 +1740,12 @@ def converter_rollback(mod_dir):
         return True, ""
     if not CONVERTER.get("cmd"):
         return False, "omw2mwse is not available to roll back its unfinished run"
+    argv = list(CONVERTER["cmd"]) + ["recover", mod_dir, "--rollback", "--json"]
+    unsafe = _batch_arg_problem(CONVERTER["cmd"], argv)
+    if unsafe:
+        return False, f"omw2mwse rollback refused: {unsafe}"
     try:
-        r = subprocess.run(list(CONVERTER["cmd"]) + ["recover", mod_dir, "--rollback", "--json"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=CONVERTER["env"],
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=CONVERTER["env"],
                            timeout=CONVERTER_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         return False, f"could not run omw2mwse recover ({e})"
@@ -2163,11 +2197,33 @@ def moves_as_lines(moves, staging):
     return out
 
 
+def move_console_lines(moves, staging):
+    """One console line per mod with a change: how many files it needs to move, not every path."""
+    out, groups = [], {}
+    relative = MP.relative_to(staging)
+    for mv in moves:
+        rel = relative(mv[0])
+        d = rel.split(os.sep)[0] if not rel.startswith("..") else os.path.dirname(mv[0])
+        groups.setdefault(d, []).append(mv)
+    for d, res in groups.items():
+        moved = sum(1 for src, dst, _why in res if dst is not None and src != dst)
+        other = len(res) - moved
+        bits = []
+        if moved:
+            bits.append(f"{moved} file" + ("" if moved == 1 else "s") + " to move")
+        if other:
+            bits.append(f"{other} other change" + ("" if other == 1 else "s"))
+        if bits:
+            out.append(f"  {d} requires " + " and ".join(bits))
+    return out
+
+
 def run_plan(args):
     mods = sorted(d for d in os.listdir(args.staging) if os.path.isdir(os.path.join(args.staging, d))
                   and d.lower() != "off")                       # your own Off folder is never touched
     if args.only:
         mods = [d for d in mods if any(fnmatch.fnmatch(d.lower(), pat.lower()) for pat in args.only)]
+    args._mods_checked = len(mods)
     lines, all_moves, skipped, touched = [], [], [], 0
     ORPHAN_NORMALS.clear()
     NORMAL_PACKS.clear()
@@ -2288,10 +2344,14 @@ def run_plan(args):
     args._moves_text = "\n".join(head + lines) + "\n"
     if getattr(args, "_write_plan", True):
         PF.write_atomic(PLAN, args._moves_text)
-    print("\n".join(head))
-    print("\n".join(lines[:200]))
-    if len(lines) > 200:
-        print(f"... ({len(lines) - 200} more lines in {PLAN})")
+    console_head = [ln for ln in head if "normal map(s) with no diffuse texture anywhere" not in ln]
+    print("\n".join(console_head))
+    if ORPHAN_NORMALS:
+        print(f"  - {len(ORPHAN_NORMALS)} textures that might be normal maps were left in place: "
+              f"no diffuse map was located for them")
+    compact = move_console_lines(all_moves, args.staging)
+    if compact:
+        print("\n".join(compact))
     print(f"\nFull plan: {PLAN}")
     return all_moves
 
@@ -2304,17 +2364,65 @@ def _read_text(path):
         return None
 
 
+def _path_link_reason(path, root):
+    """Why a move or list write at `path` must be refused under `root` ("" when it may go ahead): `path` must
+    be inside `root`, and no existing folder between `root` and `path` may be a symbolic link or junction (nor
+    resolve elsewhere), so a staged directory link cannot redirect the change outside staging or a recovery
+    folder. Compared by real path, so a link above `root` is not counted against `path`."""
+    if not root:
+        return ""
+    p = os.path.abspath(path)
+    r = os.path.abspath(root)
+    np, nr = os.path.normcase(p), os.path.normcase(r)
+    if not (np == nr or np.startswith(nr.rstrip("\\/") + os.sep)):
+        return f"{path} is outside {root}"
+    rr = os.path.realpath(r)
+    isjunction = getattr(os.path, "isjunction", None)
+    cur, expect = r, rr
+    for part in os.path.relpath(p, r).split(os.sep):
+        if part in ("", "."):
+            continue
+        cur = os.path.join(cur, part)
+        expect = os.path.join(expect, part)
+        if os.path.islink(cur) or (isjunction is not None and isjunction(cur)):
+            return f"{cur} is a symbolic link or junction"
+        if os.path.exists(cur) and os.path.normcase(os.path.realpath(cur)) != os.path.normcase(expect):
+            return f"{cur} is a symbolic link or junction (it resolves elsewhere)"
+    rp = os.path.realpath(p)
+    nrr = os.path.normcase(rr)
+    if not (os.path.normcase(rp) == nrr or os.path.normcase(rp).startswith(nrr.rstrip("\\/") + os.sep)):
+        return f"{path} resolves outside {root} ({rp})"
+    return ""
+
+
 def _put_text(path, text):
-    """Make `path` hold `text` (None: remove it); the text's lines end the way Windows' do."""
+    """Make `path` hold `text` (None: remove it); the text's lines end the way Windows' do. The staged write
+    guard applies. A write goes to a fresh, exclusively created temporary file in the same folder and then
+    replaces `path`: a hard link (for example from Data Files) is broken, never written through, and an entry
+    already sitting at a temporary name cannot redirect the write."""
+    target = _xp(path)
+    MS.check_write(path)
     if text is None:
         try:
-            os.remove(_xp(path))
+            os.remove(target)
         except FileNotFoundError:
             pass
         return
-    os.makedirs(_xp(os.path.dirname(path)), exist_ok=True)
-    with open(_xp(path), "w", encoding="utf-8", newline="") as f:
-        f.write(text.replace("\r\n", "\n").replace("\n", "\r\n"))
+    folder = os.path.dirname(target)
+    os.makedirs(_xp(folder), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".ctlist-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text.replace("\r\n", "\n").replace("\n", "\r\n"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _write_list(j, path, progress, i):
@@ -2344,7 +2452,13 @@ def apply(moves, staging, progress=None, head_extra=None, renamed=None):
         for i, (src, dst, why) in enumerate(moves):
             try:
                 if dst is None:
+                    why = _path_link_reason(src, staging)
+                    if why:
+                        raise OSError(f"refusing to remove folders: {why}")
                     for base, dirs, fns in os.walk(src, topdown=False):   # only empty folders go
+                        why = _path_link_reason(base, staging)
+                        if why:
+                            raise OSError(f"refusing to remove {base}: {why}")
                         if not os.listdir(base):
                             os.rmdir(base)
                             j.write(json.dumps({"rmdir": base}) + "\n")
@@ -2353,9 +2467,15 @@ def apply(moves, staging, progress=None, head_extra=None, renamed=None):
                         progress.append(i)
                     continue
                 if src == dst:                                   # a max_path_too_long.txt list (written or removed)
+                    why = _path_link_reason(src, staging)
+                    if why:
+                        raise OSError(f"refusing to write the list: {why}")
                     _write_list(j, src, progress, i)
                     done += 1
                     continue
+                why = _path_link_reason(src, staging) or _path_link_reason(dst, staging)
+                if why:
+                    raise OSError(f"refusing to move: {why}")
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 # journaled (on disk) before the move: a crash between the two never leaves a move --undo can't see
                 j.write(json.dumps({"src": src, "dst": dst}) + "\n")
@@ -2499,6 +2619,7 @@ def undo(force=False):
     out_runs = []
     for r in reversed(group):
         left = []                                     # ops not undone: kept in the journal for another try
+        top = r["head"].get("staging")                # an old journal without it: no path check, no folder removal
         for op in reversed(r["ops"]):
             if _is_asset_op(op):
                 if keep_assets:
@@ -2514,6 +2635,11 @@ def undo(force=False):
                     left.append(op)
                 continue
             if "write" in op:                         # a max_path_too_long.txt: back to what it was (or removed)
+                why = _path_link_reason(op["write"], top) if top else ""
+                if why:
+                    print(f"  not put back ({why}): {op['write']}", file=sys.stderr)
+                    left.append(op)
+                    continue
                 cur = _read_text(op["write"])
                 if cur != op.get("after") and not force:
                     print(f"  not put back (changed since vortex_tidy wrote it; --undo --force overwrites): "
@@ -2533,12 +2659,18 @@ def undo(force=False):
                 continue
             try:
                 if "rmdir" in op:
+                    why = _path_link_reason(op["rmdir"], top) if top else ""
+                    if why:
+                        raise OSError(f"refusing to recreate the folder: {why}")
                     os.makedirs(op["rmdir"], exist_ok=True)
                 elif os.path.exists(op["dst"]):
                     if os.path.exists(op["src"]):
                         print(f"  not put back (something is at {op['src']} already): {op['dst']}", file=sys.stderr)
                         left.append(op)
                         continue
+                    why = (_path_link_reason(op["src"], top) or _path_link_reason(op["dst"], top)) if top else ""
+                    if why:
+                        raise OSError(f"refusing to put it back: {why}")
                     os.makedirs(os.path.dirname(op["src"]), exist_ok=True)
                     os.rename(op["dst"], op["src"])
                     back += 1
@@ -2777,439 +2909,14 @@ def finish_conversions(cstate):
 
 
 # ---------------------------------------------------------------- asset repairs: the originals, for --undo
-# Before a mod's asset repairs (and the tidy section of its bug report) are made, every file they can change is
-# copied to <backups folder>\tidy\<run>\assets\<mod folder>\<path in the mod> and journaled with its hash; after
-# them the mod folder is compared with how it was: each changed file gets its new hash, each new file (repaired
-# copies under new names, the mod's own Off\ copies, a new bug report) is listed as made by the run. --undo puts
-# each original back at its own path (in place, so a Vortex hard link stays one; file times as they were) and
-# removes the files the run made. It never "reverses" a repair: the kept original is the file as it was.
-ASSET_BACKUP_DIR = "assets"
-ASSET_OPS = ("asset", "asset_after", "asset_created", "asset_mkdir", "asset_unbacked", "asset_lp_record")
-
-
-def _is_asset_op(op):
-    return any(k in op for k in ASSET_OPS)
-
-
-def _xp(p):
-    """p with Windows' \\\\?\\ prefix when it is long (so it can still be opened); unchanged elsewhere."""
-    if os.name != "nt" or len(p) < 240 or p.startswith("\\\\?\\"):
-        return p
-    return "\\\\?\\" + os.path.abspath(p)
-
-
-def _unxp(p):
-    return p[4:] if p.startswith("\\\\?\\") else p
-
-
-def _nk(p):
-    return os.path.normcase(os.path.abspath(_unxp(p)))
-
-
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(_xp(path), "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _tree_state(root):
-    """({key: (path, size, mtime_ns)} of every file under root, {key: path} of its folders)."""
-    files, dirs = {}, {}
-    for base, ds, fns in os.walk(_xp(root)):
-        base = _unxp(base)
-        for d in ds:
-            p = os.path.join(base, d)
-            dirs[_nk(p)] = p
-        for fn in fns:
-            p = os.path.join(base, fn)
-            try:
-                st = os.stat(_xp(p))
-            except OSError:
-                continue
-            files[_nk(p)] = (p, st.st_size, st.st_mtime_ns)
-    return files, dirs
-
-
-def _lp_module():
-    import mwdialog_longpaths
-    return mwdialog_longpaths
-
-
-def _repair_candidates(root, fixes, lp_plan, lpm=None, data_dir=None):
-    """Every existing file one mod's repairs can change or replace: each repaired file and the files beside it
-    with the same name (a .dds becoming .tga, a .wav becoming .mp3...), an ASCII rename's new path, the mod's
-    plugins (renames and short paths are written into them), its bug reports, the repair notes beside its
-    Off\\ originals, and for short paths the moved files and the models naming them."""
-    root = os.path.abspath(root)
-    out = set()
-
-    def add(p):
-        p = os.path.abspath(_unxp(p))
-        if os.path.isfile(_xp(p)):
-            out.add(p)
-
-    def with_siblings(p):
-        add(p)
-        d, b = os.path.split(os.path.abspath(_unxp(p)))
-        stem = os.path.splitext(b)[0].lower()
-        try:
-            names = os.listdir(_xp(d))
-        except OSError:
-            return
-        for n in names:
-            if os.path.splitext(n)[0].lower() == stem:
-                add(os.path.join(d, n))
-
-    for kind, full, _rel, job in fixes:
-        with_siblings(full)
-        if kind == "ascii" and isinstance(job, str):
-            with_siblings(os.path.join(root, job))
-            try:
-                import mwdialog_assets as _ah
-                for _fn, p in _ah._plugin_listing(root, data_dir):
-                    if p.lower().endswith((".esp", ".omwaddon")):
-                        add(p)
-            except Exception:
-                pass
-    try:
-        names = os.listdir(_xp(root))
-    except OSError:
-        names = []
-    for e in names:
-        if os.path.splitext(e)[1].lower() in (".esp", ".esm", ".omwaddon"):
-            add(os.path.join(root, e))
-        elif e.lower() == "bugreports":
-            for base, _ds, fns in os.walk(_xp(os.path.join(root, e))):
-                for fn in fns:
-                    add(os.path.join(_unxp(base), fn))
-        elif e.lower() == "off":
-            for base, _ds, fns in os.walk(_xp(os.path.join(root, e))):
-                for fn in fns:
-                    if fn.lower().endswith((".repaired.sha256", DUMMY_MARK)):
-                        add(os.path.join(_unxp(base), fn))
-    if lp_plan:
-        fs = (lambda r: r.replace("\\", os.sep).replace("/", os.sep))
-        pairs = {}
-        for lp in lp_plan:
-            for rel in [lp["orig"], lp["short"]] + [x for t in (lp.get("twins") or []) for x in t]:
-                add(os.path.join(root, fs(rel)))
-            pairs[lp["orig"].replace("/", "\\").strip().lower().lstrip("\\")] = lp["short"]
-        mroot = next((os.path.join(root, d) for d in names if d.lower() == "meshes"), None)
-        for base, _ds, fns in (os.walk(_xp(mroot)) if mroot else ()):
-            for fn in fns:
-                if not fn.lower().endswith(".nif"):
-                    continue
-                nf = os.path.join(_unxp(base), fn)
-                try:
-                    with open(_xp(nf), "rb") as f:
-                        data = f.read()
-                    hit = lpm is None or bool(lpm.rewrite_nif_textures(data, pairs)[0])
-                except Exception:                     # can't tell: keep it to be safe
-                    hit = True
-                if hit:
-                    add(nf)
-    return out
-
-
-def _linked_names(paths, files):
-    """The other names under the mod folder (files: _tree_state's) that are hard links to one of paths (Vortex's
-    packages can link one file into both the payload and Extras): a repair in place changes them too, so their
-    originals must be kept as well."""
-    ids = set()
-    for p in paths:
-        try:
-            st = os.stat(_xp(p))
-        except OSError:
-            continue
-        if st.st_nlink > 1:
-            ids.add((st.st_dev, st.st_ino))
-    if not ids:
-        return set()
-    out = set()
-    for p, _size, _mt in files.values():
-        try:
-            st = os.stat(_xp(p))
-        except OSError:
-            continue
-        if (st.st_dev, st.st_ino) in ids:
-            out.add(p)
-    return out
-
-
-class AssetJournal:
-    """Keeps, for --undo, the original of every file one mod's asset repairs change (see above). Inactive (does
-    nothing) without a run folder for the originals (args._audit, set by --apply)."""
-
-    def __init__(self, args, staging=None):
-        self.audit = getattr(args, "_audit", None) if args is not None else None
-        self.head = {"run": time.strftime("%Y-%m-%d %H:%M:%S"), "what": "assets",
-                     "staging": staging or getattr(args, "staging", None)}
-        self.head.update(getattr(args, "_journal_extra", None) or {})
-        self.started = False
-
-    def _write(self, recs):
-        if not recs:
-            return
-        if not self.started:
-            recs = [self.head] + recs
-            self.started = True
-        os.makedirs(os.path.dirname(os.path.abspath(JOURNAL)), exist_ok=True)
-        with open(JOURNAL, "a", encoding="utf-8") as j:
-            for r in recs:
-                j.write(json.dumps(r) + "\n")
-            j.flush()
-            os.fsync(j.fileno())
-
-    def begin(self, folder, root, candidates):
-        """Copy each candidate to the run's originals folder (read back and compared) and journal it, before
-        anything is changed. Raises OSError when an original can't be kept: then the mod must not be repaired."""
-        if not self.audit:
-            return None
-        root = os.path.abspath(root)
-        files, dirs = _tree_state(root)
-        candidates = set(candidates) | _linked_names(candidates, files)
-        bdir = os.path.join(self.audit, ASSET_BACKUP_DIR, folder)
-        recs, kept = [], {}
-        for p in sorted(candidates):
-            rel = os.path.relpath(p, root)
-            if rel == os.pardir or rel.startswith(os.pardir + os.sep):
-                rel = os.path.join("_outside", os.path.splitdrive(p)[1].lstrip("\\/"))
-            bak = os.path.join(bdir, rel)
-            k = 2
-            while os.path.exists(_xp(bak)):           # the queue repairs a mod a second time: keep both
-                bak = os.path.join(bdir + f".{k}", rel)
-                k += 1
-            os.makedirs(_xp(os.path.dirname(bak)), exist_ok=True)
-            shutil.copy2(_xp(p), _xp(bak))
-            h = _sha256(p)
-            if _sha256(bak) != h:
-                raise OSError(f"the copy of {p} reads back different")
-            recs.append({"asset": p, "backup": bak, "before": h, "mtime_ns": os.stat(_xp(p)).st_mtime_ns,
-                         "mod": folder})
-            kept[_nk(p)] = (p, h, bak)
-        self._write(recs)
-        return {"folder": folder, "root": root, "files": files, "dirs": dirs, "kept": kept}
-
-    def end(self, tok, lp_plan=()):
-        """Journal what the repairs did to the mod folder: new hashes, new files and folders."""
-        if tok is None:
-            return
-        files, dirs = _tree_state(tok["root"])
-        recs = [{"asset_mkdir": p} for k, p in sorted(dirs.items(), key=lambda kv: len(kv[0]))
-                if k not in tok["dirs"]]
-        for k, (p, _size, _mt) in sorted(files.items()):
-            if k in tok["files"] or k in tok["kept"]:
-                continue
-            try:
-                recs.append({"asset_created": p, "sha": _sha256(p)})
-            except OSError as e:
-                recs.append({"asset_created": p, "sha": None})
-                print(f"  (could not read {p}: {e})", file=sys.stderr)
-        for k, (p, h, bak) in sorted(tok["kept"].items()):
-            if k not in files:
-                recs.append({"asset_after": p, "after": None})
-                continue
-            try:
-                h2 = _sha256(p)
-            except OSError:
-                h2 = "?"
-            if h2 == h:
-                recs.append({"asset_after": p, "unchanged": True})
-            else:
-                recs.append({"asset_after": p, "after": h2})
-        for k, (p, size, mt) in sorted(tok["files"].items()):
-            if k in tok["kept"]:
-                continue
-            now = files.get(k)
-            if now is None or now[1:] != (size, mt):
-                print(f"  WARNING: {p} was changed by a repair without its original kept; --undo can't put it back",
-                      file=sys.stderr)
-                recs.append({"asset_unbacked": p})
-        mod = os.path.basename(os.path.normpath(tok["root"]))
-        recs += [{"asset_lp_record": lp["orig"], "mod": mod} for lp in (lp_plan or ())]
-        self._write(recs)
-        self._drop_unchanged(tok, recs)
-
-    @staticmethod
-    def _drop_unchanged(tok, recs):
-        """Originals of files the repairs left as they were are not needed: removed again (never the journal)."""
-        same = {_nk(r["asset_after"]) for r in recs if r.get("unchanged")}
-        for k in same:
-            bak = tok["kept"][k][2]
-            try:
-                os.remove(_xp(bak))
-                d = os.path.dirname(bak)
-                while os.path.isdir(_xp(d)) and not os.listdir(_xp(d)):
-                    os.rmdir(_xp(d))
-                    d = os.path.dirname(d)
-            except OSError:
-                pass
-
-
-def _asset_undo_plan(ops):
-    """{key: {"path", "orig": None (no file there before the run) or (sha, backup, mtime_ns), "state": the hash the
-    run left (None: no file; "?": unknown, the run stopped), "touched"}} from one --apply's asset ops, in journal
-    order. A file journaled twice (the queue repairs a mod again) keeps its first original."""
-    plan = {}
-    for op in ops:
-        if "asset" in op:
-            k = _nk(op["asset"])
-            e = plan.get(k)
-            if e is None:
-                e = plan[k] = {"path": op["asset"], "orig": (op["before"], op["backup"], op.get("mtime_ns")),
-                               "touched": False}
-            e["state"], e["pending"] = "?", op["before"]          # until its after line says what happened
-        elif "asset_after" in op:
-            e = plan.get(_nk(op["asset_after"]))
-            if e is None:
-                continue
-            if op.get("unchanged"):
-                e["state"] = e.get("pending")
-            else:
-                e["state"], e["touched"] = op.get("after"), True
-        elif "asset_created" in op:
-            k = _nk(op["asset_created"])
-            e = plan.setdefault(k, {"path": op["asset_created"], "orig": None})
-            e["state"], e["touched"] = op.get("sha"), True
-    for e in plan.values():
-        if e["state"] == "?":
-            e["touched"] = True                       # the run stopped before saying: put the original back
-    return plan
-
-
-def _current(path):
-    """The file's hash, or None when there is no file."""
-    return _sha256(path) if os.path.isfile(_xp(path)) else None
-
-
-def _asset_preflight(plan, force):
-    """Why the asset originals can't all be put back, or []. Nothing is changed."""
-    out = []
-    for e in plan.values():
-        if not e["touched"]:
-            continue
-        p = e["path"]
-        try:
-            cur = _current(p)
-        except OSError as ex:
-            out.append(f"{p}: can't be read ({ex})")
-            continue
-        if e["orig"] is None:                         # made by the run: removed, unless changed since
-            if cur is not None and e["state"] not in (cur, "?", None) and not force:
-                out.append(f"{p}: made by the repairs, but changed since (--undo --force removes it anyway)")
-            continue
-        before, bak, _mt = e["orig"]
-        if cur == before:
-            continue                                  # as it was already
-        if e["state"] != "?" and cur != e["state"] and not force:
-            out.append(f"{p}: changed since it was repaired (--undo --force puts the original back anyway)")
-            continue
-        try:
-            ok = _sha256(bak) == before
-        except OSError:
-            out.append(f"{p}: its original is missing (was kept at {bak})")
-            continue
-        if not ok:
-            out.append(f"{p}: its kept original ({bak}) has a different hash than the file had")
-    return out
-
-
-def _put_back(path, bak, before, mtime_ns):
-    with open(_xp(bak), "rb") as f:
-        data = f.read()
-    if hashlib.sha256(data).hexdigest() != before:
-        raise OSError(f"its kept original ({bak}) has a different hash than the file had")
-    if os.path.isfile(_xp(path)) and MS.must_replace(path):    # before deploy: a new file, never through a link
-        MS.replace_bytes(_xp(path), data)
-    elif os.path.isfile(_xp(path)):
-        with open(_xp(path), "r+b") as f:             # in place (outside a staged run)
-            f.seek(0)
-            f.write(data)
-            f.truncate()
-            f.flush()
-            os.fsync(f.fileno())
-    else:
-        os.makedirs(_xp(os.path.dirname(path)), exist_ok=True)
-        with open(_xp(path), "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-    if _sha256(path) != before:
-        raise OSError("it reads back different after writing")
-    if mtime_ns:                                      # a plugin's date is its place in the load order
-        os.utime(_xp(path), ns=(mtime_ns, mtime_ns))
-
-
-def _asset_undo(plan, ops, force):
-    """Put the asset originals back (after _asset_preflight): the files the run made go first, then each original
-    goes back to its own path, then the folders the run made (if empty) and its short-path records. Returns
-    (originals put back, files removed, [paths that failed], repair records): the repair records in Off
-    (.repaired.sha256, tidy dummies), which the run also changes, are counted on their own, not as originals."""
-    restored = removed = records = 0
-
-    def is_record(p):
-        return p.lower().endswith((".repaired.sha256", DUMMY_MARK))
-    failed = []
-    for e in plan.values():
-        if not e["touched"] or e["orig"] is not None:
-            continue
-        p = e["path"]
-        try:
-            cur = _current(p)
-            if cur is None:
-                continue
-            if e["state"] not in (cur, "?", None) and not force:
-                raise OSError("changed since the repairs made it")
-            os.remove(_xp(p))
-            if is_record(p):
-                records += 1
-            else:
-                removed += 1
-        except OSError as ex:
-            print(f"  could not remove {p}: {ex}", file=sys.stderr)
-            failed.append(p)
-    for e in plan.values():
-        if not e["touched"] or e["orig"] is None:
-            continue
-        p = e["path"]
-        before, bak, mt = e["orig"]
-        try:
-            if _current(p) == before:
-                continue
-            _put_back(p, bak, before, mt)
-            if is_record(p):
-                records += 1
-            else:
-                restored += 1
-        except OSError as ex:
-            print(f"  could not put back {p}: {ex}", file=sys.stderr)
-            failed.append(p)
-    for d in sorted({op["asset_mkdir"] for op in ops if "asset_mkdir" in op}, key=len, reverse=True):
-        try:
-            if os.path.isdir(_xp(d)) and not os.listdir(_xp(d)):
-                os.rmdir(_xp(d))
-        except OSError:
-            pass
-    for op in ops:
-        if "asset_unbacked" in op:
-            print(f"  not put back (its original was not kept): {op['asset_unbacked']}", file=sys.stderr)
-    lp = [op for op in ops if "asset_lp_record" in op]
-    if lp:
-        try:
-            lpm = _lp_module()
-            rec = lpm.Record(HERE)
-            drop = {(lpm.norm(op["asset_lp_record"]), (op.get("mod") or "").lower()) for op in lp}
-            keep = [x for x in rec.moves if not (x.get("by") == "tidy"
-                                                  and (lpm.norm(x["orig"]), (x.get("mod") or "").lower()) in drop)]
-            if len(keep) != len(rec.moves):
-                rec.moves = keep
-                rec.save()
-        except Exception as ex:                       # the files are back; only the record is stale
-            print(f"  (mwdialog_longpaths.json not updated: {ex}; mwdialog_check --longpaths-undo may list moves "
-                  f"that are undone already)", file=sys.stderr)
-    return restored, removed, failed, records
+# The asset journal and undo code lives in mwdialog_assetjournal.py; every name stays callable here.
+import mwdialog_assetjournal as AJ                           # noqa: E402
+from mwdialog_assetjournal import (                          # noqa: E402,F401
+    ASSET_BACKUP_DIR, ASSET_OPS, _is_asset_op, _xp, _unxp, _nk, _sha256, _tree_state, _lp_module,
+    _repair_candidates, _linked_names, AssetJournal, _asset_undo_plan, _current, _asset_preflight,
+    _put_back, _asset_undo,
+)
+AJ.bind(sys.modules[__name__])
 
 
 def _luafix():
@@ -3224,6 +2931,43 @@ def _luafix():
 
 CORE_KEY = "MWSE core (Data Files\\MWSE\\core)"   # lua_check()'s entry for MWSE's own core files
 
+
+def lua_console_lines(reps):
+    """Compact console output for the Lua check: mod heading, then one line per file and degree, with
+    counts for each rule in brackets (for example ``reported 2 [G5], 1 [G7]``)."""
+    out = []
+    degrees = (("report", "reported", ""),
+               ("report-serious", "reported-serious", ""),
+               ("medium", "medium", " (fix with --level=medium)"),
+               ("high", "high", " (will be fixed with --apply)"))
+    for d, rep in reps:
+        block = []
+        for _p, e in sorted(rep.files.items(), key=lambda x: (x[1]["mod"].lower(), x[1]["rel"].lower())):
+            rel = e["rel"]
+            if e.get("error"):
+                block.append(f"    {rel} could not be checked ({e['error']})")
+                continue
+            by = {}
+            for f in e["findings"]:
+                if f["conf"] in ("report", "report-serious", "medium", "high"):
+                    rules = by.setdefault(f["conf"], {})
+                    rules[f["rule"]] = rules.get(f["rule"], 0) + 1
+            if by:
+                block.append(f"    {rel}")
+                for conf, label, note in degrees:
+                    rules = by.get(conf)
+                    if not rules:
+                        continue
+                    parts = ", ".join(f"{n} [{rule}]" for rule, n in sorted(rules.items()))
+                    block.append(f"      {label} {parts}{note}")
+            elif e.get("patch") and e["patch"].get("ok"):
+                block.append(f"    {rel}")
+                rules = ", ".join(e["patch"].get("rules") or [])
+                block.append(f"      patch ready: {rules} (will be fixed with --apply)")
+        if block:
+            out.append(d)
+            out += block
+    return out
 
 def lua_check(args):
     """mwdialog_luafix on each mod's MWSE Lua files (nothing written): {"reps", "merged", "body" (the plan's Lua
@@ -3276,11 +3020,9 @@ def lua_check(args):
     # at --lua-level high, medium-confidence repairs are planned but not patched: count them so the summary says so
     n_medium = 0 if getattr(args, "lua_level", "high") != "high" else sum(
         1 for _d, r in reps for e in r.files.values() if any(f["conf"] == "medium" for f in e.get("findings", ())))
-    print("\n".join(out[:300]))
-    if len(out) > 300:
-        print(f"    ... ({len(out) - 300} more lines in {PLAN})")
-    print("\n  Lua findings by rule:")
-    print("\n".join(lf.summary_lines(total, "    ")) or "    none")
+    compact = lua_console_lines(reps)
+    if compact:
+        print("\n".join(compact))
     try:
         import mwdialog_assets as ah
         ah.shared_cache(game_dir).flush()
@@ -3289,9 +3031,8 @@ def lua_check(args):
     merged = lf.Report()
     for _d, rep in reps:
         merged.files.update(rep.files)
-    print(f"  {n_ok} Lua file(s) to patch" + ("" if args.apply else " (run with --apply)"))
     return {"reps": reps, "merged": merged, "body": "\n".join(out + lf.summary_lines(total)), "n_ok": n_ok,
-            "n_medium": n_medium, "checker": checker, "done": [], "lf": lf}
+            "n_medium": n_medium, "counts": total, "checker": checker, "done": [], "lf": lf}
 
 
 def lua_pending(lres):
@@ -3379,471 +3120,17 @@ def asset_action_lines(ent):
 
 
 # ---------------------------------------------------------------- broken assets: the original to Off\, a dummy in place
-# A file the asset check finds broken (empty, not the format its name says, truncated, a model the game crashes
-# on, an MP3 with no audio) can't be repaired: the original goes to <mod>\Off\broken\<plugin>\<path> (where the
-# asset tools already keep broken originals) and a small valid file of the same format takes its place, so the
-# plugins and models naming it still find one. Beside the kept original, <original>.tidy-dummy records the
-# dummy's path and SHA-256: a later run knows the file at that path is tidy's dummy (while it is unchanged) and
-# neither reports it nor replaces it again. Like every repair, it is journaled: --undo puts the original back and
-# removes the dummy's Off copy and its mark.
-DUMMY_MARK = ".tidy-dummy"
-
-
-def _rk(rel):
-    return rel.replace("/", "\\").strip("\\").lower()
-
-
-def _placeholder_bgra(rel):
-    """The colour mwdialog_media's placeholder textures use: a flat normal map for *_n / *_nm..., black for
-    glow, reflection and specular maps (so they add nothing), plain grey otherwise."""
-    stem = os.path.splitext(os.path.basename(rel.replace("\\", "/")).lower())[0]
-    if stem.endswith(("_nm", "_n", "_normal", "_nrm")):
-        return (255, 128, 128, 255)
-    if stem.endswith(("_glow", "_g", "_ref", "_spec", "_s", "_em", "_lum")):
-        return (0, 0, 0, 255)
-    return (128, 128, 128, 255)
-
-
-def dummy_tga(rel):
-    """A 4x4 uncompressed 24-bit TGA in the placeholder colour."""
-    b, g, r, _a = _placeholder_bgra(rel)
-    head = struct.pack("<BBBHHBHHHHBB", 0, 0, 2, 0, 0, 0, 0, 0, 4, 4, 24, 0)
-    return head + bytes((b, g, r)) * 16
-
-
-def dummy_bmp(rel):
-    """A 4x4 24-bit BMP in the placeholder colour (rows of 12 bytes: no padding needed)."""
-    b, g, r, _a = _placeholder_bgra(rel)
-    px = bytes((b, g, r)) * 16
-    return (struct.pack("<2sIHHI", b"BM", 54 + len(px), 0, 0, 54)
-            + struct.pack("<IiiHHIIiiII", 40, 4, 4, 1, 24, 0, len(px), 2835, 2835, 0, 0) + px)
-
-
-def dummy_png(rel):
-    """A 4x4 8-bit RGB PNG in the placeholder colour."""
-    import zlib
-    b, g, r, _a = _placeholder_bgra(rel)
-
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-    rows = b"".join(b"\0" + bytes((r, g, b)) * 4 for _ in range(4))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
-
-
-def dummy_dds(rel):
-    """A 4x4 uncompressed DDS in the placeholder colour (as mwdialog_media's placeholder_dds)."""
-    w = h = 4
-    head = struct.pack("<4sIIIIIII44sIIIIIIIIIIIII", b"DDS ", 124, 0x100F, h, w, w * 4, 0, 0, bytes(44),
-                       32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000, 0x1000, 0, 0, 0, 0)
-    return head + bytes(_placeholder_bgra(rel)) * (w * h)
-
-
-def dummy_icon():
-    """A 32x32 inventory icon (as mwdialog_media's placeholder_icon): a grey square with a red "!", so a missing
-    icon is visible."""
-    w = h = 32
-    head = struct.pack("<4sIIIIIII44sIIIIIIIIIIIII", b"DDS ", 124, 0x100F, h, w, w * 4, 0, 0, bytes(44),
-                       32, 0x41, 0, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000, 0x1000, 0, 0, 0, 0)
-    px = bytearray()
-    for y in range(h):
-        for x in range(w):
-            edge = x in (0, w - 1) or y in (0, h - 1)
-            bar = 13 <= x <= 18 and 4 <= y <= 20 and not (y >= 17 and x in (13, 18))
-            dot = 13 <= x <= 18 and 23 <= y <= 27
-            px += bytes((40, 40, 210, 255)) if bar or dot else \
-                bytes((60, 60, 60, 255)) if edge else bytes((110, 110, 110, 255))
-    return head + bytes(px)
-
-
-def dummy_jpg(rel):
-    """An 8x8 greyscale baseline JPEG, flat, in the placeholder colour's brightness: one block whose only
-    coefficient is its DC term (quantisation 1), with one-code Huffman tables."""
-    b, g, r, _a = _placeholder_bgra(rel)
-    dc = 8 * (int(round(0.299 * r + 0.587 * g + 0.114 * b)) - 128)    # a flat block's DC term is 8x its level
-    cat = abs(dc).bit_length()
-    bits = "0"                                                         # the DC table's one code: category `cat`
-    if cat:
-        bits += format(dc if dc > 0 else dc + (1 << cat) - 1, f"0{cat}b")
-    bits += "0"                                                        # the AC table's one code: end of block
-    bits += "1" * (-len(bits) % 8)
-    scan = bytearray()
-    for i in range(0, len(bits), 8):
-        scan.append(int(bits[i:i + 8], 2))
-        if scan[-1] == 0xFF:
-            scan.append(0)                                             # byte stuffing
-
-    def seg(marker, body):
-        return struct.pack(">BBH", 0xFF, marker, len(body) + 2) + body
-
-    def dht(cls, sym):
-        return seg(0xC4, bytes((cls << 4,)) + bytes((1,)) + bytes(15) + bytes((sym,)))
-    return (b"\xff\xd8" + seg(0xDB, b"\0" + b"\1" * 64)
-            + seg(0xC0, struct.pack(">BHHB", 8, 8, 8, 1) + b"\x01\x11\x00")
-            + dht(0, cat) + dht(1, 0)
-            + seg(0xDA, b"\x01\x01\x00\x00\x3f\x00") + bytes(scan) + b"\xff\xd9")
-
-
-def dummy_wav():
-    """0.2 s of silence: 22,050 Hz mono 16-bit PCM."""
-    rate, n = 22050, 4410
-    data = bytes(2 * n)
-    return (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt "
-            + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16) + b"data" + struct.pack("<I", len(data)) + data)
-
-
-def dummy_mp3():
-    """Silence: 8 MPEG-1 Layer III frames (128 kbit/s, 44.1 kHz, 417 bytes each) whose side information is all
-    zero - no audio data, so every frame decodes as silence."""
-    return (b"\xff\xfb\x90\x64" + bytes(413)) * 8
-
-
-NIF_HEAD = b"NetImmerse File Format, Version 4.0.0.2\n"
-
-
-def dummy_nif():
-    """The smallest model the game loads: a NIF 4.0.0.2 with one empty NiNode (no name links, identity transform,
-    no properties, children or effects) as its root. It draws nothing - the asset tools treat a lone empty node
-    as made so on purpose."""
-    def s(t):
-        return struct.pack("<I", len(t)) + t
-    node = (s(b"NiNode") + s(b"vortex_tidy dummy") + struct.pack("<ii", -1, -1) + struct.pack("<H", 0)
-            + struct.pack("<3f", 0, 0, 0) + struct.pack("<9f", 1, 0, 0, 0, 1, 0, 0, 0, 1) + struct.pack("<f", 1)
-            + struct.pack("<3f", 0, 0, 0) + struct.pack("<IIII", 0, 0, 0, 0))   # properties, bbox, children, effects
-    return NIF_HEAD + struct.pack("<II", 0x04000002, 1) + node + struct.pack("<Ii", 1, 0)
-
-
-GENERATED = {".dds": "a 4x4 placeholder texture", ".tga": "a 4x4 placeholder TGA", ".bmp": "a 4x4 placeholder BMP",
-             ".png": "a 4x4 placeholder PNG", ".jpg": "an 8x8 placeholder JPEG", ".jpeg": "an 8x8 placeholder JPEG",
-             ".wav": "a silent WAV", ".mp3": "a silent MP3", ".nif": "an empty, invisible model (one empty node)"}
-
-# Models: by default a missing or broken mesh gets the game's Dwemer coin (the stand-in mwdialog_check --fix uses,
-# read out of the core Morrowind.bsa), so the gap is easy to spot in the game without its giant error marker.
-# --no-coins (NO_COINS) uses the empty, invisible model made in code instead; so does a game without the coin in
-# its Morrowind.bsa, and the plan says so. The plan line says which ({"dummy": "coin"} or "empty"), so --apply
-# refuses a plan made in the other mode. Either kind is marked the same way (.tidy-dummy, by its SHA-256), so a
-# later run in the other mode leaves the dummies already there alone.
-NO_COINS = False
-COIN_NIF = "meshes\\m\\misc_dwrv_coin00.nif"
-COIN_WHAT = "the game's Dwemer coin (misc_dwrv_coin00.nif from Morrowind.bsa)"
-NO_COIN_NOTE = "the Dwemer coin isn't in Morrowind.bsa here"
-
-
-# Core game files tidy looks for by name and expects as shipped: Morrowind.bsa itself, the coin in it and the
-# .kf stand-in in it. One that is missing or changed is collected here (CORE_MISSING: key -> [what is wrong,
-# [what tidy did instead]]) and shown once per run as a warning that the core files were altered (core_warning,
-# printed at the end of the run and written at the end of the plan file). It never stops anything. Tribunal.bsa
-# and Bloodmoon.bsa are optional sources (a copy may come from them when there): never warned about. Without a
-# Data Files folder at all tidy is simply not in a game folder: not warned about either (assets_check notes it).
-CORE_MISSING = {}
-CORE_WARN_HEAD = "WARNING: THE CORE MORROWIND GAME FILES HAVE BEEN ALTERED"
-
-
-def _core_missing(key, what, instead):
-    if os.path.isdir(_data_dir()):
-        got = CORE_MISSING.setdefault(key, [what, []])
-        if instead not in got[1]:
-            got[1].append(instead)
-
-
-def core_warning():
-    """The core-files warning (lines, no trailing newline), or [] when nothing core was found missing."""
-    if not CORE_MISSING:
-        return []
-    bar = "!" * 78
-    out = [bar, CORE_WARN_HEAD, ""]
-    for what, instead in CORE_MISSING.values():
-        out += [f"  - {what}", f"    ({'; '.join(instead)})"]
-    out += ["",
-            "  The game's own archives must stay exactly as shipped: mods override them, they never replace",
-            "  them. A modified, replaced or missing core file can break the game and every mod built on it,",
-            "  in ways no tool can detect. vortex_tidy carried on (nothing was blocked), but you should restore",
-            "  the original files now: in Steam, right-click Morrowind > Properties > Installed Files > Verify",
-            "  integrity of game files (GOG Galaxy: Manage installation > Verify / Repair), or reinstall the",
-            "  game's original Morrowind.bsa. Then run vortex_tidy again.",
-            bar]
-    return out
-
-
-def print_core_warning():
-    lines = core_warning()
-    if lines:
-        print("\n" + "\n".join(lines))
-
-
-def coin_nif():
-    """The Dwemer coin model out of the core Morrowind.bsa (nothing written anywhere), or None (and the core
-    files warning: the coin is a known core file)."""
-    import mwdialog_bsa as BSA
-    bsa = os.path.join(_data_dir(), "Morrowind.bsa")
-    instead = "broken models get the empty, invisible model instead of the Dwemer coin"
-    if not os.path.isfile(bsa):
-        _core_missing("Morrowind.bsa", "Morrowind.bsa is missing from Data Files", instead)
-        return None
-    try:
-        entry = BSA.bsa_index(bsa).get(COIN_NIF)
-        if entry is None:
-            _core_missing(COIN_NIF, f"{COIN_NIF} is not in Morrowind.bsa", instead)
-            return None
-        with open(bsa, "rb") as f:
-            f.seek(entry[0])
-            b = f.read(entry[1])
-    except (OSError, ValueError, struct.error, BSA.FormatError) as e:
-        _core_missing("Morrowind.bsa", f"Morrowind.bsa can't be read ({e})", instead)
-        return None
-    if len(b) == entry[1] and b.startswith(NIF_HEAD):
-        return b
-    _core_missing(COIN_NIF, f"{COIN_NIF} in Morrowind.bsa is not a Morrowind model any more", instead)
-    return None
-
-
-def nif_dummy(kind=None):
-    """(bytes, what, kind "coin"/"empty") of a model dummy: kind None follows NO_COINS (the coin, else - or
-    without one in Morrowind.bsa - the empty model); "coin" is the coin or (None, why, "coin")."""
-    want = kind or ("empty" if NO_COINS else "coin")
-    if want == "coin":
-        b = coin_nif()
-        if b is not None:
-            return b, COIN_WHAT, "coin"
-        if kind == "coin":
-            return None, f"{NO_COIN_NOTE} any more", "coin"
-        return dummy_nif(), f"{GENERATED['.nif']}, as {NO_COIN_NOTE}", "empty"
-    return dummy_nif(), GENERATED[".nif"], "empty"
-
-
-def generate_dummy(rel):
-    """(bytes, what) of a dummy made in code for rel's type, or None."""
-    ext = os.path.splitext(rel)[1].lower()
-    if ext == ".dds" and _rk(rel).startswith("icons\\"):
-        return dummy_icon(), "a 32x32 placeholder icon"
-    make = {".dds": dummy_dds, ".tga": dummy_tga, ".bmp": dummy_bmp, ".png": dummy_png, ".jpg": dummy_jpg,
-            ".jpeg": dummy_jpg, ".wav": lambda r: dummy_wav(), ".mp3": lambda r: dummy_mp3(),
-            ".nif": lambda r: dummy_nif()}.get(ext)
-    return (make(rel), GENERATED[ext]) if make else None
-
-
-# A type no dummy can be made for in code (.kf animations, .bik videos, .fnt/.tex fonts...) gets a copy of a core
-# game file of that type: from Morrowind.bsa, Tribunal.bsa, Bloodmoon.bsa, or core loose files in Data Files (the
-# Video and Fonts folders; a file Vortex deployed, a hard link, never counts). First choice: the core file at the
-# same path (the one the mod replaces); then one nothing uses (its name appears in none of the active plugins nor
-# in Morrowind.ini); for a .kf then the small animation the asset tools always used (xin_dagoth_bridge00.kf);
-# then any core file of the type. Each type's pick is cached in vortex_tidy_dummy_sources.json until the plugins,
-# Morrowind.ini or the archives change. Nothing is copied out ahead of time and no dummy file is shipped.
-CORE_BSAS = ("Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa")
-CORE_LOOSE_DIRS = ("video", "fonts")
-KF_FALLBACK = "meshes\\i\\xin_dagoth_bridge00.kf"
-DUMMY_SOURCES = "vortex_tidy_dummy_sources.json"
-
-
-def _data_dir():
-    return os.path.join(HERE, "Data Files")
-
-
-def _ini_plugins(game_dir):
-    """The plugins Morrowind.ini loads ([Game Files] GameFileN=), or None without an ini."""
-    try:
-        with open(os.path.join(game_dir, "Morrowind.ini"), encoding="cp1252", errors="replace") as f:
-            text = f.read()
-    except OSError:
-        return None
-    out, on = [], False
-    for ln in text.splitlines():
-        s = ln.strip()
-        if s.startswith("["):
-            on = s.lower() == "[game files]"
-        elif on and s.lower().startswith("gamefile") and "=" in s:
-            out.append(s.split("=", 1)[1].strip())
-    return out
-
-
-def _reference_files(staging):
-    """The files whose text says what the game uses: Morrowind.ini, the base game's masters it loads (Morrowind,
-    Tribunal, Bloodmoon .esm: a read-only exception, mwdialog_staged) and every staged mod's plugins (which may be
-    active once deployed). No other plugin in Data Files is read before deploy."""
-    data = _data_dir()
-    out = [os.path.join(HERE, "Morrowind.ini")]
-    names = _ini_plugins(HERE)
-    if names is None:
-        names = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"]
-    out += [os.path.join(data, n) for n in names if n.lower() in MS.CORE_MASTERS]
-    for d in (os.listdir(staging) if staging and os.path.isdir(staging) else ()):
-        md = os.path.join(staging, d)
-        if os.path.isdir(md):
-            out += [os.path.join(md, e) for e in os.listdir(md) if os.path.splitext(e)[1].lower() in (".esm", ".esp")]
-    return [p for p in out if os.path.isfile(p)]
-
-
-def _stat_sig(paths):
-    rows = []
-    for p in paths:
-        try:
-            st = os.stat(p)
-            rows.append([os.path.normcase(p), st.st_size, st.st_mtime_ns])
-        except OSError:
-            pass
-    return hashlib.sha1(json.dumps(sorted(rows)).encode()).hexdigest()
-
-
-def _core_candidates(ext):
-    """[(kind "bsa"/"loose", archive or "", path under Data Files, offset, size)] of the core files of a type."""
-    import mwdialog_bsa as BSA
-    data, out = _data_dir(), []
-    instead = f"a {ext} dummy is copied from the other core files, if any"
-    for name in CORE_BSAS:
-        p = os.path.join(data, name)
-        if not os.path.isfile(p):
-            if name == "Morrowind.bsa":
-                _core_missing(name, "Morrowind.bsa is missing from Data Files", instead)
-            continue
-        try:
-            idx = BSA.bsa_index(p)
-        except (OSError, ValueError, struct.error, BSA.FormatError) as e:
-            if name == "Morrowind.bsa":
-                _core_missing(name, f"Morrowind.bsa can't be read ({e})", instead)
-            continue
-        if name == "Morrowind.bsa" and ext == ".kf" and KF_FALLBACK not in idx:
-            _core_missing(KF_FALLBACK, f"{KF_FALLBACK} is not in Morrowind.bsa",
-                          "a .kf dummy is copied from the other core animations, if any")
-        out += [("bsa", name, n, off, size) for n, (off, size) in sorted(idx.items()) if n.endswith(ext) and size > 0]
-    relative = MP.relative_to(data)
-    for top in (os.listdir(data) if os.path.isdir(data) else ()):
-        if top.lower() not in CORE_LOOSE_DIRS:
-            continue
-        for dp, _ds, fns in os.walk(os.path.join(data, top)):
-            for fn in sorted(fns):
-                if not fn.lower().endswith(ext):
-                    continue
-                p = os.path.join(dp, fn)
-                try:
-                    st = os.stat(p)
-                except OSError:
-                    continue
-                if st.st_nlink == 1 and st.st_size > 0:        # a Vortex-deployed file is a hard link: not core
-                    out.append(("loose", "", relative(p).lower(), 0, st.st_size))
-    return out
-
-
-def _read_core(c):
-    kind, bsa, rel, off, size = c
-    data = _data_dir()
-    if kind == "bsa":
-        with open(os.path.join(data, bsa), "rb") as f:
-            f.seek(off)
-            b = f.read(size)
-    else:
-        with open(os.path.join(data, rel), "rb") as f:
-            b = f.read()
-    if len(b) != size:
-        raise OSError(f"{rel}: read {len(b)} of {size} bytes")
-    return b
-
-
-def _core_label(c, how):
-    kind, bsa, rel, _off, _size = c
-    name = rel.replace("\\", "/").rsplit("/", 1)[-1]
-    return f"a copy of the game's {name} ({bsa if kind == 'bsa' else 'Data Files'}; {how})"
-
-
-def _used(c, ext, text):
-    stem = os.path.splitext(c[2].replace("/", "\\").split("\\")[-1])[0].lower()
-    if ext == ".kf" and stem.startswith("x"):
-        stem = stem[1:]                               # x<model>.kf plays for <model>.nif
-    return stem.encode("cp1252", "replace") in text
-
-
-_REF_TEXT = {}
-
-
-def _reference_text(files):
-    key = _stat_sig(files)
-    if key not in _REF_TEXT:
-        parts = []
-        for p in files:
-            try:
-                with open(p, "rb") as f:
-                    parts.append(f.read().lower())
-            except OSError:
-                pass
-        _REF_TEXT.clear()
-        _REF_TEXT[key] = b"\n".join(parts)
-    return _REF_TEXT[key]
-
-
-def core_dummy(rel, staging=None):
-    """(bytes, what) of a core game file to stand in for a broken file at rel, or None (see above)."""
-    ext = os.path.splitext(rel)[1].lower()
-    if not ext:
-        return None
-    cands = _core_candidates(ext)
-    if not cands:
-        return None
-    k = _rk(rel)
-    for c in cands:                                   # the core file the mod's file replaces
-        if c[2].replace("/", "\\").lower() == k:
-            return _read_core(c), _core_label(c, "the original this file replaces")
-    files = _reference_files(staging)
-    sig = hashlib.sha1((_stat_sig(files) + _stat_sig([os.path.join(_data_dir(), n) for n in CORE_BSAS])).encode()
-                       ).hexdigest()
-    cache_path = MP.state_path(HERE, DUMMY_SOURCES)
-    try:
-        with open(cache_path, encoding="utf-8") as f:
-            cache = json.load(f)
-    except (OSError, ValueError):
-        cache = {}
-    hit = cache.get(ext) if isinstance(cache, dict) else None
-    if isinstance(hit, dict) and hit.get("sig") == sig:
-        c = next((x for x in cands if list(x[:3]) == hit.get("pick")), None)
-        if c is not None:
-            try:
-                b = _read_core(c)
-                if _sha256_bytes(b) == hit.get("sha"):
-                    return b, _core_label(c, hit.get("how", "cached choice"))
-            except OSError:
-                pass
-    text = _reference_text(files)
-    pick = how = None
-    unused = sorted((c for c in cands if not _used(c, ext, text)), key=lambda c: (c[4], c[2]))
-    if unused:
-        pick, how = unused[0], "nothing in your plugins uses it"
-    elif ext == ".kf":
-        pick = next((c for c in cands if c[2] == KF_FALLBACK), None)
-        how = "the small animation the asset tools use as a stand-in"
-    if pick is None:
-        pick, how = sorted(cands, key=lambda c: (c[4], c[2]))[0], "no unused one was found, so a used one"
-    b = _read_core(pick)
-    cache[ext] = {"sig": sig, "pick": list(pick[:3]), "sha": _sha256_bytes(b), "how": how}
-    try:
-        os.makedirs(os.path.dirname(os.path.abspath(cache_path)), exist_ok=True)
-        with open(cache_path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(cache, f, indent=1, sort_keys=True)
-        os.replace(cache_path + ".tmp", cache_path)
-    except OSError:
-        pass                                          # only the cache: the pick stands
-    return b, _core_label(pick, how)
-
-
-def dummy_bytes(rel, m=None, staging=None, nif=None):
-    """(bytes, what it is) of the dummy for a broken file at rel, or (None, why there is none): a model gets the
-    coin or the empty model (nif_dummy; nif: the kind the plan named), another type one made in code when it
-    can be (GENERATED), else a copy of a core game file. m is not used (kept for callers)."""
-    if os.path.splitext(rel)[1].lower() == ".nif":
-        return nif_dummy(nif)[:2]
-    got = generate_dummy(rel)
-    if got:
-        return got
-    ext = os.path.splitext(rel)[1].lower()
-    try:
-        got = core_dummy(rel, staging)
-    except OSError as e:
-        return None, f"no dummy for {ext} files: the core game file couldn't be read ({e})"
-    if got:
-        return got
-    return None, (f"no dummy for {ext or 'extension-less'} files: none can be made in code and the game data has "
-                  f"no core file of that type to copy (it would need a dummy shipped with the tools)")
-
-
-def _sha256_bytes(b):
-    return hashlib.sha256(b).hexdigest()
+# The dummy builders and core game file lookups live in mwdialog_dummies.py; every name stays callable here.
+import mwdialog_dummies as DM                              # noqa: E402
+from mwdialog_dummies import (                             # noqa: E402,F401
+    DUMMY_MARK, _rk, _placeholder_bgra, dummy_tga, dummy_bmp, dummy_png, dummy_dds, dummy_icon,
+    dummy_jpg, dummy_wav, dummy_mp3, NIF_HEAD, dummy_nif, GENERATED, NO_COINS, COIN_NIF, COIN_WHAT,
+    NO_COIN_NOTE, CORE_MISSING, CORE_WARN_HEAD, _core_missing, core_warning, print_core_warning,
+    coin_nif, nif_dummy, generate_dummy, CORE_BSAS, CORE_LOOSE_DIRS, KF_FALLBACK, DUMMY_SOURCES,
+    _data_dir, _ini_plugins, _reference_files, _stat_sig, _core_candidates, _read_core, _core_label,
+    _used, _REF_TEXT, _reference_text, core_dummy, dummy_bytes, _sha256_bytes,
+)
+DM.bind(sys.modules[__name__])
 
 
 def tidy_dummies(root):
@@ -4068,11 +3355,11 @@ def assets_check(args):
         acts = asset_action_lines(ent)
         total_issue += len(issues)
         total_fix += len(acts)
-        print(f"\n{d}")
-        for sev, rel, msg in issues[:12]:
-            print(f"    {sev:5} {rel}: {msg}")
-        if len(issues) > 12:
-            print(f"    ... and {len(issues) - 12} more")
+        if acts:
+            print(f"  {d} requires {len(acts)} asset fix" + ("" if len(acts) == 1 else "es"))
+        else:
+            print(f"  {d}: {len(issues)} asset issue" + ("" if len(issues) == 1 else "s")
+                  + " (no automatic fix)")
         body.append(f"\n{d}")
         body += [f"    {a}" for a in acts]
         body += [f"      issue: {sev} {rel}: {msg}" for sev, rel, msg in issues]
@@ -4095,10 +3382,8 @@ def assets_check(args):
     if st.get("no_dummy"):
         print(f"  broken files left as they are, no safe dummy for: {', '.join(sorted(st['no_dummy']))}")
     if st.get("mips_skipped"):
-        print(f"  {st['mips_skipped']} texture(s) without mipmaps left alone: no world model of their own "
-              f"mod draws them (menu / MCM / icon / effect pictures, or a texture pack; mwdialog_check's asset "
-              f"check judges texture packs against the models that are deployed). Patterns: "
-              f"{ah.MIP_EXEMPT_RECORD}")
+        print(f"  {st['mips_skipped']:,} textures without mipmaps were left in place: no 3D model in the "
+              f"same mod uses them (menu, icon or texture-pack pictures). Patterns: {ah.MIP_EXEMPT_RECORD}")
     res["body"] = "\n".join(body + [summary])
     _prune_asset_cache(args, res)
     return res
@@ -4528,11 +3813,62 @@ def summary_lines(args, moves, lres, ares, done=None):
     if plan and lres and lres.get("n_medium"):
         rows.append(("Lua scripts with medium fixes", lres["n_medium"]))
     w = max(len(k) for k, _n in rows)
-    return ["", f"vortex_tidy summary ({'plan' if plan else 'done'}):"] + [f"  {k + ':':<{w + 1}} {n:>6,}"
-                                                                          for k, n in rows]
+    lines = []
+    if lres:
+        lf = lres.get("lf")
+        counts = lres.get("counts") or {}
+        if counts and lf is not None:
+            lines.append("")
+            lines.append("  Lua findings by rule:")
+            lines += lf.summary_lines(counts, "    ") or ["    none"]
+        lines.append(f"  {lres.get('n_ok', 0)} Lua file(s) to patch"
+                     + ("" if getattr(args, "apply", False) else " (run with --apply)"))
+    lines += ["", "=" * 70, f"vortex_tidy summary ({'plan' if plan else 'done'}):", "=" * 70]
+    lines += [f"  {k + ':':<{w + 1}} {n:>6,}" for k, n in rows]
+    plain = []
+    nmods = getattr(args, "_mods_checked", None)
+    if nmods is None:
+        try:
+            staging = getattr(args, "staging", None)
+            if staging and os.path.isdir(staging):
+                nmods = sum(1 for d in os.listdir(staging) if os.path.isdir(os.path.join(staging, d))
+                            and d.lower() != "off")
+        except OSError:
+            nmods = None
+    if nmods:
+        plain.append(f"Checked {nmods:,.0f} mod" + ("" if nmods == 1 else "s") + ".")
+    if lres and lres.get("counts"):
+        counts = lres["counts"]
+        shimmed = sum(n for (_r, c), n in counts.items() if c == "shimmed")
+        reports = sum(n for (_r, c), n in counts.items() if c in ("report", "report-serious"))
+        infos = sum(n for (_r, c), n in counts.items() if c == "info")
+        bits = []
+        if shimmed:
+            bits.append(f"{shimmed:,} log shim notes already covered")
+        if reports:
+            bits.append(f"{reports:,} warnings")
+        if infos:
+            bits.append(f"{infos:,} info notes")
+        if bits:
+            plain.append("Lua check: " + ", ".join(bits) + ".")
+    if plan:
+        if len(moved) or len(acts) or (lres and lres.get("n_ok")) or CONVERT or REVIEW:
+            plain.append("Result: review the plan, then run again with --apply.")
+        else:
+            plain.append("Result: nothing to fix.")
+    else:
+        plain.append("Result: done.")
+    if plain:
+        lines.append("")
+        lines += ["  " + x for x in plain]
+    return lines
+
+
+NOTHING_TO_FIX = False              # a plan run that ended with "Nothing to fix." (the console pause skips it)
 
 
 def plan_main(args):
+    global NOTHING_TO_FIX
     text, _parts, moves, lres, ares = fresh_plan(args)
     PF.write_atomic(PLAN, text)
     print("\n".join(summary_lines(args, moves, lres, ares)))
@@ -4544,6 +3880,7 @@ def plan_main(args):
     if moves or REVIEW or CONVERT or (lres and lres["n_ok"]) or assets_pending(ares) or due:
         print("\nNothing changed. Review the plan, run again with --apply, then Deploy in Vortex.")
     else:
+        NOTHING_TO_FIX = True
         print("\nNothing to fix.")
     if lres and lres.get("n_medium"):
         print(f"{lres['n_medium']} Lua script(s) have medium-confidence repairs, not patched at the default level: "
@@ -4761,11 +4098,21 @@ def _journal_stagings():
 
 def _main_with_notice():
     try:
-        return main()
+        rc = main()
     finally:
         ah = sys.modules.get("mwdialog_assets")
         if ah is not None:
             ah.broken_models_notice()
+    # started from Explorer or a shortcut (the batch file says so): keep the window open when there is an
+    # error or a plan to read, but not when the output is redirected (nobody would see the prompt) or the
+    # plan run ended with "Nothing to fix.": then the process ends cleanly
+    if (os.environ.get("VORTEX_TIDY_PAUSE") and sys.stdout.isatty() and sys.stdin.isatty()
+            and ((rc or 0) != 0 or not NOTHING_TO_FIX)):
+        try:
+            input("\nPress Enter to close this window.")
+        except (EOFError, KeyboardInterrupt):
+            pass
+    return rc
 
 
 if __name__ == "__main__":

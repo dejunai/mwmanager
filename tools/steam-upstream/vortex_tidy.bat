@@ -23,11 +23,11 @@ if not defined PY (
     exit /b 9009
 )
 
-set "PAUSE_AT_END="
-echo %CMDCMDLINE% | find /i "/c" >nul && set "PAUSE_AT_END=1"
+set "VORTEX_TIDY_PAUSE="
+echo %CMDCMDLINE% | find /i "/c" >nul && set "VORTEX_TIDY_PAUSE=1"
+rem the script pauses only when there is something to read (and skips "Nothing to fix." / redirected output)
 
 %PY% "%~dp0vortex_tidy.py" %*
 set "RC=%ERRORLEVEL%"
 title vortex_tidy %* - finished (exit code %RC%)
-if defined PAUSE_AT_END pause
 exit /b %RC%

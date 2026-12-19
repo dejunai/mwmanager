@@ -3,6 +3,7 @@
 and when nobody can answer it says why and what it did."""
 import builtins
 import io
+import os
 import struct
 import sys
 
@@ -182,3 +183,41 @@ def test_r_keeps_an_older_build_and_turns_off_the_newer_one(tmp_path, monkeypatc
     run(tmp_path, "--redundant", "--redundant-auto")
     assert len(asked) == 1 and "[r] keep it, turn off New.esp" in asked[0]
     assert order(tmp_path) == ["TD.esm", "Old.esp"]
+
+
+def _swap_game(tmp_path, big_masters_of=False, lua=None):
+    """Small.esp doubles Big.esp (so [r] would offer turning Big off)."""
+    spec = [BASE, ("Small.esp", [misc("a", 7)], MW, ""), ("Big.esp", [misc("a", 7), misc("b", 9)], MW, "")]
+    if big_masters_of:                                  # Patch.esp lists Big.esp as a master
+        spec.append(("Patch.esp", [misc("q", 3), cell_of("Patch Cell", ["q"])], MW + [("Big.esp", 0)], ""))
+    df, _p = game(tmp_path, spec)
+    if lua:
+        path = os.path.join(df, "MWSE", "mods", "mod", "main.lua")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(lua)
+
+
+def test_r_is_not_offered_for_a_plugin_other_plugins_need_as_a_master(tmp_path, monkeypatch):
+    _swap_game(tmp_path, big_masters_of=True)
+    asked = console(monkeypatch, ["r", "k", "k"])
+    run(tmp_path, "--redundant")
+    prompts = [a for a in asked if "Small.esp" in a and "turn it off" in a]
+    assert len(prompts) == 1 and "[r]" not in prompts[0]
+    assert "Big.esp" in order(tmp_path) and "Patch.esp" in order(tmp_path)       # "r" was not an option, nothing off
+
+
+def test_r_is_not_offered_for_a_plugin_a_lua_mod_asks_for_by_name(tmp_path, monkeypatch):
+    _swap_game(tmp_path, lua='if tes3.isModActive("Big.esp") then end\n')
+    asked = console(monkeypatch, ["r", "k", "k"])
+    run(tmp_path, "--redundant")
+    prompts = [a for a in asked if "Small.esp" in a and "turn it off" in a]
+    assert len(prompts) == 1 and "[r]" not in prompts[0]
+    assert "Big.esp" in order(tmp_path)
+
+
+def test_r_is_still_offered_when_nothing_needs_the_other_plugin(tmp_path, monkeypatch):
+    _swap_game(tmp_path)
+    asked = console(monkeypatch, ["k"])
+    run(tmp_path, "--redundant")
+    assert len(asked) == 1 and "[r] keep it, turn off Big.esp" in asked[0]

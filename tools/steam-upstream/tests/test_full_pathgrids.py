@@ -105,3 +105,35 @@ def test_full_final_pass_still_runs_pathgrids(tmp_path, monkeypatch):
         m.IN_FULL = False
         m.FULL_FINAL_PASS = False
     assert hits, "the last --full --fix must still call repair_pathgrids"
+
+
+def _fake_full(monkeypatch, fail_at):
+    """--full with main() faked: the step number fail_at (1-based) returns 2, the others succeed."""
+    steps = []
+
+    def fake(argv):
+        steps.append(list(argv[1:]))
+        return 2 if len(steps) == fail_at else 0
+    monkeypatch.setattr(m, "main", fake)
+    monkeypatch.setattr(m, "full_check", lambda *a, **k: 0)
+    monkeypatch.setattr(m, "full_missing_masters", lambda *a, **k: [])
+    monkeypatch.setattr(m, "full_reset", lambda *a, **k: 0)
+    monkeypatch.setattr(m, "multipatch_aside", lambda *a, **k: 0)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    return steps
+
+
+def test_a_full_that_stops_early_says_the_suite_data_is_from_the_previous_run(tmp_path, monkeypatch, capsys):
+    _fake_full(monkeypatch, 2)
+    (tmp_path / "Data Files").mkdir()
+    assert m.run_full(full_args(tmp_path, no_redundant=True, no_interactive=True, fresh_answers=True)) == 2
+    out = " ".join(capsys.readouterr().out.split())
+    assert "--full stopped:" in out
+    assert "still reflects the previous run" in out and "mwcollide, mwfloatfix" in out
+
+
+def test_a_full_that_finishes_the_last_step_does_not_say_it(tmp_path, monkeypatch, capsys):
+    _fake_full(monkeypatch, 0)
+    (tmp_path / "Data Files").mkdir()
+    m.run_full(full_args(tmp_path, no_redundant=True, no_interactive=True, fresh_answers=True))
+    assert "still reflects the previous run" not in " ".join(capsys.readouterr().out.split())

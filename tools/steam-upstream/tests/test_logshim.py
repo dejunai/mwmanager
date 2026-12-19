@@ -823,3 +823,14 @@ def test_f1_in_a_second_file_follows_whether_the_patch_reaches_it(tmp_path):
     e, rep = plan(tmp_path / "b", {"log.lua": logger_file, "other.lua": ELSEWHERE})
     assert {f["conf"] for f in f1_of(e["other.lua"])} == {"high"}            # the wrapped logger may be the one it uses
     assert "F1" in e["log.lua"]["patch"]["rules"]
+
+
+def test_the_log_exempt_shim_removal_keeps_crlf_line_endings(tmp_path):
+    """log_exempt reads bytes now: a CRLF file keeps its CRLF (no whole-file line-ending rewrite)."""
+    src = lf.log_shim("testmod", CFG).replace("\n", "\r\n") + "mwse.log('detail')\r\n"
+    e, _ = plan(tmp_path, {"main.lua": src}, c=cfg(exemptMods=["testmod"]))
+    ent = e["main.lua"]
+    assert ent["patch"] is not None and ent["patch"]["ok"]
+    text = ent["patch"]["text"]
+    assert "localpatch_logshim" not in text
+    assert "\r\n" in text and "\n" not in text.replace("\r\n", "")

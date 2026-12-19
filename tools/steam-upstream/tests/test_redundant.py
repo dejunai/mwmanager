@@ -342,3 +342,61 @@ def test_an_older_build_that_still_wins_records_is_asked_not_turned_off_by_auto(
     (tmp_path / "Morrowind.ini").write_text("[Game Files]\n", encoding="cp1252")
     run(tmp_path, "--redundant-auto", "--no-interactive")
     assert order(tmp_path) == ["TD.esm", "Old.esp", "New.esp"]
+
+
+def test_a_superseded_check_reads_each_master_once(tmp_path, monkeypatch):
+    """Two candidates both compare their records with TD.esm's: its bytes are read for the record index once, not
+    again for every candidate."""
+    import mwdialog_redundant as R
+    td_ = [("TD.esm", 0)]
+    df, paths = game(tmp_path, [td(), ("Torches.esp", [misc(i, 5) for i in IDS[:6]], td_, ""),
+                                ("Flames.esp", [misc(i, 9) for i in IDS[:6]], td_, ""),
+                                ("Glow.esp", [misc(i, 5) for i in IDS[6:12]], td_, ""),
+                                ("Fire.esp", [misc(i, 9) for i in IDS[6:12]], td_, "")])
+    reads = []
+    real = R.read_plugin_bytes
+    monkeypatch.setattr(R, "read_plugin_bytes", lambda p: reads.append(os.path.basename(p)) or real(p))
+    r = find(df, ["TD.esm", "Torches.esp", "Flames.esp", "Glow.esp", "Fire.esp"])
+    assert sorted(e["plugin"] for e in r["superseded"]) == ["glow.esp", "torches.esp"]
+    # one read of the file to summarize it, one for its record index: the records then come by offset
+    assert reads.count("TD.esm") == 2, reads
+
+
+def names_prices_game(tmp_path, names_made_for, prices_rename=False):
+    """The audit's fixture: TD.esm (size S) has 20 items. Names.esp renames all of them; Prices.esp (later, made for
+    the installed TD.esm) changes their price - and also the name when prices_rename."""
+    df = tmp_path / "Data Files"
+    df.mkdir()
+    size = os.path.getsize(write(str(df), "TD.esm", td()[1]))
+    made = {"stale": size - 1, "installed": size}[names_made_for]
+    write(str(df), "Names.esp", [misc(i, 1, "Renamed") for i in IDS], [("TD.esm", made)])
+    write(str(df), "Prices.esp", [misc(i, 9, "Better name" if prices_rename else "Thing") for i in IDS],
+          [("TD.esm", size)])
+    m.write_load_order(str(tmp_path), ["TD.esm", "Names.esp", "Prices.esp"])
+    (tmp_path / "Morrowind.ini").write_text("[Game Files]\n", encoding="cp1252")
+    return str(df)
+
+
+def test_an_older_build_that_changes_a_field_the_later_plugin_leaves_alone_stays_on(tmp_path):
+    """Names.esp is older than Prices.esp by its master size, but its renames are kept by the Multipatch (Prices
+    leaves the name alone): not turned off, not even by --redundant-auto."""
+    df = names_prices_game(tmp_path, "stale")
+    [e] = find(df, ["TD.esm", "Names.esp", "Prices.esp"])["superseded"]
+    assert (e["plugin"], e["older"], e["confidence"], e["left"]) == ("names.esp", True, "medium", [])
+    run(tmp_path, "--redundant-auto", "--no-interactive")
+    assert order(tmp_path) == ["TD.esm", "Names.esp", "Prices.esp"]
+
+
+def test_a_plugin_made_for_the_installed_master_is_not_superseded_for_a_field_the_later_one_leaves_alone(tmp_path):
+    df = names_prices_game(tmp_path, "installed")
+    assert find(df, ["TD.esm", "Names.esp", "Prices.esp"])["superseded"] == []
+    run(tmp_path, "--redundant-auto", "--no-interactive")
+    assert order(tmp_path) == ["TD.esm", "Names.esp", "Prices.esp"]
+
+
+def test_an_older_build_whose_every_change_the_later_plugin_makes_again_goes(tmp_path):
+    df = names_prices_game(tmp_path, "stale", prices_rename=True)
+    [e] = find(df, ["TD.esm", "Names.esp", "Prices.esp"])["superseded"]
+    assert (e["plugin"], e["older"], e["confidence"]) == ("names.esp", True, "high")
+    run(tmp_path, "--redundant-auto", "--no-interactive")
+    assert order(tmp_path) == ["TD.esm", "Prices.esp"]

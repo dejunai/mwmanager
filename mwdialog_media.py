@@ -209,6 +209,11 @@ def dds_info(head):
     if len(head) < 128 or head[:4] != b"DDS ":
         return None
     h, w, _pitch, depth, mips = struct.unpack_from("<5I", head, 12)
+    if not w or not h or w > 65536 or h > 65536:
+        return None
+    mips = max(1, mips)
+    if mips > max(w.bit_length(), h.bit_length()):          # more levels than the dimensions allow
+        return None
     caps2 = struct.unpack_from("<I", head, 112)[0]
     if caps2 & 0x200 or caps2 & 0x200000 or depth > 1:          # cube map / volume
         return None
@@ -229,13 +234,24 @@ def dds_info(head):
         bpp = bits
     if not block and not bpp:
         return None
-    return w, h, max(1, mips), hdr, block, bpp
+    return w, h, mips, hdr, block, bpp
 
 
 def dds_level_size(w, h, block, bpp):
     if block:
         return max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * block
     return max(1, (w * bpp + 7) // 8) * h
+
+
+def dds_total_size(w, h, mips, hdr, block, bpp, limit=None):
+    """Total bytes of the header and every mip level; None as soon as the sum passes `limit`."""
+    total, lw, lh = hdr, w, h
+    for _ in range(mips):
+        total += dds_level_size(lw, lh, block, bpp)
+        if limit is not None and total > limit:
+            return None
+        lw, lh = max(1, lw // 2), max(1, lh // 2)
+    return total
 
 
 def dds_reduce(data, max_edge=TEXTURE_MAX_EDGE):
@@ -253,9 +269,13 @@ def dds_reduce(data, max_edge=TEXTURE_MAX_EDGE):
         return None, "already small enough"
     if mips <= k:
         return None, "it has no smaller versions inside it (mipmaps) to fall back on"
-    sizes = [dds_level_size(max(w >> i, 1), max(h >> i, 1), block, bpp) for i in range(mips)]
-    if hdr + sum(sizes) > len(data):
-        return None, "the file is shorter than its header says"
+    sizes, total = [], hdr
+    for i in range(mips):
+        one = dds_level_size(max(w >> i, 1), max(h >> i, 1), block, bpp)
+        total += one
+        if total > len(data):
+            return None, "the file is shorter than its header says"
+        sizes.append(one)
     start = hdr + sum(sizes[:k])
     body = data[start:start + sum(sizes[k:])]
     nw, nh = max(w >> k, 1), max(h >> k, 1)

@@ -348,32 +348,217 @@ def iter_functions(src: str):
             yield name, params, body, start.start()
 
 
+_EVENT_HEAD = re.compile(r"event\s*\.\s*register\s*([({])", re.I)
+_LONG_OPEN = re.compile(r"\[(=*)\[")
+EVENT_SCAN_LIMIT = 65536      # characters one event.register call may span (bounds the manual scan)
+
+
+def _strip_lua_comments(src: str) -> str:
+    """Lua source with comments blanked out (newlines kept, strings and long strings kept). One linear pass, so
+    a long comment cannot make event extraction slow."""
+    out = list(src)
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if c in "\"'":
+            q, i = c, i + 1
+            while i < n:
+                if src[i] == "\\":
+                    i += 2
+                    continue
+                if src[i] == q:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if c == "[":
+            m = _LONG_OPEN.match(src, i)
+            if m:
+                close = "]" + m.group(1) + "]"
+                j = src.find(close, m.end())
+                i = n if j < 0 else j + len(close)
+                continue
+        if c == "-" and i + 1 < n and src[i + 1] == "-":
+            m = _LONG_OPEN.match(src, i + 2)
+            if m:
+                close = "]" + m.group(1) + "]"
+                j = src.find(close, m.end())
+                end = n if j < 0 else j + len(close)
+            else:
+                j = src.find("\n", i + 2)
+                end = n if j < 0 else j
+            for k in range(i, end):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = end
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _skip_ws(s: str, i: int, end: int) -> int:
+    while i < end and s[i] in " \t\r\n":
+        i += 1
+    return i
+
+
+def _parse_event_string(s: str, i: int, end: int):
+    """(text, index after it) of a quoted or [[long]] string at/after whitespace from i, else ("", i)."""
+    i = _skip_ws(s, i, end)
+    if i >= end:
+        return "", i
+    c = s[i]
+    if c in "\"'":
+        j, buf = i + 1, []
+        while j < end:
+            if s[j] == "\\" and j + 1 < end:
+                buf.append(s[j + 1])
+                j += 2
+                continue
+            if s[j] == c:
+                return "".join(buf), j + 1
+            buf.append(s[j])
+            j += 1
+        return "", i
+    if c == "[":
+        m = _LONG_OPEN.match(s, i)
+        if m:
+            close = "]" + m.group(1) + "]"
+            k = s.find(close, m.end(), end)
+            if k >= 0:
+                return s[m.end():k], k + len(close)
+    return "", i
+
+
+def _scan_balanced(s: str, i: int, end: int, open_c: str, close_c: str, limit: int) -> int:
+    """Index just after the bracket that closes s[i] (== open_c), or -1 when not closed within `limit` chars.
+    Skips quoted and long strings. Linear in the text it scans."""
+    depth, j, stop = 0, i, min(end, i + limit)
+    while j < stop:
+        c = s[j]
+        if c in "\"'":
+            q, j = c, j + 1
+            while j < stop:
+                if s[j] == "\\":
+                    j += 2
+                    continue
+                if s[j] == q:
+                    j += 1
+                    break
+                j += 1
+            continue
+        if c == "[":
+            m = _LONG_OPEN.match(s, j)
+            if m:
+                close = "]" + m.group(1) + "]"
+                k = s.find(close, m.end(), stop)
+                if k < 0:
+                    return -1
+                j = k + len(close)
+                continue
+        if c == open_c:
+            depth += 1
+        elif c == close_c:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return -1
+
+
+def _arg_end(s: str, i: int, end: int, limit: int) -> int:
+    """Index of the next ',' or ')' outside strings and nested brackets from i, or -1 within `limit` chars."""
+    depth, j, stop = 0, i, min(end, i + limit)
+    while j < stop:
+        c = s[j]
+        if c in "\"'":
+            q, j = c, j + 1
+            while j < stop:
+                if s[j] == "\\":
+                    j += 2
+                    continue
+                if s[j] == q:
+                    j += 1
+                    break
+                j += 1
+            continue
+        if c == "[":
+            m = _LONG_OPEN.match(s, j)
+            if m:
+                close = "]" + m.group(1) + "]"
+                k = s.find(close, m.end(), stop)
+                if k < 0:
+                    return -1
+                j = k + len(close)
+                continue
+        if c in "({[":
+            depth += 1
+        elif c in ")}]":
+            if depth == 0:
+                return j if c == ")" else -1
+            depth -= 1
+        elif c == "," and depth == 0:
+            return j
+        j += 1
+    return -1
+
+
+def _filter_of(body: str) -> str:
+    fm = _FILTER_FIELD.search(body)
+    return re.sub(r"\s+", " ", fm.group(1).strip()) if fm else ""
+
+
 def extract_events(src: str) -> list[dict]:
-    """Registered events and any filter expression, from event.register calls."""
+    """Registered events and any filter expression, from event.register calls. Comments are stripped first and
+    each call is scanned by hand with a size limit: malformed or unclosed calls cost linear time, not
+    regex backtracking."""
+    text = _strip_lua_comments(src)
+    n = len(text)
     found = []
-    for m in _EVENT_CALL.finditer(src):
-        name = (m.group(1) or m.group(2) or "").strip()
-        if not name:
-            continue
-        filt = ""
-        if m.group(4):
-            fm = _FILTER_FIELD.search(m.group(4))
-            if fm:
-                filt = re.sub(r"\s+", " ", fm.group(1).strip())
-        found.append({"event": name, "filter": filt})
-    for m in _EVENT_TABLE.finditer(src):
-        body = m.group(1)
-        em = _EVENT_FIELD.search(body)
-        if not em:
-            continue
-        name = (em.group(1) or em.group(2) or "").strip()
-        if not name:
-            continue
-        filt = ""
-        fm = _FILTER_FIELD.search(body)
-        if fm:
-            filt = re.sub(r"\s+", " ", fm.group(1).strip())
-        found.append({"event": name, "filter": filt})
+    pos = 0
+    while True:
+        m = _EVENT_HEAD.search(text, pos)
+        if not m:
+            break
+        pos = m.end()
+        if m.group(1) == "(":
+            name, j = _parse_event_string(text, m.end(), n)
+            name = name.strip()
+            if not name:
+                continue
+            j = _skip_ws(text, j, n)
+            if j >= n or text[j] != ",":
+                continue
+            k = _arg_end(text, j + 1, n, EVENT_SCAN_LIMIT)
+            if k < 0:
+                continue
+            if text[k] == ")":
+                pos = k + 1
+                found.append({"event": name, "filter": ""})
+                continue
+            j = _skip_ws(text, k + 1, n)
+            if j >= n or text[j] != "{":
+                continue
+            e2 = _scan_balanced(text, j, n, "{", "}", EVENT_SCAN_LIMIT)
+            if e2 < 0:
+                continue
+            filt = _filter_of(text[j + 1:e2 - 1])
+            after = _skip_ws(text, e2, n)
+            pos = after + 1 if after < n and text[after] == ")" else e2
+            found.append({"event": name, "filter": filt})
+        else:
+            e2 = _scan_balanced(text, m.end() - 1, n, "{", "}", EVENT_SCAN_LIMIT)
+            if e2 < 0:
+                continue
+            body = text[m.end():e2 - 1]
+            em = _EVENT_FIELD.search(body)
+            if not em:
+                continue
+            name = (em.group(1) or em.group(2) or "").strip()
+            if not name:
+                continue
+            pos = e2
+            found.append({"event": name, "filter": _filter_of(body)})
     # dedupe
     seen = set()
     unique = []

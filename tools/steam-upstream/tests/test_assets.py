@@ -2,7 +2,7 @@
 import os
 import struct
 
-from conftest import ah, m, plugin, rec, records_of, sub, tes3, z
+from conftest import _load, ah, m, plugin, rec, records_of, sub, tes3, z
 
 
 # ---------------------------------------------------------------- I4: --restore-unused
@@ -410,3 +410,89 @@ def test_tidy_does_not_strip_a_tag_that_is_already_gone(tmp_path):
     ah.apply_folder(str(tmp_path / "mod"), [("snd", str(sound / "a.mp3"), "Sound\\x\\a.mp3", {"strip": 5130})],
                     m, str(tmp_path), "mod")
     assert (sound / "a.mp3").read_bytes() == frame * 20
+
+
+# ---------------------------------------------------------------- inspection-report fixes
+
+def test_a_failed_asset_pass_is_reported_not_hidden(capsys):
+    class Report:
+        def __init__(self):
+            self.issues = []
+
+        def add(self, *a):
+            self.issues.append(a)
+    r = Report()
+
+    def boom():
+        raise ValueError("bad model")
+    assert ah._pass_or_warn(r, "actor model check", boom, ([], [])) == ([], [])
+    assert len(r.issues) == 1 and r.issues[0][0] == "WARN"
+    assert "actor model check did not run" in r.issues[0][4]
+    assert "actor model check skipped (bad model)" in capsys.readouterr().err
+
+
+def test_an_asset_move_is_journaled_before_it_is_made(tmp_path, monkeypatch):
+    game = tmp_path / "game"
+    data = game / "Data Files"
+    (data / "Meshes").mkdir(parents=True)
+    rel = os.path.join("Meshes", "x.nif")
+    full = data / rel
+    full.write_bytes(b"copy")
+    monkeypatch.setattr(m, "asset_owner_folder", lambda d, r: (None, None))
+    monkeypatch.setattr(ah.MB, "backup_root", lambda g: str(tmp_path / "bk"))
+
+    def crash(a, b):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "replace", crash)
+    ah.apply([("unused", str(full), rel, "unused")], str(data), str(game), m, [])
+    record = (game / ah.UNUSED_RECORD).read_text(encoding="utf-8")
+    assert rel in record                       # recorded before the move, so a crash still leaves it findable
+
+
+def test_a_broken_model_repair_keeps_a_dated_copy_of_a_new_original(tmp_path, monkeypatch):
+    game = tmp_path / "game"
+    data = game / "Data Files"
+    (data / "Meshes").mkdir(parents=True)
+    rel = os.path.join("Meshes", "x.nif")
+    full = data / rel
+    full.write_bytes(b"broken v2")
+    G = _load("mwdialog_generated")
+    monkeypatch.setattr(G, "asset_owner_folder", lambda d, r: (None, None))
+    monkeypatch.setattr(G, "backup_root", lambda g: str(tmp_path / "bk"))
+    orig = tmp_path / "bk" / "asset_originals" / "broken" / rel
+    orig.parent.mkdir(parents=True)
+    orig.write_bytes(b"broken v1")
+    monkeypatch.setattr(m, "stand_in_bytes", lambda r: b"stand-in")
+    ah.apply([("broken", str(full), rel, "broken model")], str(data), str(game), m, [])
+    assert full.read_bytes() == b"stand-in"
+    assert orig.read_bytes() == b"broken v1"                  # the first original is not overwritten
+    dated = [p for p in orig.parent.iterdir() if p != orig and p.read_bytes() == b"broken v2"]
+    assert len(dated) == 1                                     # the new original is kept beside it
+
+
+def test_tidy_broken_repair_keeps_a_dated_copy_of_a_new_original(tmp_path, monkeypatch):
+    mod = tmp_path / "mod"
+    rel = os.path.join("Meshes", "x", "bad.nif")
+    full = mod / rel
+    full.parent.mkdir(parents=True)
+    full.write_bytes(b"new broken")
+    dest = mod / "Off" / "mod" / "broken" / rel
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(b"old broken")
+    monkeypatch.setattr(m, "stand_in_bytes", lambda r: b"stand-in")
+    ah.apply_folder(str(mod), [("broken", str(full), rel, "broken model")], m, str(tmp_path), "mod")
+    assert full.read_bytes() == b"stand-in" and dest.read_bytes() == b"old broken"
+    dated = [p for p in dest.parent.iterdir() if p != dest and p.read_bytes() == b"new broken"]
+    assert len(dated) == 1
+
+
+def test_an_unknown_asset_fix_kind_is_left_as_it_is(tmp_path, monkeypatch):
+    game = tmp_path / "game"
+    data = game / "Data Files"
+    (data / "Meshes").mkdir(parents=True)
+    rel = os.path.join("Meshes", "x.nif")
+    full = data / rel
+    full.write_bytes(b"keep me")
+    monkeypatch.setattr(m, "asset_owner_folder", lambda d, r: (None, None))
+    msg = ah.apply([("weird", str(full), rel, "why")], str(data), str(game), m, [])
+    assert full.read_bytes() == b"keep me" and "unknown repair kind" in msg

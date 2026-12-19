@@ -501,24 +501,75 @@ local function known()
     return data.mwcompanionsKnown
 end
 
--- known companions last seen loaded and not following for 10 s (told to wait): not brought back
+-- known companions told to wait: not brought back. Marked when seen not following for WAIT_SWEEPS sweeps in a row, or
+-- the moment one last seen not following is left behind (its mobile deactivates, or its cell unloads); cleared when
+-- it is seen following the player again
 local function waiting()
     local data = tes3.player.data
     data.mwcompanionsWaiting = data.mwcompanionsWaiting or {}
     return data.mwcompanionsWaiting
 end
 
-local offSince = {}   -- known companion id -> os.clock() it was first seen loaded and not following
+-- sweeps (one second each; none run while a menu is open) in a row a loaded companion is seen not following before
+-- it is marked waiting. Counted in sweeps, not os.clock(), which keeps running in menus
+local WAIT_SWEEPS = 10
+local offTicks = {}   -- known companion id -> sweeps in a row it was seen loaded and not following
 
--- a known companion's reference, loaded or not: by its own id, else by its base id (value saved with it; an
--- actor left in a cell that isn't loaded is found by its base id - Jiub, left in Balmora, 2026-12-10)
-local function knownRef(id, base)
-    local ref = tes3.getReference(id)
-    if not ref and type(base) == "string" then
-        ref = tes3.getReference(base)
-        if ref and ref.id:lower() ~= id:lower() then ref = nil end
+-- a known companion's reference, loaded or not, by the roster's id (an actor left in a cell that isn't loaded is
+-- found this way too: Jiub, left in Balmora, 2026-12-10). The roster's base id is not tried as a second lookup: it
+-- can only return the reference the id already found, so it is not kept as a fallback
+local function knownRef(id) return tes3.getReference(id) end
+
+local function markWaiting(id, why)
+    if waiting()[id] then return end
+    waiting()[id] = true
+    logInfo("[%s] %s waits: not brought back until it follows again (%s)", NAME, id, why)
+end
+
+-- positive evidence that a companion follows: a follower kind and a real follow or escort package (a companion
+-- between packages is neither; refollow gives it one). Attend Me runs its own follow, so its companions count as is
+local function followsPlayer(mob)
+    if core.followerKind(mob) == 0 then return false end
+    if core.isAttendMeCompanion(mob.reference) then return true end
+    local ok, p = pcall(function() return mob.aiPlanner and mob.aiPlanner:getActivePackage() end)
+    return ok and p ~= nil
+end
+
+-- as a mobile deactivates (its cell unloads, or it is left behind): was it told to wait? A fresh reading of its
+-- package first; with no planner left to read (an actor being taken down), the last sweep's reading
+local function toldToWait(mob, id)
+    if mob and mob.reference and not mob.isDead and not mob.reference.disabled and mob.aiPlanner then
+        local ok, p = pcall(function() return mob.aiPlanner:getActivePackage() end)
+        if ok and p ~= nil then return core.followerKind(mob) == 0 and not core.isCollapsed(mob) end
     end
-    return ref
+    return offTicks[id] ~= nil
+end
+
+-- the race this closes: a companion told to wait is only marked after WAIT_SWEEPS sweeps, so leaving the cell sooner
+-- left it "known, not waiting, not here", and the left-behind fetch brought it back
+local function onMobileDeactivated(e)
+    if not (config.enabled and tes3.player and tes3.player.data) then return end
+    local ref = e.reference
+    local id = ref and ref.id
+    if not id or not known()[id] or waiting()[id] then return end
+    local ok, wait = pcall(toldToWait, e.mobile or ref.mobile, id)
+    if ok and wait then
+        offTicks[id] = nil
+        markWaiting(id, "left behind")
+    end
+end
+
+-- on a cell change: one last seen not following that is no longer loaded (the deactivation above did not mark it)
+local function markLeftWaiters()
+    for id in pairs(known()) do
+        if offTicks[id] and not waiting()[id] then
+            local ref = knownRef(id)
+            if not (ref and ref.mobile) then
+                offTicks[id] = nil
+                markWaiting(id, "its cell unloaded")
+            end
+        end
+    end
 end
 
 local function watchFollowers(list)
@@ -532,7 +583,7 @@ local function watchFollowers(list)
     end
     -- the roster (user, 2026-12-10): every loaded NPC with companion = 1 joins it; it leaves when it dies, is disabled
     -- or its companion is set to 0 (dismissed, or a script decided so). Not following for a moment doesn't remove it
-    -- (Jiub was dropped while following); not following for 10 s marks it waiting
+    -- (Jiub was dropped while following); not following for 10 sweeps marks it waiting
     local okList, actors = pcall(function() return tes3.worldController.mobManager.processManager.allMobileActors end)
     for _, m in ipairs(okList and actors or {}) do
         local ref = m.reference
@@ -541,25 +592,22 @@ local function watchFollowers(list)
             logInfo("[%s] %s joins the companion roster", NAME, ref.id)
         end
     end
-    local now = os.clock()
-    for id, base in pairs(known()) do
-        local ref = knownRef(id, base)
+    for id in pairs(known()) do
+        local ref = knownRef(id)
         local mob = ref and ref.mobile
         local gone = ref and (ref.disabled and "disabled" or mob and mob.isDead and "dead"
             or mob and core.companionVar(ref) == 0 and "companion set to 0")
         if gone then
-            known()[id], waiting()[id], offSince[id] = nil, nil, nil
+            known()[id], waiting()[id], offTicks[id] = nil, nil, nil
             logInfo("[%s] %s leaves the companion roster: %s", NAME, id, gone)
         elseif mob then
-            -- told to wait: seen not following for 10 s (a moment off its package, as after a load, is not enough)
+            -- told to wait: seen not following for WAIT_SWEEPS sweeps (a moment off its package, as after a load, is
+            -- not enough); or left behind sooner (onMobileDeactivated). Following again clears both
             if core.followerKind(mob) == 0 and not (ref.data and ref.data.mwcompanionsCollapsed) then
-                offSince[id] = offSince[id] or now
-                if now - offSince[id] >= 10 and not waiting()[id] then
-                    waiting()[id] = true
-                    logInfo("[%s] %s waits: not brought back until it follows again", NAME, id)
-                end
-            else
-                offSince[id], waiting()[id] = nil, nil
+                offTicks[id] = (offTicks[id] or 0) + 1
+                if offTicks[id] >= WAIT_SWEEPS then markWaiting(id, "not following for " .. WAIT_SWEEPS .. " sweeps") end
+            elseif (ref.data and ref.data.mwcompanionsCollapsed) or followsPlayer(mob) then
+                offTicks[id], waiting()[id] = nil, nil
             end
         end
     end
@@ -601,8 +649,8 @@ local function fetchLeftBehind(player, list)
     local here = {}
     for _, f in ipairs(list) do here[f.mobile.reference.id] = true end
     local brought = {}
-    for id, base in pairs(known()) do
-        local ref = knownRef(id, base)
+    for id in pairs(known()) do
+        local ref = knownRef(id)
         local mob = ref and ref.mobile
         -- only one that has followed the player: companion = 1 alone is set on unhired NPCs too (_arh_comp_ag, Codex)
         if ref and not ref.disabled and not here[id] and not (mob and mob.isDead) and not waiting()[id]
@@ -686,7 +734,7 @@ local function warpNow()
     local p = tes3.player
     local far = {}
     for id, base in pairs(known()) do
-        local ref = knownRef(id, base)
+        local ref = knownRef(id)
         if not ref then logInfo("[%s] Warp Now: %s (%s) not found", NAME, id, tostring(base)) end
         local mob = ref and ref.mobile
         if ref and not ref.disabled and not (mob and mob.isDead) and not waiting()[id]
@@ -1069,6 +1117,7 @@ local function onCellChanged(e)
         history[#history + 1] = string.format("%.1f player entered %s", os.clock(), tostring(e.cell and e.cell.id))
         if #history > HISTORY then table.remove(history, 1) end
     end
+    markLeftWaiters()
     if config.muteOnCellChange then muteUntil = os.clock() + 3 end
     if config.warp or config.levitateWater then timer.delayOneFrame(sweep) end
     timer.delayOneFrame(refollowAll)
@@ -1120,6 +1169,7 @@ event.register(tes3.event.initialized, function()
     event.register(QL_REACTIVATE, onQuickLootReactivate, { priority = 1000 })
     event.register(tes3.event.cellChanged, onCellChanged)
     event.register(tes3.event.mobileActivated, onMobileActivated)
+    event.register(tes3.event.mobileDeactivated, onMobileDeactivated)
     event.register(tes3.event.combatStopped, function(e) note(e.actor, "combat stopped") end)
     event.register(tes3.event.infoResponse, function(e)       -- a dialogue result that runs on a watched companion
         local ref = e.reference
@@ -1150,7 +1200,7 @@ event.register(tes3.event.loaded, function()
     lastLog, logCount, feudLogs = {}, 0, 0
     reported, rebuilt, forced, apart = {}, {}, {}, {}
     watched, history = {}, {}
-    offSince = {}   -- the 10 s waiting timer starts over in each save; the saved waiting flag is kept
+    offTicks = {}   -- the sweep count toward waiting starts over in each save; the saved waiting flag is kept
     restartTick()
     for _, cell in ipairs(tes3.getActiveCells()) do      -- actors already in the world when the save loaded
         for ref in cell:iterateReferences({ tes3.objectType.npc, tes3.objectType.creature }) do rearmRecovery(ref) end

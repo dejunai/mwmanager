@@ -52,6 +52,9 @@ FIX_LOGS = ("mwdialog_fixes.log",)
 FIX_LOG_ARCHIVE = "fixes.archive.txt"    # in the backups folder (older tools: <game folder>\\mwdialog_backup)
 BASE_GAME = {"morrowind.esm", "tribunal.esm", "bloodmoon.esm"}
 ARCHIVE_EXT = (".7z", ".zip", ".rar")
+ARCHIVE_MEMBER_LIMIT = 256 * 1024 * 1024   # most bytes read from one archive member (a plugin)
+ARCHIVE_TOTAL_LIMIT = 512 * 1024 * 1024    # most bytes read from one archive in one lookup
+ARCHIVE_LIST_LIMIT = 64 * 1024 * 1024      # most listing text read from 7-Zip
 NOT_IDS = {"player", "", "self"}
 
 # subrecords that name another record, per record type
@@ -561,17 +564,83 @@ def archives_for(dl, mod_folder):
     return [os.path.join(dl, n) for n in names if n.lower().endswith(ARCHIVE_EXT) and n.lower().startswith(stem)]
 
 
+def _read_capped(stream, limit):
+    """(bytes, True) when `stream` ends within `limit` bytes, else (None, False). Reads in chunks so a small
+    compressed stream cannot be expanded into unlimited memory."""
+    parts, total = [], 0
+    while True:
+        chunk = stream.read(min(1 << 20, limit - total + 1))
+        if not chunk:
+            return b"".join(parts), True
+        total += len(chunk)
+        if total > limit:
+            return None, False
+        parts.append(chunk)
+
+
+def _run_capped(cmd, limit, timeout):
+    """(returncode, stdout bytes or None when it passed `limit` or `timeout`). 7-Zip's stdout is read in
+    chunks and the process is killed when it would exceed either limit."""
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None, None
+    try:
+        parts, total, end = [], 0, time.monotonic() + timeout
+        while True:
+            chunk = p.stdout.read(min(1 << 20, limit - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit or time.monotonic() > end:
+                p.kill()
+                p.wait()
+                return None, None
+            parts.append(chunk)
+        try:
+            rc = p.wait(timeout=max(1, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            return None, None
+        return rc, b"".join(parts)
+    except (OSError, subprocess.SubprocessError):
+        try:
+            p.kill()
+            p.wait()
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None, None
+    finally:
+        try:
+            p.stdout.close()
+        except OSError:
+            pass
+
+
 def plugins_in_archive(archive, plugin_name, game_dir=None):
     """[(entry name, bytes)] for every copy of `plugin_name` in the archive (several option folders may
-    have one)."""
+    have one). Each member and the archive total have a byte budget: a compressed bomb is stopped, not
+    kept in memory."""
     want = plugin_name.lower()
     out = []
+    budget = ARCHIVE_TOTAL_LIMIT
     if archive.lower().endswith(".zip"):
         try:
             with zipfile.ZipFile(archive) as z:
-                for e in z.namelist():
-                    if e.replace("\\", "/").rsplit("/", 1)[-1].lower() == want:
-                        out.append((e, z.read(e)))
+                for info in z.infolist():
+                    e = info.filename
+                    if e.replace("\\", "/").rsplit("/", 1)[-1].lower() != want:
+                        continue
+                    cap = min(ARCHIVE_MEMBER_LIMIT, budget)
+                    if cap <= 0:
+                        break
+                    with z.open(info) as f:
+                        data, ok = _read_capped(f, cap)
+                    if not ok or data is None:
+                        continue
+                    budget -= len(data)
+                    out.append((e, data))
             return out
         except (OSError, zipfile.BadZipFile):
             pass
@@ -579,19 +648,21 @@ def plugins_in_archive(archive, plugin_name, game_dir=None):
     exe = find_7z(game_dir, required=need)
     if not exe:
         return out
-    try:
-        listing = subprocess.run([exe, "l", "-slt", "-ba", "--", archive], capture_output=True, timeout=300).stdout
-    except (OSError, subprocess.SubprocessError):
+    _rc, listing = _run_capped([exe, "l", "-slt", "-ba", "--", archive], ARCHIVE_LIST_LIMIT, 300)
+    if not listing:
         return out
     for line in listing.decode("utf-8", "replace").splitlines():
         if line.startswith("Path = "):
             e = line[7:].strip()
             if e.replace("\\", "/").rsplit("/", 1)[-1].lower() == want:
-                try:
-                    data = subprocess.run([exe, "e", "-so", "--", archive, e], capture_output=True, timeout=600).stdout
-                except (OSError, subprocess.SubprocessError):
+                cap = min(ARCHIVE_MEMBER_LIMIT, budget)
+                if cap <= 0:
+                    break
+                _rc, data = _run_capped([exe, "e", "-so", "--", archive, e], cap, 600)
+                if not data:
                     continue
                 if data[:4] == b"TES3":
+                    budget -= len(data)
                     out.append((e, data))
     return out
 

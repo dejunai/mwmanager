@@ -174,3 +174,271 @@ def remove_master(path, master_name):
     new = b"".join(keep)
     head = b"TES3" + struct.pack("<I", len(new)) + data[off + 8:off + 16] + new
     return write_inplace(path, [head] + [data[o:o + 16 + len(b)] for o, _t, _f, b in recs[1:]])
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Unused masters: removing a master listed in a plugin's header when nothing in the plugin uses it
+# ---------------------------------------------------------------------------------------------------------
+import re  # noqa: E402
+
+from mwdialog_tes3 import cell_key, content_id, first_sub, record_id  # noqa: E402
+
+_UNUSED_CACHE = {}
+
+
+def _plugin_scan(path):
+    """One scan of a plugin for the unused-master checks: its header masters, the CELL reference master
+    indices it uses (1-based), the records, cells and topics it defines, and the names and script text it
+    mentions."""
+    data = read_plugin_bytes(path)
+    recs = list(iter_records(data))
+    if not recs or recs[0][1] != "TES3":
+        raise FormatError("no TES3 header")
+    masters = [cstr(d) for n, d in iter_subs(recs[0][3]) if n == "MAST"]
+    refs, malformed = set(), False
+    ids, cells, cell_keys, topics, used, texts = set(), set(), set(), set(), set(), []
+    from mwdialog_records import plugin_references, script_cell_refs     # local: avoids an import cycle
+    for off, tag, _flags, body in recs:
+        if tag == "TES3":
+            continue
+        if tag == "CELL":
+            for sname, sdata in iter_subs(body, off):
+                if sname in ("FRMR", "MVRF"):
+                    if len(sdata) < 4:
+                        malformed = True
+                        continue
+                    k = struct.unpack_from("<I", sdata)[0] >> 24
+                    if k:
+                        refs.add(k)
+            ck, _label = cell_key(body)
+            if ck is not None:
+                cell_keys.add(ck)
+        for sname, sdata in iter_subs(body, off):
+            if sname == "NPCO" and len(sdata) >= 36:       # inventory item: count + 32-byte object id
+                item = cstr(sdata[4:36])
+                if item:
+                    used.add(item.lower())
+                continue
+            if sname == "NPCS" and len(sdata) >= 32:       # an NPC's or creature's items
+                item = cstr(sdata[:32])
+                if item:
+                    used.add(item.lower())
+                continue
+            if sname in ("FRMR", "MVRF", "DELE", "DATA", "SCTX", "SCDT") or len(sdata) > 256:
+                continue
+            s = cstr(sdata)
+            if s:
+                used.add(s.lower())
+        if tag == "DIAL":
+            nm = first_sub(body, b"NAME")
+            if nm is not None and cstr(nm):
+                topics.add(cstr(nm).lower())
+        elif tag == "CELL":
+            nm = first_sub(body, b"NAME")
+            if nm is not None and cstr(nm):
+                cells.add(cstr(nm).lower())
+        else:
+            rid = record_id(tag, body)
+            if rid is not None and isinstance(rid[1], str):
+                ids.add((tag, rid[1]))
+        if tag == "SCPT":
+            tx = first_sub(body, b"SCTX") or first_sub(body, b"SCDT")
+            if tx:
+                texts.append(tx.decode(_T.ENC, MW_ERRORS).lower())
+        elif tag == "INFO":
+            for sname, sdata in iter_subs(body, off):
+                if sname == "BNAM":                         # the response's result script
+                    texts.append(sdata.decode(_T.ENC, MW_ERRORS).lower())
+                elif sname == "SCVR" and len(sdata) > 5:    # any condition's name: global, item, journal...
+                    v = cstr(sdata[5:]).lower()
+                    if v:
+                        used.add(v)
+    cell_filters = set()
+    for kind, name in plugin_references(data):
+        if name:
+            used.add(name.lower())
+            if kind in ("cell", "not cell"):
+                cell_filters.add(name.lower())
+    for tx in texts:                                    # GetPCCell "x" and the like also match by prefix
+        cell_filters |= {cell.lower() for _func, cell in script_cell_refs(tx)}
+    used |= cells | topics | {i for _t, i in ids}
+    return {"masters": masters, "ref": refs, "malformed": malformed, "ids": ids, "cells": cells,
+            "cell_keys": cell_keys, "topics": topics, "used": used, "cell_filters": tuple(cell_filters),
+            "text": "\n".join(texts)}
+
+
+def _master_defs(path):
+    """What a master file defines: record ids, cell names and keys, topic names, and all those names
+    (lowercase). Cached by path, size and changed time."""
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    hit = _UNUSED_CACHE.get(key)
+    if hit is not None:
+        return hit
+    from mwdialog_records import defined_names
+    data = read_plugin_bytes(path)
+    ids_raw, cells, topics = defined_names(data)
+    ids = set()
+    for tag, names in ids_raw.items():
+        if tag != "*":
+            ids |= {(tag, n) for n in names}
+    cell_keys = set()
+    for off, tag, _flags, body in iter_records(data):
+        if tag == "CELL":
+            ck, _label = cell_key(body)
+            if ck is not None:
+                cell_keys.add(ck)
+    out = {"ids": ids, "cells": cells, "cell_keys": cell_keys, "topics": topics,
+           "names": {i for _t, i in ids} | cells | topics}
+    _UNUSED_CACHE[key] = out
+    return out
+
+
+def _usage_for(scan, master, idx, lookup):
+    """What a scanned plugin uses from one listed master (`idx`: its 1-based header position)."""
+    mpath = lookup.get(master.lower()) if lookup else None
+    ref = idx in scan["ref"] or scan["malformed"]
+    if not mpath or not os.path.isfile(mpath):
+        return {"ref": ref, "overrides": [], "names": [], "missing": True}
+    try:
+        md = _master_defs(mpath)
+    except (OSError, FormatError):
+        return {"ref": ref, "overrides": [], "names": [], "missing": True}
+    overrides = [f"{tag} {i}" for tag, i in sorted(scan["ids"] & md["ids"])]
+    overrides += [f"cell {k[1] if k[0] == 'i' else f'({k[1]}, {k[2]})'}"
+                  for k in sorted(scan["cell_keys"] & md["cell_keys"], key=repr)]
+    overrides += [f"topic {t}" for t in sorted(scan["topics"] & md["topics"])]
+    hits = set(scan["used"] & md["names"])
+    if scan["cell_filters"]:                     # the game matches dialogue cell filters by prefix
+        hits |= {c for c in md["cells"] if c.startswith(scan["cell_filters"])}
+    blob = scan["text"]
+    if blob:
+        hits |= set(re.findall(r"[a-z0-9_'\-]+", blob)) & md["names"]
+        for n in md["names"]:
+            if n not in hits and len(n) >= 4 and any(c in n for c in " -_'") and n in blob:
+                hits.add(n)
+    return {"ref": ref, "overrides": overrides, "names": sorted(hits), "missing": False}
+
+
+def master_usage(path, master_name, lookup):
+    """What the plugin `path` uses from its listed master `master_name`: {"ref": bool, "overrides": [...],
+    "names": [...], "missing": bool, "listed": bool}."""
+    scan = _plugin_scan(path)
+    low = [m.lower() for m in scan["masters"]]
+    if master_name.lower() not in low:
+        return {"ref": False, "overrides": [], "names": [], "missing": False, "listed": False}
+    idx = low.index(master_name.lower()) + 1
+    out = _usage_for(scan, master_name, idx, lookup)
+    out["listed"] = True
+    return out
+
+
+def unused_masters(path, lookup):
+    """For every master in the plugin's header: (master, reason it is kept or None when unused, usage).
+    lookup: {lowercase name: path} of the installed plugins and masters."""
+    scan = _plugin_scan(path)
+    out = []
+    for i, master in enumerate(scan["masters"], 1):
+        usage = _usage_for(scan, master, i, lookup)
+        reason = None
+        if scan["malformed"]:
+            reason = "a reference has malformed data"
+        elif usage["missing"]:
+            reason = "master not installed; usage by name not checked"
+        elif usage["ref"]:
+            reason = "a reference uses it"
+        elif usage["overrides"]:
+            reason = "overrides " + ", ".join(usage["overrides"][:4]) + (
+                f" and {len(usage['overrides']) - 4} more" if len(usage["overrides"]) > 4 else "")
+        elif usage["names"]:
+            reason = "the plugin uses names it defines: " + ", ".join(usage["names"][:4]) + (
+                f" and {len(usage['names']) - 4} more" if len(usage["names"]) > 4 else "")
+        out.append((master, reason, usage))
+    return out
+
+
+def _remap_cell_body(body, index_map):
+    """A CELL body with its FRMR/MVRF master numbers remapped by index_map {old 1-based: new 1-based}."""
+    changed, parts = False, []
+    for n, d in iter_subs(body):
+        if n in ("FRMR", "MVRF"):
+            if len(d) < 4:
+                raise FormatError(f"a {n} subrecord is too short")
+            v = struct.unpack_from("<I", d)[0]
+            k = v >> 24
+            if k and k in index_map:
+                nk = index_map[k]
+                if nk is None:
+                    raise FormatError(f"a reference uses master #{k}, which is being removed")
+                if nk != k:
+                    d = struct.pack("<I", (nk << 24) | (v & 0xFFFFFF)) + d[4:]
+                    changed = True
+        parts.append(pack_sub(n, d))
+    return (b"".join(parts), True) if changed else (body, False)
+
+
+def remap_master_refs(data, index_map):
+    """Plugin bytes with every CELL FRMR/MVRF master number mapped by index_map {old 1-based: new 1-based}."""
+    out = []
+    for off, tag, _flags, body in iter_records(data):
+        raw = data[off:off + 16 + len(body)]
+        if tag == "CELL":
+            nb, changed = _remap_cell_body(body, index_map)
+            if changed:
+                raw = raw[:4] + struct.pack("<I", len(nb)) + raw[8:16] + nb
+        out.append(raw)
+    return b"".join(out)
+
+
+def remove_unused_masters(path, lookup, apply=False):
+    """Take unused masters out of an .esp header and renumber the CELL references to the masters left.
+    apply False only reports. Returns [(master, outcome, reason)] in header order; outcome is "removed",
+    "would remove" or "kept". A master file is never edited: []."""
+    if not str(path).lower().endswith(FIXABLE_EXT):
+        return []
+    data = read_plugin_bytes(path)
+    recs = list(iter_records(data))
+    if not recs or recs[0][1] != "TES3":
+        raise FormatError("no TES3 header")
+    rows = unused_masters(path, lookup)
+    wanted = {m.lower() for m, reason, _u in rows if reason is None}
+    if not wanted:
+        return [(m, "kept", reason) for m, reason, _u in rows]
+    masters = [m for m, _r, _u in rows]
+    removed = {i for i, m in enumerate(masters, 1) if m.lower() in wanted}
+    index_map, ni = {}, 0
+    for i in range(1, len(masters) + 1):
+        if i in removed:
+            index_map[i] = None
+        else:
+            ni += 1
+            index_map[i] = ni
+    head_off, _t, _f, head_body = recs[0]
+    keep, skip_data, mi = [], False, 0
+    for n, d in iter_subs(head_body):
+        if n == "MAST":
+            mi += 1
+            skip_data = mi in removed
+            if not skip_data:
+                keep.append(pack_sub(n, d))
+        elif n == "DATA" and skip_data:
+            skip_data = False
+        else:
+            skip_data = False
+            keep.append(pack_sub(n, d))
+    hb = b"".join(keep)
+    head = data[head_off:head_off + 4] + struct.pack("<I", len(hb)) + data[head_off + 8:head_off + 16] + hb
+    out = [head]
+    for off, tag, _flags, body in recs[1:]:
+        if tag == "CELL" and removed:
+            nb, changed = _remap_cell_body(body, index_map)
+            if changed:
+                out.append(data[off:off + 4] + struct.pack("<I", len(nb)) + data[off + 8:off + 16] + nb)
+                continue
+        out.append(data[off:off + 16 + len(body)])
+    if apply:
+        write_inplace(path, out, read_as=content_id(data))
+    verb = "removed" if apply else "would remove"
+    return [(m, verb if m.lower() in wanted else "kept", None if m.lower() in wanted else r)
+            for m, r, _u in rows]
+

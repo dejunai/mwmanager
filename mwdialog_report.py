@@ -67,18 +67,24 @@ class ReportError(Exception):
 # --------------------------------------------------------------------------------------------------- scrubbing
 def _path_regex(path):
     """A regex source matching `path` (absolute) in any letter case, with / or \\ or doubled \\\\ between the
-    parts, and an optional \\\\?\\ prefix. Not followed by a name character, so a sibling folder isn't cut."""
+    parts, and an optional \\\\?\\ prefix. A UNC path also matches its extended spelling \\\\?\\UNC\\server\\share.
+    Not followed by a name character, so a sibling folder isn't cut."""
     p = os.path.abspath(path).replace("/", "\\").rstrip("\\")
+    if p.startswith("\\\\?\\"):
+        ext = p[4:]
+        if ext[:4].lower() == "unc\\":
+            p = "\\\\" + ext[4:]
     m = re.match(r"^(\\\\\?\\)?([A-Za-z]:|\\\\)?(.*)$", p)
     drive, rest = m.group(2) or "", m.group(3)
     parts = [x for x in rest.split("\\") if x]
     if not parts and not drive:
         return None
     sep = r"[\\/]+"
-    if drive == "\\\\":                                   # UNC: \\server\share\...
-        head = r"[\\/]{2}"
+    if drive == "\\\\":                                   # UNC: \\server\share\... or \\?\UNC\server\share\...
+        head = r"(?:[\\/]{2}\?[\\/]UNC[\\/]|[\\/]{2})"
         body = sep.join(re.escape(x) for x in parts)
-    elif drive:
+        return head + body + r"(?![\w.-])"
+    if drive:
         head = re.escape(drive)
         body = "".join(sep + re.escape(x) for x in parts)
     else:                                                 # a POSIX root

@@ -798,9 +798,10 @@ npcBirthsignsCategory:createYesNoButton({
 newPatches:createYesNoButton({
     label = "Item transfers: guard general unequip listeners",
     description = "Taking or removing an item a companion or other actor is wearing (UI Expansion's take, More "
-        .. "QuickLoot, Buying Game's merchant restock) unequips it first, and the unequip event can carry item data that has already been moved. A mod that "
+        .. "QuickLoot, Buying Game's merchant restock) unequips it first, and adding an item to an actor (Drip's loot) "
+        .. "unequips everything it wears to re-equip. The unequip event can carry item data that has already been moved or freed. A mod that "
         .. "reads it can crash the game. This guard clears item data for later general listeners during a "
-        .. "wrapped transfer or removal. Item-filtered listeners run earlier. Restart after changing.",
+        .. "wrapped transfer, removal or addition. Item-filtered listeners run earlier. Restart after changing.",
     variable = mwse.mcm.createTableVariable({ id = "transferUnequipGuardEnabled", table = config }),
 })
 
