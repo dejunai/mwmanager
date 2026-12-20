@@ -2,7 +2,7 @@
   "SyncedAt": "2026-12-20T00:14:03",
   "TimeZone": "America/Los_Angeles",
   "SourceRoot": "<Steam Morrowind> = the Steam Morrowind install root",
-  "FileSetGuide": "Conflict Tools v0.99.3-beta (4170b9e), synced from the published release commit. Earlier user-state entries retain their recorded provenance.",
+  "FileSetGuide": "Conflict Tools v0.100.4-beta (4962e24), synced from the published release commit. Earlier user-state entries retain their recorded provenance.",
   "Excluded": "game data, plans, logs, backups, caches, Morrowind.ini, mlox, tools\\luajit binaries; user-state records (load order, rules, answers, added masters, cell winners, generated lists, mwguard.json) keep their earlier snapshot; chargen_ship_patch.py and stranded_doors_patch.py were retired upstream and are not in the snapshot",
   "Files": [
     {
@@ -591,6 +591,18 @@
       "SHA256": "f8f32b6e6576907a753112b0bb401cf3e4239ac3974294a14fa12e50d6704f8f",
       "Source": "<morrowind-conflict-tools>\\docs\\MORE_INFO.md",
       "SourceModified": "2026-12-16T21:37:57"
+    },
+    {
+      "RelativePath": "docs\\MWSUITE-README.md",
+      "Bytes": 21375,
+      "SHA256": "8ef6fac2569e2779cd0bfefb78290f54735614aa3edf0ec37116fab05fee7c54",
+      "Source": "<morrowind-conflict-tools>\\docs\\MWSUITE-README.md"
+    },
+    {
+      "RelativePath": "docs\\dev\\CHANGELOG.md",
+      "Bytes": 236645,
+      "SHA256": "34f15bd1f7334bc85d0b98ccb7551f912fae41060170b64691aa63a4d59a8890",
+      "Source": "<morrowind-conflict-tools>\\docs\\dev\\CHANGELOG.md"
     },
     {
       "RelativePath": "LICENSE",

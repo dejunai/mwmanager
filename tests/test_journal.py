@@ -250,6 +250,7 @@ class BaselineTests(Fixture):
         ini = write(self.game / "mwdialog_backup/legacy/Morrowind.ini.mwdialog-20261210-095231.bak", b"old ini")
         play = write(self.game / "mwdialog_backup/Morrowind.ini.mwdialog-play.bak", b"play")
         runtime = write(self.game / "Data Files/MWSE/config/mwinfoloop_cache.json", b"{}")
+        interrupted = write(self.game / "Data Files/Foo.esp.k3j9x_2a.mwdtmp", b"recoverable plugin")
         short = write(self.game / "Data Files/Meshes/Lefty/tr_a_iron_bracer_29e6.nif", b"mesh")
         registered = write(self.game / "Data Files/generated.esp", b"patch")
         write(self.manager / "outputs" / generated.SHORT_MESH_RECORD_NAME,
@@ -261,7 +262,7 @@ class BaselineTests(Fixture):
         unknown.unlink()
         self.assertTrue(self.journal.verify(self.game, against="deployed")["ok"])
         plan = self.journal.plan_rollback(self.game)
-        paths = [ini, play, runtime, short, registered]
+        paths = [ini, play, runtime, interrupted, short, registered]
         expected = {path.relative_to(self.game).as_posix(): path.read_bytes() for path in paths}
         self.assertEqual(plan["unexplained"], [])
         self.assertEqual({step["path"] for step in plan["steps"] if step.get("archive_generated")}, set(expected))

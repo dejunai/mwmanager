@@ -148,9 +148,15 @@ _INI_SNAPSHOT = re.compile(
 )
 
 
+# safe_write_bytes may leave its temporary copy after an interrupted plugin write.
+# Archive it so recovery evidence remains available outside the live installation.
+_PLUGIN_WRITE_TEMP = re.compile(r"data files/[^/]+\.(?:esp|esm|omwaddon|omwgame)(?:\.[a-z0-9_]{8})?\.mwdtmp")
+
+
 def generated_runtime(k: str) -> bool:
     k = key(k)
-    return k in GENERATED_RUNTIME or (k.endswith(".bak") and bool(_INI_SNAPSHOT.fullmatch(k)))
+    return (k in GENERATED_RUNTIME or (k.endswith(".bak") and bool(_INI_SNAPSHOT.fullmatch(k)))
+            or (k.endswith(".mwdtmp") and bool(_PLUGIN_WRITE_TEMP.fullmatch(k))))
 
 
 def wipe_folder(path) -> None:

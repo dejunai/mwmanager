@@ -500,10 +500,14 @@ Behaviour changes:
 
 ## Conflict Tools sync to v0.100.4-beta, `4962e24` (2026-12-20, Pacific)
 
-- Fix release from three audits of 0.100.3; no MWManager changes needed. `--preserve-saves=strict` now gates
-  `--clean`'s GMST and duplicate removal, the master-size sync, the `.omwaddon` rename, the ESM patch's empty-cell
-  deletions and `--fix`'s ESP plans. A new write guard refuses plugins we did not generate, but only while
-  upstream `mwdialog_check.main()` runs a strict run; MWManager's own `--full` keeps its own `MAIN_DEPTH`, so there
-  only the per-pass strict checks apply.
-- `mwpluginpatches.json` no longer saves the "is that mod installed?" defaults the player hasn't changed; MWManager
-  only lists the file as owned, so nothing reads the missing keys.
+- The shared cleaner now retains deliberate overrides of intervening plugins and cells with LAND or PGRD records;
+  unused-master removal accounts for AI package targets and summon persistence includes merged objects.
+- MWManager uses the shared Tidy Lua report formatter and console aggregation, preserves malformed FOMOD packages
+  during planning, and retains OpenMW-only content in Off rather than deleting packages.
+- The updated interrupted-plugin-write diagnostics now run once at MWManager's top-level entry point. Rollback
+  recognizes the old and new plugin temporary filenames and archives recoverable copies before removal.
+- The upstream strict-save plugin-write guard also reaches MWManager's composed writer. MWManager's CLI still
+  does not expose the separate upstream `--preserve-saves` workflow.
+- The Lua mirror includes the save retry, transfer, teleport, companion, and other fixes. The
+  mwpluginpatches settings file now persists changed values and leaves automatic defaults to the installed mods.
+- Copied the tagged MWSuite README and changelog into the upstream snapshot because the new stuck-creature guard wiring test checks both documents. Their checksums are recorded in the vendor manifest.

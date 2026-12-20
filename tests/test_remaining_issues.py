@@ -76,3 +76,33 @@ def test_tidy_asset_undo_restores_original(tmp_path):
     with mock.patch.object(tidy, "JOURNAL", str(journal)), mock.patch.object(tidy, "OUTPUT_DIR", str(tmp_path)):
         assert tidy.undo(str(staging), plugin="Package") == 0
     assert asset.read_bytes() == b"original"
+
+
+def test_manager_reports_interrupted_plugin_writes(tmp_path, capsys):
+    scanner = mwmanager_upstream.compose()
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    temp = data / "Foo.esp.k3j9x_2a.mwdtmp"
+    temp.write_bytes(b"partial")
+    with mock.patch("mwmanager_gamestate.use_game", return_value=None), \
+            mock.patch.object(scanner, "_ensure_vortex_paths"), \
+            mock.patch.object(scanner, "run_save_update", return_value=0), \
+            mock.patch.object(scanner, "MAIN_DEPTH", 1), \
+            mock.patch.object(scanner, "TOP_ARGS", None):
+        assert scanner._main([str(data), "--update-saves", "--dry-run", "--no-vortex"]) == 0
+    warning = capsys.readouterr().err
+    assert "Foo.esp.k3j9x_2a.mwdtmp" in warning
+    assert "the plugin itself is missing" in warning
+    assert temp.read_bytes() == b"partial"
+
+
+def test_composed_strict_guard_still_reaches_writer(tmp_path):
+    import pytest
+    scanner = mwmanager_upstream.compose()
+    path = tmp_path / "Active.esp"
+    path.write_bytes(b"original")
+    args = type("Args", (), {"preserve_saves": "strict"})()
+    with mock.patch.object(scanner, "TOP_ARGS", args), mock.patch.object(scanner, "MAIN_DEPTH", 1):
+        with pytest.raises(OSError, match="preserve-saves=strict"):
+            scanner.write_plugin_bytes(str(path), b"new")
+    assert path.read_bytes() == b"original"

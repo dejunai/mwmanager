@@ -1668,6 +1668,9 @@ def _main(argv=None):
         return 2
     if MAIN_DEPTH == 1:
         TOP_ARGS = args
+        if os.path.isdir(args.data_dir):
+            for line in unfinished_writes(args.data_dir):
+                print(line, file=sys.stderr)
     if args.update_saves is not None or args.update_saves_undo:
         return run_save_update(args)
     if args.init:
