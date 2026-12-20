@@ -1133,6 +1133,8 @@ def run_full(args):
                  "no_placeholders", "no_merge_objects", "no_voice_carry", "no_copy_dedupe"):
         if getattr(args, flag, False):
             common.append("--" + flag.replace("_", "-"))
+    if getattr(args, "cross_cell", None):
+        common += ["--cross-cell", args.cross_cell]
     if getattr(args, "collide_radius", COLLIDE_SWAP_RADIUS) != COLLIDE_SWAP_RADIUS:
         common += ["--collide-radius", f"{args.collide_radius:g}"]
     if args.ini:
@@ -1165,8 +1167,9 @@ def run_full(args):
     second = [
         ("auto-merge", ["--auto-merge", "--no-follow-up"]),
         ("sort (merged)", ["--sort", "--no-follow-up"]),
-        ("--all (merged)", ["--all"]),
-        ("sort again (after --all's changes)", ["--sort"]),
+        ("clean (merged)", ["--clean"]),
+        ("sort again (after clean)", ["--sort", "--no-follow-up"]),
+        ("fix and Multipatch (generated patches, after sort)", ["--fix", "--multipatch", "--cross-cell-moves"]),
     ]
     if args.dry_run:
         print("--full --dry-run: each step only shows its plan, so later steps see the load order as it is now.")
@@ -1371,14 +1374,14 @@ def _main(argv=None):
     tc.add_argument("--no-merge-objects", action="store_true",
                     help="with --multipatch: don't merge objects several mods change (by default the Multipatch "
                          "combines what each changed in an NPC, creature, item or spell, like TES3Merge)")
-    tc.add_argument("--all", action="store_true", help="--clean, then --fix, then --multipatch")
+    tc.add_argument("--all", action="store_true", help="--clean, then --fix, --multipatch and --cross-cell-moves")
     tc.add_argument("--full", action="store_true",
                     help="everything, from scratch. Aborts first if a plugin's master isn't in Data Files. Then: "
                          "turn back on what earlier runs turned off (and drop their conflict rules and asset "
-                         "stand-ins), --unmerge, --cell-conflicts (report), --sort, --all --asset-check; if any "
-                         "ERROR is left, stop and open outputs\\mwmanager_report.txt; else --auto-merge, --sort, --all; if "
-                         "any ERROR is left, stop and open the report; else offer the interactive "
-                         "--cell-conflicts. --yes: skip general fix confirmation; --add-all-esp: add every plugin first; --play: "
+                         "stand-ins), unmerge, resolve cell conflicts, sort, remove unused masters, clean, fix and "
+                         "check assets. If validation passes, auto-merge, sort, clean, sort, then fix and rebuild "
+                         "Multipatch with cross-cell moves. Errors stop the run and open the report. "
+                         "--yes: skip general fix confirmation; --add-all-esp: add every plugin first; --play: "
                          "start the game at the end")
     tc.add_argument("--header", nargs="+", metavar="FILE",
                     help="show a plugin's Author and Description, or set them with --set-author/--set-description")
@@ -1549,10 +1552,16 @@ def _main(argv=None):
                     help="follow object IDs through the load order: who defines, places, deletes or scripts them")
     tc.add_argument("--clean", action="store_true",
                     help="clean .esp plugins like 'tes3cmd clean': duplicate object instances, redundant AMBI/WHGT, "
-                         "records duplicated from masters, Evil GMSTs, junk cells")
+                         "records duplicated from masters, Evil GMSTs, junk and unchanged empty cells")
     tc.add_argument("--remove-unused-masters", action="store_true",
                     help="remove masters a plugin header lists but nothing in the plugin uses (in place: .esp "
                          "only, backed up first and journaled; --dry-run only lists them; --full always does this)")
+    fx.add_argument("--cross-cell", choices=("clamp", "move"), default=None,
+                    help="with --fix: clamp outdoor references to their cell or move them to the correct cell")
+    fx.add_argument("--cross-cell-unmove", action="store_true",
+                    help="with --fix: cancel named references moved across cells (requires game testing)")
+    fx.add_argument("--cross-cell-moves", action="store_true",
+                    help="with --fix: preserve named references moved across cells in Cell Fixes; included in --all and --full")
     fx.add_argument("--no-voice-carry", action="store_true",
                     help="with --multipatch: don't put a voice add-on's lines (StartScript of a voice script) back "
                          "on responses a later mod re-saved without them, or on a copied companion's responses with "
@@ -1573,6 +1582,8 @@ def _main(argv=None):
     jg = ap.add_argument_group("install journal (the game folder is the parent of data_dir; nothing is changed)")
     mwmanager_journal.add_arguments(jg)
     args = ap.parse_args(argv)
+    if args.cross_cell_unmove and (args.cross_cell_moves or args.all or args.full):
+        ap.error("--cross-cell-unmove cannot be combined with --cross-cell-moves, --all or --full")
     if args.scriptfix_report:
         args.dry_run = True
         if MAIN_DEPTH == 1:
@@ -1807,7 +1818,7 @@ def _main(argv=None):
                       f"turned off ({', '.join(i for v in pend.values() for i in v)}); --auto-merge or --full "
                       f"rebuilds without them.", file=sys.stderr)
     if args.all:
-        args.clean = args.fix = args.multipatch = True
+        args.clean = args.fix = args.multipatch = args.cross_cell_moves = True
     if args.play_anyway:
         args.play = True
     if args.full:

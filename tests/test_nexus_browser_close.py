@@ -150,23 +150,13 @@ class CloseBrowser(unittest.TestCase):
 
 
 class DialogHook(unittest.TestCase):
-    def test_dialog_closes_browser_in_finally_after_mainloop(self):
+    def test_selector_leaves_browser_open(self):
         src = (HERE.parent / "mock_fomod.py").read_text(encoding="utf-8")
         tree = ast.parse(src)
-        found = False
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Try) and any("mainloop" in ast.unparse(stmt) for stmt in node.body):
-                self.assertTrue(any("_close_nexus_browser_after_dialog" in ast.unparse(stmt) for stmt in node.finalbody))
-                found = True
-        self.assertTrue(found, "root.mainloop() is not wrapped in try/finally with the browser close")
-
-    def test_opt_out_env(self):
-        import mock_fomod
-        os.environ["MWMANAGER_KEEP_NEXUS_BROWSER"] = "1"
-        try:
-            self.assertIsNone(mock_fomod._close_nexus_browser_after_dialog())
-        finally:
-            os.environ.pop("MWMANAGER_KEEP_NEXUS_BROWSER")
+        selector = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                        and node.name == "_show_selector")
+        self.assertNotIn("close_browser", ast.unparse(selector))
+        self.assertNotIn("lambda: read_nexus_browser_page", ast.unparse(selector))
 
     def test_child_handles_close_command(self):
         src = (HERE.parent / "mwnexus_browser.py").read_text(encoding="utf-8")

@@ -95,6 +95,7 @@ def state_names(manager_dir):
         "GENERATED_RECORD": os.path.join(out, "mwmanager_generated_files.txt"),
         "REDUCED_RECORD": os.path.join(out, "mwmanager_reduced_textures.txt"),
         "NEW_CONFLICTS_FILE": os.path.join(out, "mwmanager_new_conflicts.txt"),
+        "COPIES_REMOVED_FILE": os.path.join(out, "mwmanager_copies_removed.txt"),
         "SHORT_MESH_RECORD": os.path.join(out, "mwmanager_short_meshes.txt"),
         "REDUNDANT_RECORD": os.path.join(out, "mwmanager_redundant.txt"),
         "DOOR_OWNERS_LIST": os.path.join(out, "mwmanager_door_owners.txt"),   # per --fix: owners changed / left
@@ -116,6 +117,7 @@ def module_state_names(manager_dir):
     own = lambda name: os.path.join(manager_dir, name)               # noqa: E731
     return {
         "mwdialog_backup": {"ROOT": own("backups")},
+        "mwdialog_cellfix": {"CELL_CONFLICTS_FILE": os.path.join(manager_dir, "outputs", "mwmanager_cell_conflicts.txt")},
         "mwdialog_ourplugins": {
             "EARLY_PATCHES": tuple(dict.fromkeys((*OUR.EARLY_PATCHES, PATCH_NAME))),
             "GENERATED_PLUGINS": tuple(dict.fromkeys((*OUR.GENERATED_PLUGINS, PATCH_NAME))),

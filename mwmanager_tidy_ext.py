@@ -1720,12 +1720,15 @@ def assets_apply(args, ares, moved_mods=()):
                   flush=True)
             keywords.setdefault("progress_callback", lambda line: print(line, flush=True))
         result = original_folder(root, fixes, module, current_game_dir, staging_package_name(root), *positional, **keywords)
-        by_plugin.setdefault(_path_plugin(root, args.staging), []).extend(operations)
+        if not getattr(args, "_audit", None):
+            by_plugin.setdefault(_path_plugin(root, args.staging), []).extend(operations)
         return result
 
     def longpaths(root, plan, module, current_game_dir, plugin_name=None, log=print):
         before = {json.dumps(entry, sort_keys=True) for entry in lpm.Record(current_game_dir).moves}
         result = original_longpaths(root, plan, module, current_game_dir, plugin_name, log)
+        if getattr(args, "_audit", None):
+            return result                 # upstream AssetJournal already owns these originals
         operations = by_plugin.setdefault(_path_plugin(root, args.staging), [])
         added = [entry for entry in lpm.Record(current_game_dir).moves
                  if json.dumps(entry, sort_keys=True) not in before
@@ -2251,7 +2254,10 @@ def _path_plugin(path, staging):
 def _op_plugin(op, staging):
     if op.get("plugin"):
         return str(op["plugin"])
-    for name in ("src", "restore", "generated", "luafix", "rmdir", "dst", "write"):
+    if "asset_lp_record" in op:
+        return op.get("mod")
+    for name in ("src", "restore", "generated", "luafix", "rmdir", "dst", "write",
+                 "asset", "asset_after", "asset_created", "asset_mkdir", "asset_unbacked"):
         if op.get(name):
             plugin = _path_plugin(op[name], staging)
             if plugin:
@@ -2312,7 +2318,21 @@ def undo(staging=STAGING, plugin=None):
         selected = {i for i, op in enumerate(last["ops"])
                     if not plugin or (_op_plugin(op, staging) or "").casefold() == wanted}
         failed = set()
-        for index in sorted(selected, reverse=True):
+        asset_indices = {i for i in selected if _is_asset_op(last["ops"][i])}
+        if asset_indices:
+            asset_ops = [last["ops"][i] for i in sorted(asset_indices)]
+            asset_plan = _asset_undo_plan(asset_ops)
+            problems = _asset_preflight(asset_plan, False)
+            if problems:
+                for problem in problems:
+                    print("  " + problem, file=sys.stderr)
+                failed.update(asset_indices)
+            else:
+                restored, removed, asset_failed, records = _asset_undo(asset_plan, asset_ops, False)
+                back += restored + removed + records
+                if asset_failed:
+                    failed.update(asset_indices)
+        for index in sorted(selected - asset_indices, reverse=True):
             op = last["ops"][index]
             if "luafix" in op:                        # a Lua file mwdialog_luafix patched in place
                 lf = _luafix()

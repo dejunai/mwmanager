@@ -363,7 +363,7 @@ def _fomod_priorities(ranks):
 
 
 def _fomod_payload(mod_dir: Path, plugin: ET.Element, payload_root: Path | None = None,
-                   *, ranks=None) -> dict[str, Path]:
+                   *, ranks=None, missing=None) -> dict[str, Path]:
     """Resolve a FOMOD plugin's file and folder declarations to safe staged payload paths."""
     payload: dict[str, Path] = {}
     if ranks is None:
@@ -398,6 +398,10 @@ def _fomod_payload(mod_dir: Path, plugin: ET.Element, payload_root: Path | None 
                               if path.exists()] if (mod_dir / "Off").is_dir() else []
             if off_candidates:
                 source = sorted(off_candidates, key=lambda path: str(path).casefold())[0]
+        if not (source.is_file() if tag == "file" else source.is_dir()):
+            if missing is not None:
+                missing.append(source_text)
+            continue
         destination = Path(destination_text.replace("\\", "/"))
         if destination.is_absolute() or ".." in destination.parts:
             continue
@@ -408,9 +412,10 @@ def _fomod_payload(mod_dir: Path, plugin: ET.Element, payload_root: Path | None 
             # Documentation is read for descriptions, never installed as game payload.
             if source.suffix.casefold() in DOC_EXTS or (parts and parts[0].casefold() == "docs"):
                 continue
-            if parts and parts[-1].casefold() == source.name.casefold():
-                parts = parts[:-1]      # a file's destination usually names the file itself
-            relative = Path(*parts, source.name) if parts else Path(source.name)
+            # A trailing separator explicitly denotes a directory; a named file may be renamed.
+            named_file = (parts and not destination_text.endswith(("/", "\\"))
+                          and (Path(parts[-1]).suffix or parts[-1].casefold() == source.name.casefold()))
+            relative = Path(*parts) if named_file else Path(*parts, source.name)
             if relative.parts and relative.parts[0].casefold() == "sounds":
                 relative = Path("Sound", *relative.parts[1:])
             _add_fomod_file(payload, ranks, str(relative), source, priority)
@@ -585,7 +590,11 @@ def _conditional_install_payloads(mod_dir: Path, records: list[dict], chosen: se
     for dependencies, files in _conditional_file_patterns(root):
         if _fomod_dependencies_match(dependencies, flags, installed, active):
             local_ranks = {}
-            files_to_install = _fomod_payload(mod_dir, files, source_root, ranks=local_ranks)
+            missing = []
+            files_to_install = _fomod_payload(mod_dir, files, source_root, ranks=local_ranks, missing=missing)
+            if missing:
+                print(f"MWMANAGER-DETAIL: {mod_dir.name}: missing conditional FOMOD sources: "
+                      + ", ".join(missing), flush=True)
             _merge_fomod_files(payload, ranks, files_to_install, _fomod_priorities(local_ranks))
     return payload
 
@@ -597,11 +606,12 @@ def _discover_fomod(mod_dir: Path, installed: set[str], active=None) -> list[dic
         return []
     try:
         root = parse_fomod_config(config)
-    except (OSError, ET.ParseError):
-        return []
+    except (OSError, ET.ParseError) as exc:
+        raise OptionsCancelled(f"{mod_dir.name}: cannot read FOMOD installer ({exc}). "
+                               "Repair or replace the archive before installing it.") from exc
     shipped = config.parent == SHIPPED_FOMODS
-    shared_docs = _read_docs([mod_dir / "Docs", mod_dir / "docs"])
-    option_docs = ("" if shipped else _read_docs([config.parent])) or shared_docs
+    shared_docs = _read_docs([mod_dir], root_only=True) + "\n" + _read_docs([mod_dir / "Docs", mod_dir / "docs"])
+    option_docs = shared_docs if shipped else shared_docs + "\n" + _read_docs([config.parent], root_only=True)
     module_image_node = next(iter(_xml_local(root, "moduleImage")), None)
     module_image = _fomod_image_path(
         mod_dir, config, module_image_node.attrib.get("path") if module_image_node is not None else None)
@@ -624,7 +634,10 @@ def _discover_fomod(mod_dir: Path, installed: set[str], active=None) -> list[dic
                   flush=True)
     for block in _xml_local(root, "requiredInstallFiles"):
         ranks = {}
-        payload = _fomod_payload(mod_dir, block, source_root, ranks=ranks)
+        missing = []
+        payload = _fomod_payload(mod_dir, block, source_root, ranks=ranks, missing=missing)
+        if missing:
+            raise OptionsCancelled(f"{mod_dir.name}: required FOMOD sources missing: {', '.join(missing)}")
         if not payload:
             continue
         plugins = [src for src in payload.values() if src.suffix.casefold() in PLUGIN_EXTS]
@@ -667,7 +680,11 @@ def _discover_fomod(mod_dir: Path, installed: set[str], active=None) -> list[dic
                     # FOMOD authors sometimes encode readmes/changelogs as NotUsable entries.
                     continue
                 ranks = {}
-                payload = _fomod_payload(mod_dir, plugin, source_root, ranks=ranks)
+                missing_sources = []
+                payload = _fomod_payload(mod_dir, plugin, source_root, ranks=ranks, missing=missing_sources)
+                if missing_sources:
+                    print(f"MWMANAGER-DETAIL: {mod_dir.name}: {label}: missing FOMOD sources: "
+                          + ", ".join(missing_sources), flush=True)
                 option_plugins = [src for src in payload.values() if src.suffix.casefold() in PLUGIN_EXTS]
                 masters = set().union(*(_plugin_masters(path) for path in option_plugins)) if option_plugins else set()
                 supplied = {p.name.casefold() for p in option_plugins}
@@ -700,6 +717,7 @@ def _discover_fomod(mod_dir: Path, installed: set[str], active=None) -> list[dic
                                 "missing_masters": missing, "docs": docs,
                                 "fomod_description": fomod_description,
                                 "image_path": image,
+                                "missing_sources": missing_sources,
                                 "all_payload_files": payload,
                                 "payload_files": payload,
                                 "priorities": _fomod_priorities(ranks),
@@ -811,7 +829,7 @@ def _normalize_line(line: str) -> str:
     return re.sub(r"\s+", " ", line).strip(" \t-*•>").casefold()
 
 
-def _read_docs(paths: list[Path]) -> str:
+def _read_docs(paths: list[Path], *, root_only=False) -> str:
     chunks = []
     seen = set()
     support_dirs = {"off", "bugreports", "extras", "screenshots", "grass", "openmw",
@@ -819,10 +837,10 @@ def _read_docs(paths: list[Path]) -> str:
     for root in paths:
         if not root.exists():
             continue
-        if root.name.casefold() in support_dirs:
+        if root.name.casefold() in support_dirs and not root_only:
             continue
         for base, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if d.casefold() not in support_dirs]
+            dirs[:] = [] if root_only else [d for d in dirs if d.casefold() not in support_dirs]
             for filename in sorted(files, key=str.casefold):
                 path = Path(base) / filename
                 if path.suffix.casefold() not in DOC_EXTS or str(path).casefold() in seen:
@@ -1207,7 +1225,8 @@ def _selected_companion_plugins(mod_dir: Path, output_dir: Path) -> set[str]:
     return found
 
 
-_NOT_MODS = {"mge xe", "mwse", "openmw", "mge xe and mwse", "mwse and mge xe"}   # setup choices, not mods
+_NOT_MODS = {"mge xe", "mwse", "openmw", "mge xe and mwse", "mwse and mge xe", "mge", "morrowind code patch", "mcp",
+             "wrye mash", "vortex", "mod organizer", "mod organizer 2", "mo2", "tes3cmd", "tes3merge"}   # setup choices, not mods
 
 
 def _fomod_file_dependencies(node: ET.Element) -> list[tuple[str, str]]:
@@ -1689,7 +1708,8 @@ def _discover(mod_dir: Path, installed: set[str]) -> list[dict]:
     zeros = [r for r in records if r["number"] == 0]
     if len(zeros) > 1 and any("Choose one" in r["badges"] or EXCLUSIVE_DOC_RE.search(r["docs"]) for r in zeros):
         for r in zeros:
-            r.update(required=False, always_optional=True)
+            r.update(required=False, always_optional=True, selection_type="SelectExactlyOne",
+                     group_key="bain:00", group_label="00")
     # numbered options are installed in number order; a later one replacing an earlier one's files is worth saying
     for later in records:
         for earlier in records:
@@ -2766,6 +2786,15 @@ def _sole_data_files_choices(records: list[dict]) -> set[str]:
 _NEEDS_A_CHOICE = {"selectexactlyone", "selectatleastone"}
 
 
+def _selection_rule(items):
+    first = items[0]
+    if first.get("selection_type"):
+        return first["selection_type"]
+    if first.get("number") == 0 and not first.get("group_key"):
+        return "SelectAny" if any(item.get("always_optional") for item in items) else "SelectAll"
+    return "SelectExactlyOne" if len(items) > 1 else "SelectAny"
+
+
 def _empty_required_groups(records: list[dict], chosen) -> set[str]:
     """Groups that must have a choice (SelectExactlyOne / SelectAtLeastOne, as the Apply check reads them) with
     none of their options in `chosen`. The window never saves such an answer, but one can still arrive (an update
@@ -2776,7 +2805,7 @@ def _empty_required_groups(records: list[dict], chosen) -> set[str]:
     for item in records:
         grouped.setdefault(item.get("group_key", f"bain:{item.get('number', 0):02d}"), []).append(item)
     return {key for key, items in grouped.items()
-            if str(items[0].get("selection_type", "")).casefold() in _NEEDS_A_CHOICE
+            if _selection_rule(items).casefold() in _NEEDS_A_CHOICE
             and not any(item.get("required") for item in items)
             and not any(item["key"] in chosen for item in items)}
 
@@ -2795,7 +2824,8 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
         source = item.get("path")
         folder = source if isinstance(source, Path) and source.is_dir() else \
                  source.parent if isinstance(source, Path) else Path(item.get("mod_dir", "."))
-        item["_inspect_folder"] = folder
+        item["_inspect_folder"] = (Path(item["mod_dir"]) if str(item.get("group_key", "")).startswith("fomod:")
+                                   and item.get("mod_dir") else folder)
         if not isinstance(source, Path):
             continue                     # a companion download: the package's own tools are not its files
         scan_key = str(folder).casefold()
@@ -3312,11 +3342,9 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
         if item.get("badges"):
             target.insert("end", "Readme notes: " + " · ".join(item["badges"]) + "\n\n")
         if item.get("evidence"):
-            target.insert("end", "Plugin grouping: " + item["evidence"] + ".\n\n")
-        if item.get("option_type"):
-            target.insert("end", f"FOMOD choice type: {item['option_type']}\n\n")
+            target.insert("end", "Why these files are grouped: " + item["evidence"] + ".\n\n")
         if item["targets"]:
-            target.insert("end", "Compatibility plugins: " + ", ".join(item["targets"]) + "\n\n")
+            target.insert("end", "Plugins this option uses: " + ", ".join(item["targets"]) + "\n\n")
         needs_mods = item.get("needs_mods") or []
         if needs_mods:
             target.insert("end", "NEEDS ANOTHER MOD: " + ", ".join(needs_mods)
@@ -3325,7 +3353,9 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
         masters_missing = [m for m in (item.get("missing_masters") or []) if m not in needs_mods]
         if masters_missing:
             target.insert("end", "MISSING MASTERS: " + ", ".join(masters_missing)
-                          + "\nThis option may be deployed, but Morrowind may refuse to load it or abort at runtime.\n\n")
+                          + "\nThis option waits until the required mods are installed.\n\n")
+        if item.get("missing_sources"):
+            target.insert("end", "Missing installer files: " + ", ".join(item["missing_sources"]) + "\n\n")
         if item.get("fomod_description"):
             target.insert("end", item["fomod_description"] + "\n\n")
         here = str(item.get("mod_dir") or item.get("path") or "").casefold()
@@ -3336,7 +3366,7 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                                           sibling_labels=siblings)
         note = _maintainer_notes(item)
         if description:
-            target.insert("end", "Suggested option description:\n" + description + "\n\n")
+            target.insert("end", "About this option:\n" + description + "\n\n")
         elif item.get("fallback_text"):
             target.insert("end", "No readme text found for this option.\n" + item["fallback_text"] + "\n\n")
         elif not item.get("fomod_description") and not note:
@@ -3355,12 +3385,7 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
             if not (item.get("fomod_description") or description):
                 search_button.pack(side="left", fill="x", expand=True, padx=(6, 3), pady=(0, 6))
                 read_browser_button.pack(side="left", fill="x", expand=True, padx=(3, 6), pady=(0, 6))
-                mod_dir = Path(item.get("mod_dir") or item["path"])
-                looked = info_state.setdefault("looked_up", set())
-                if not page_text and str(mod_dir).casefold() not in looked and _nexus_mod_id(mod_dir) \
-                        and _nexus_page_url(mod_dir):
-                    looked.add(str(mod_dir).casefold())
-                    root.after(0, lambda: read_nexus_browser_page(search_button))
+                # Reading a page is an explicit choice; opening it can require a Nexus verification.
             else:
                 search_button.pack_forget()
                 read_browser_button.pack_forget()
@@ -3413,7 +3438,7 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
     for group_key, items in grouped.items():
         first = items[0]
         number = first["number"]
-        selection_type = first.get("selection_type", "SelectExactlyOne" if len(items) > 1 else "SelectAny")
+        selection_type = _selection_rule(items)
         is_bain = not first.get("group_key")
         exclusive = selection_type.casefold() in {"selectexactlyone", "selectatmostone"}
         select_all = selection_type.casefold() == "selectall"
@@ -3444,10 +3469,10 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
             if not defaults and first.get("plugin_choice") and exclusive:
                 defaults = [i for i, item in enumerate(items)
                             if not item.get("informational_utility") and not item.get("always_optional")][:1]
-            if not defaults and group_key in stale_groups and selection_type.casefold() == "selectexactlyone":
+            if not defaults and selection_type.casefold() == "selectexactlyone":
                 # its saved choice no longer matches any option: the first one, so saved answers still apply
                 defaults = [i for i, item in enumerate(items) if not item.get("informational_utility")][:1]
-        if is_bain and number == 0:
+        if is_bain and number == 0 and select_all:
             for item in items:
                 row = option_row(box, item)
                 if item.get("informational_utility"):
@@ -3458,9 +3483,13 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                 ttk.Button(row, text="✓ " + item["label"] + "  (required)",
                            command=lambda item=item: show(item)).pack(side="left", fill="x", expand=True)
         elif select_all:
-            selected.update(item["key"] for item in items)
+            selected.update(item["key"] for item in items if not item.get("informational_utility"))
             for item in items:
                 row = option_row(box, item)
+                if item.get("informational_utility"):
+                    ttk.Button(row, text=item["label"] + "  (optional package; stored in Extras)",
+                               command=lambda item=item: show_details(item)).pack(side="left", fill="x", expand=True)
+                    continue
                 ttk.Button(row, text="✓ " + item["label"] + "  (required)",
                            command=lambda item=item: show(item)).pack(side="left", fill="x", expand=True)
         elif required and exclusive:
@@ -3472,7 +3501,7 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                                command=lambda item=item: show(item)).pack(side="left", fill="x", expand=True)
                 else:
                     ttk.Label(row, text=item["label"] + "  (not selectable in this required group)").pack(side="left", fill="x", expand=True)
-        elif exclusive and len(items) > 1:
+        elif exclusive:
             variable = tk.IntVar(value=defaults[0] if defaults else -1)
             states[group_key] = ("radio", variable, items)
             for i, item in enumerate(items):
@@ -3613,7 +3642,7 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
             messagebox.showwarning("FOMOD conditions conflict", str(exc), parent=root)
             return
         for group_key, items in grouped.items():
-            rule = items[0].get("selection_type", "")
+            rule = _selection_rule(items)
             if all(types.get(item["key"]) in _UNUSABLE_FOMOD_TYPES for item in items):
                 continue
             if rule.casefold() in {"selectexactlyone", "selectatleastone"} \
@@ -3622,16 +3651,23 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
                                        f"Select at least one option in {items[0].get('group_label', group_key)}.",
                                        parent=root)
                 return
-        missing = sorted({master for item in records if item["key"] in chosen
-                          for master in item.get("missing_masters", [])})
+        incomplete = [f"{item['label']}: {', '.join(item['missing_sources'])}"
+                      for item in records if item["key"] in chosen and item.get("missing_sources")]
+        if incomplete and not messagebox.askyesno(
+                "Installer files missing",
+                "These selected options have missing files:\n\n" + "\n".join(incomplete)
+                + "\n\nContinue with the available files?", parent=root):
+            return
+        missing = sorted({f"{item['label']}: {', '.join(item['missing_masters'])}"
+                          for item in records if item["key"] in chosen and item.get("missing_masters")})
         if missing:
-            messagebox.showwarning(
+            if not messagebox.askyesno(
                 "Selected option has missing masters",
                 "Some selected options need mods that are not deployed:\n\n"
                 + "\n".join(missing)
-                + "\n\nThose options are held, not deployed now. MWManager deploys them once these mods are "
-                "deployed.",
-                parent=root)
+                + "\n\nThose options will wait until these mods are deployed. Continue?",
+                parent=root):
+                return
         result["value"] = chosen
         root.destroy()
 
@@ -3661,25 +3697,8 @@ def _show_selector(mod_name: str, records: list[dict], previous: set[str], force
             "One or more option folders contain an .exe utility. Any nested ESP/ESM files may be utility inputs or outputs, not intended for deployment. "
             "The plugins remain available as separate choices; use Open Folder to inspect the files.\n\n"
             + "\n\n".join(summaries), parent=root))
-    try:
-        root.mainloop()
-    finally:
-        # Apply, the window X, or an error: the options screen is gone, so close the
-        # MWManager Nexus browser it may have opened. Runs in the background; a
-        # frozen or already-closed browser never delays the install.
-        _close_nexus_browser_after_dialog()
+    root.mainloop()  # the user may still be reading a Nexus page after closing the selector
     return result["value"]
-
-
-def _close_nexus_browser_after_dialog():
-    """Close the Nexus browser when the options dialog closes (opt out: MWMANAGER_KEEP_NEXUS_BROWSER=1)."""
-    if os.environ.get("MWMANAGER_KEEP_NEXUS_BROWSER", "").strip() in {"1", "true", "yes"}:
-        return None
-    try:
-        import mwnexus_browser
-        return mwnexus_browser.close_browser_in_background(timeout=5.0)
-    except Exception:
-        return None
 
 
 def _companion_records(mod_dir: Path) -> list[dict]:
@@ -4451,9 +4470,14 @@ def _reusable_fomod_choices(records, previous, answered_groups):
     if not _legacy_answer_groups(records) <= answered_groups:
         return None
     chosen = previous & {item["key"] for item in records}
+    if any(item.get("missing_sources") and item["key"] in chosen for item in records):
+        return None
     chosen.update(item["key"] for item in records if _is_hidden_required_option(item)
-                  or item.get("required") or item.get("selection_type", "").casefold() == "selectall")
+                  or item.get("required") or (item.get("selection_type", "").casefold() == "selectall"
+                                               and not item.get("informational_utility")))
     chosen, types = _resolve_fomod_choices(records, chosen)
+    if any(item.get("missing_sources") and item["key"] in chosen for item in records):
+        return None
     available = [item for item in records if types.get(item["key"]) not in _UNUSABLE_FOMOD_TYPES]
     return None if _empty_required_groups(available, chosen) else chosen
 
@@ -4620,8 +4644,7 @@ def process_staging(staging: str | os.PathLike, data_files: str | os.PathLike,
         if has_fomod:
             records = _discover_fomod(mod_dir, installed, active)
             if not records:
-                print(f"  {mod_dir.name}: FOMOD config was found but could not be parsed into options; left unchanged.")
-                continue
+                raise OptionsCancelled(f"{mod_dir.name}: FOMOD contains no installable choices; package left unchanged.")
             print(f"  {mod_dir.name}: using MWManager's FOMOD selection window.")
         else:
             records = _discover(mod_dir, installed)
