@@ -525,3 +525,9 @@ Behaviour changes:
   root list-page helper is installed directly from the synced files, including its cell display-name fix.
 - MWConsole settings, user commands and scripts (including recovery copies and removed scripts) are treated
   as user data by the rollback journal so a fresh installation does not discard them.
+
+## Conflict Tools sync to v0.100.6-beta, `071e2bc` (2026-12-20, Pacific)
+
+- `fix_omwaddon_masters` now drops an `X.omwaddon` master when the header already names `X.esp` (a patch made
+  for both games) and renumbers the cell references that used it. MWManager's `--fix` override calls this
+  function directly, so it gets the fix.

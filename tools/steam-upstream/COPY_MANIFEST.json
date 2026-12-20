@@ -1,5 +1,5 @@
 {
-  "SyncedAt": "2026-12-20T01:20:56",
+  "SyncedAt": "2026-12-20T04:42:23",
   "TimeZone": "America/Los_Angeles",
   "SourceRoot": "<Steam Morrowind> = the Steam Morrowind install root",
   "FileSetGuide": "Conflict Tools v0.100.5-beta (137784f), synced from the published release commit. Earlier user-state entries retain their recorded provenance.",
@@ -412,10 +412,10 @@
     },
     {
       "RelativePath": "mwdialog_check.py",
-      "Bytes": 627347,
-      "SHA256": "d525a292699f359c413784ae53356cc32a30f6e11b3e763aadeae645819c78a6",
+      "Bytes": 628304,
+      "SHA256": "43fff32e4ed787d750389d77b8d942ab4d722a319da1f3b3fdf670916c7cdbcf",
       "Source": "<morrowind-conflict-tools@6e4939a>\\mwdialog_check.py",
-      "SourceModified": "2026-12-20T01:02:04"
+      "SourceModified": "2026-12-20T04:23:44"
     },
     {
       "RelativePath": "mwdialog_console.py",
@@ -600,8 +600,8 @@
     },
     {
       "RelativePath": "docs\\dev\\CHANGELOG.md",
-      "Bytes": 238211,
-      "SHA256": "ba2bfa885d6b84cd2ece57f3a1fe3adebe996f13851bc656fd68ca92c44d5c69",
+      "Bytes": 238580,
+      "SHA256": "6935b8c555c5be58e8e14d1fe91cb62784611dd21777a6d2beae643861964bd9",
       "Source": "<morrowind-conflict-tools>\\docs\\dev\\CHANGELOG.md"
     },
     {
@@ -2364,15 +2364,15 @@
       "RelativePath": "tests\\test_version.py",
       "Source": "<Steam Morrowind>\\tests\\test_version.py",
       "Bytes": 1374,
-      "SHA256": "e3863709424d79ac19eb48f5e322fb029d0f7d5311bdf7bd87b6188f2ae841d9",
-      "SourceModified": "2026-12-20T01:09:41"
+      "SHA256": "2ffeafd81c77c4e564fa8d945a77f934984e230bf7772eac4b6c08c20af0cf25",
+      "SourceModified": "2026-12-20T04:29:34"
     },
     {
       "RelativePath": "mwdialog_version.py",
       "Bytes": 546,
-      "SHA256": "6d0470f1076456a344098eab77902fc0e998eba71cfde4d707284f0d44750474",
+      "SHA256": "1f6e0e8d398dc778e2d4314c10f4d96de6fab595c9c8c98bf9c61cb0cb83de09",
       "Source": "<morrowind-conflict-tools>\\mwdialog_version.py",
-      "SourceModified": "2026-12-20T01:19:06"
+      "SourceModified": "2026-12-20T04:41:03"
     },
     {
       "RelativePath": "lua tools\\MWSE\\mods\\mwsuite\\mwcriminal\\NOTICE.md",
@@ -4116,6 +4116,13 @@
       "Bytes": 1082,
       "SHA256": "2b7c31178562d21a5676e5bce8ed46292629cdd6a20e7deb7859e5f11124dcd4",
       "SourceModified": "2026-12-20T01:02:13"
+    },
+    {
+      "RelativePath": "tests\\test_omwaddon_duplicate_master.py",
+      "Source": "<Steam Morrowind>\\tests\\test_omwaddon_duplicate_master.py",
+      "Bytes": 2094,
+      "SHA256": "c4b3ff6eacd52c973ae52091d3fe9ee195239c0e84083567b6c3bed3d2ad603e",
+      "SourceModified": "2026-12-20T04:23:36"
     }
   ]
 }

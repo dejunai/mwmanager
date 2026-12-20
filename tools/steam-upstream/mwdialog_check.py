@@ -145,7 +145,7 @@ from mwdialog_console import (  # noqa: E402,F401
 )
 from mwdialog_masters import (  # noqa: E402,F401
     add_master, added_master_in_use, check_masters_for_play, covered_by_patches, FIXABLE_EXT, master_closure,
-    remove_master, remove_unused_masters, write_inplace
+    remap_master_refs, remove_master, remove_unused_masters, write_inplace
 )
 from mwdialog_patchfile import (  # noqa: E402,F401
     apply_item_fixes, fix_item_body, next_free_date, PATCH_NAME, patch_supports, PLACEHOLDER_CELL, placeholder_cell,
@@ -6464,8 +6464,9 @@ _CF.bind(sys.modules[__name__])
 def fix_omwaddon_masters(args, plugins=None):
     """--fix: plugins whose header names a master as "<name>.omwaddon" when Data Files has "<name>.esp" (or .esm)
     and no such .omwaddon in the load order (an OpenMW plugin renamed for Morrowind, as vortex_tidy does): the
-    master's name and size in the header are changed to the .esp's. .bak first, file date kept; an .esm is
-    never changed, only reported."""
+    master's name and size in the header are changed to the .esp's. When the header already names that .esp too
+    (a patch made for both games), the .omwaddon entry is taken out and the references that used it point at
+    the .esp. .bak first, file date kept; an .esm is never changed, only reported."""
     data_dir = os.path.abspath(args.data_dir)
     game_dir = os.path.dirname(data_dir)
     lookup = index_dir(data_dir)
@@ -6496,7 +6497,7 @@ def fix_omwaddon_masters(args, plugins=None):
             targets = [stem + ext for ext in (".esp", ".esm") if stem + ext in lookup and stem + ext in active]
             if len(targets) > 1:
                 print(f"  {os.path.basename(path)}: multiple active replacements for '{mname}'; header kept")
-            elif targets and targets[0] not in {m.lower() for m in masters}:
+            elif targets:
                 target = lookup[targets[0]]
                 old_size = dict(mastercheck_module().header_masters(data)).get(mname)
                 new_name, size = os.path.basename(target), os.path.getsize(target)
@@ -6524,20 +6525,32 @@ def fix_omwaddon_masters(args, plugins=None):
         recs = [data[off:off + 16 + len(body)] for off, _t, _f, body in iter_records(data)]
         _off, _rtag, flags, body = next(iter_records(data))
         subs, ren, i = list(iter_subs(body)), {a.lower(): b for a, b in changes}, 0
-        out_subs = []
+        old_names = [cstr(d).lower() for n, d in subs if n == "MAST"]
+        out_subs, new_names = [], []
         while i < len(subs):
             sname, sdata = subs[i]
             if sname == "MAST" and cstr(sdata).lower() in ren:
                 new = ren[cstr(sdata).lower()]
+                has_data = i + 1 < len(subs) and subs[i + 1][0] == "DATA"
+                if new.lower() in old_names:            # already a master: this entry goes, its references follow
+                    i += 2 if has_data else 1
+                    continue
                 out_subs.append(("MAST", new.encode(ENC, MW_ERRORS) + b"\0"))
-                if i + 1 < len(subs) and subs[i + 1][0] == "DATA":
+                new_names.append(new.lower())
+                if has_data:
                     out_subs.append(("DATA", struct.pack("<Q", os.path.getsize(os.path.join(data_dir, new)))))
                     i += 1
             else:
                 out_subs.append((sname, sdata))
+                if sname == "MAST":
+                    new_names.append(cstr(sdata).lower())
             i += 1
         nb = b"".join(pack_sub(n, d) for n, d in out_subs)
         recs[0] = b"TES3" + struct.pack("<III", len(nb), struct.unpack_from("<I", data, 8)[0], flags) + nb
+        if len(new_names) != len(old_names):            # references number their master: renumber them
+            index_map = {k: new_names.index(ren.get(m, m).lower()) + 1 for k, m in enumerate(old_names, 1)}
+            rest = remap_master_refs(b"".join(recs[1:]), index_map)
+            recs = recs[:1] + [rest[o:o + 16 + len(b)] for o, _t, _f, b in iter_records(rest)]
         bak = write_inplace(path, recs)
         fixed += 1
         print(f"  {name}: {what} (backup {os.path.basename(bak)})")

@@ -22,7 +22,12 @@ this rule were tested after release and are marked post-release.
 
 ---
 
-## [Unreleased] (after v0.100.5-beta)
+## [Unreleased] (after v0.100.6-beta)
+
+## [0.100.6-beta] - 2026-12-20
+
+### Fixed
+- **`--fix` / `--full`: a patch that names both `X.omwaddon` and `X.esp` as masters** (made for both games, as Diverse Draugrs' Bloodmoon and TD patches are) loses the `.omwaddon` entry, and its references that used it point at the `.esp`. The header was left as it was, so `--full` stopped on "requires master 'X.omwaddon'".
 
 ## [0.100.5-beta] - 2026-12-20
 
