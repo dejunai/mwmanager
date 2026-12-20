@@ -305,6 +305,20 @@ class BaselineTests(Fixture):
         self.assertIn(source.relative_to(self.game).as_posix(), plan["unexplained"])
         self.assertIn(short.relative_to(self.game).as_posix(), {s["path"] for s in plan["steps"]})
 
+    def test_rollback_keeps_mwconsole_user_commands_and_scripts(self):
+        self.journal.capture_baseline(self.game)
+        self.journal.capture_prerequisites(self.game)
+        paths = ["mwconsole.json", "mwconsole/user_commands.json",
+                 "mwconsole/user_commands.json.bak", "mwconsole/user_commands.json.bad-20261220-010000",
+                 "mwconsole/scripts/my-command.lua", "mwconsole/scripts/removed/my-old-command.lua"]
+        kept = [write(self.game / "Data Files/MWSE/config" / name, b"user content") for name in paths]
+        plan = self.journal.plan_rollback(self.game)
+        self.assertEqual((plan["refuse"], plan["unexplained"]), ([], []))
+        self.journal.execute_rollback(self.game, plan)
+        for path in kept:
+            self.assertEqual(path.read_bytes(), b"user content")
+        self.assertTrue(self.journal.verify(self.game, against="prerequisites", full_hash=True)["ok"])
+
     def test_rollback_leaves_mwsuite_settings_and_does_not_refuse(self):
         settings = (
             "mwguard.json", "mwfloatfix.json", "mwfloatfix_blacklist.json",

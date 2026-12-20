@@ -514,9 +514,14 @@ Behaviour changes:
 
 ## Conflict Tools sync to v0.100.5-beta, `137784f` (2026-12-20, Pacific)
 
-- Fixes from the three 0.100.4 audits. Strict mode now covers `--merge` (refused over an existing active plugin)
-  and `--header`; both are upstream CLI paths MWManager does not call. `--merge` writes an existing output in place.
-- `safe_write_bytes` puts the old bytes back when an in-place write fails; this reaches MWManager's writers.
-- `--update-saves-undo` keeps a run whose zipped original fails its check, so it can be retried.
-- Lua: Personal Effects Spellsword set, mwcriminal outdoor night locks and opener restore after load, Teleport
-  Guard trim/unknown cell/blocking order, GITD rebind recursion, mwconsole guest re-register and bad user entries.
+- MWManager dispatches `--merge` and `--header` through the shared upstream functions. The separate upstream
+  strict-save CLI workflow remains unavailable in MWManager. An existing merge output now uses the composed
+  plugin writer, so replacing it is recorded in the install journal; rollback can restore the original.
+- In-place writes restore the old bytes on failure through the shared TES3 writer. Invalid Lua hexadecimal
+  escapes are reported without raising an exception in the lexer.
+- MWManager's explicit save maintenance uses the shared undo routine under its mutation lock and per-game
+  backup directory. The new undo behavior keeps a run with a bad zipped original available for retry.
+- The updated Lua mirror covers Personal Effects, mwcriminal, Teleport Guard, GITD and MWConsole. The suite's
+  root list-page helper is installed directly from the synced files, including its cell display-name fix.
+- MWConsole settings, user commands and scripts (including recovery copies and removed scripts) are treated
+  as user data by the rollback journal so a fresh installation does not discard them.

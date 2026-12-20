@@ -371,6 +371,35 @@ class BackupsStayOutOfTheGame(unittest.TestCase):
         self.assertFalse(backup.exists())
         self.assertFalse(marker.exists())
 
+    def test_replacing_a_merge_output_goes_through_the_install_journal(self):
+        import mwmanager_journal
+        from test_catalog_identity import plugin, record, sub
+
+        base = self.data / "Morrowind.esm"
+        source = self.data / "Input.esp"
+        output = self.data / "Output.esp"
+        plugin(base)
+        plugin(source, record(b"MISC", sub(b"NAME", b"new_item\0"), sub(b"MCDT", bytes(12))))
+        plugin(output, record(b"MISC", sub(b"NAME", b"old_item\0"), sub(b"MCDT", bytes(12))))
+        original = output.read_bytes()
+        (self.game / "Morrowind.ini").write_text("[Game Files]\nGameFile0=Morrowind.esm\nGameFile1=Input.esp\n")
+        journal = mwmanager_journal.Journal(self.manager / "journal")
+        journal.capture_baseline(self.game)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = self.m.main([str(self.data), "--plugins", "Morrowind.esm", "Input.esp",
+                              "--no-vortex", "--no-archive-lookup", "--merge", str(output),
+                              str(source), "--merge-all", "--yes"])
+        self.assertEqual(rc, 0)
+        self.assertIn(b"new_item", output.read_bytes())
+        entries, problems = journal.entries()
+        self.assertEqual(problems, [])
+        self.assertTrue(any(entry["path"] == "Data Files/Output.esp" and entry["tag"] == "plugin-write"
+                            and entry["action"] == "replace" for entry in entries))
+        plan = journal.plan_rollback(self.game)
+        self.assertEqual((plan["refuse"], plan["unexplained"]), ([], []))
+        journal.execute_rollback(self.game, plan)
+        self.assertEqual(output.read_bytes(), original)
+
     def test_generated_plugin_writer_is_logged_and_deleted_by_rollback(self):
         import mwmanager_journal
         journal = mwmanager_journal.Journal(self.manager / "journal")

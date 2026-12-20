@@ -84,6 +84,9 @@ PREREQ_RULES = (
                      "data files/mwse/config/mwcollide.json",
                      "data files/mwse/config/mwstranded.json",
                      "data files/mwse/config/mwcompanions.json",
+                     "data files/mwse/config/mwconsole.json",
+                     # Alias definitions, user scripts, and their recovery copies belong to the player.
+                     "data files/mwse/config/mwconsole/*",
                      "data files/mwse/config/mwcriminal.json",
                      "data files/mwse/config/mwcustomclasspersistence.json",
                      "data files/mwse/config/mweffectinspector.json",
