@@ -490,3 +490,10 @@ Behaviour changes:
   settings (lighting, region, water), and `--remove-unused-masters` also sees dialogue result scripts, every
   dialogue condition's name and script cell names matched by prefix.
 - `tests/test_unified_menu.py` skips the menu's second-page entries (`mwpluginpatches/2`), which are not mods.
+
+
+## Conflict Tools sync to v0.100.3-beta, `096e309` (2026-12-19, Pacific)
+
+- Fix release; no MWManager changes needed. `--remove-unused-masters` only lists what it would remove under
+  `--preserve-saves=strict` (MWManager's `--full` uses the upstream function and sets `TOP_ARGS`), and the Lua
+  reports count log shims in one line instead of listing them.

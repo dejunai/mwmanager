@@ -1,5 +1,5 @@
 {
-  "SyncedAt": "2026-12-19T01:46:57",
+  "SyncedAt": "2026-12-19T22:54:24",
   "TimeZone": "America/Los_Angeles",
   "SourceRoot": "<Steam Morrowind> = the Steam Morrowind install root",
   "FileSetGuide": "Conflict Tools v0.99.3-beta (4170b9e), synced from the published release commit. Earlier user-state entries retain their recorded provenance.",
@@ -412,10 +412,10 @@
     },
     {
       "RelativePath": "mwdialog_check.py",
-      "Bytes": 622993,
-      "SHA256": "a3de3a57e07308ade81b35cd496a226641c0961829c0198be34cd8f60f0fcf14",
+      "Bytes": 623197,
+      "SHA256": "7a3381e0a5bb3f75048e522583727b3422c277488302654c5df72bc176cf9cc2",
       "Source": "<morrowind-conflict-tools@6e4939a>\\mwdialog_check.py",
-      "SourceModified": "2026-12-18T01:41:47"
+      "SourceModified": "2026-12-19T22:12:38"
     },
     {
       "RelativePath": "mwdialog_console.py",
@@ -461,10 +461,10 @@
     },
     {
       "RelativePath": "mwdialog_luafix.py",
-      "Bytes": 326049,
-      "SHA256": "ac8769577e96f047b05fe8b74f044d57e348a07a9d2a021aa041edee384d7c96",
+      "Bytes": 327581,
+      "SHA256": "43e58f9aa39c281f1a285898b3ef6c46e40cf1d048660be86cd5dd74298cc965",
       "Source": "<morrowind-conflict-tools>\\mwdialog_luafix.py",
-      "SourceModified": "2026-12-16T20:16:00"
+      "SourceModified": "2026-12-19T22:12:38"
     },
     {
       "RelativePath": "mwdialog_mastercheck.py",
@@ -657,10 +657,10 @@
     },
     {
       "RelativePath": "tests\\test_logshim.py",
-      "Bytes": 40406,
-      "SHA256": "e4cb50f0dce7af95e95a2076bf0bb9962f7d2743934bce10b3ea64685f4e06d0",
+      "Bytes": 41581,
+      "SHA256": "dce13629c1d7625bda4085729d8dda8970c65d2ad31f603da831307186359527",
       "Source": "<Steam Morrowind>\\tests\\test_logshim.py",
-      "SourceModified": "2026-12-16T20:19:18"
+      "SourceModified": "2026-12-19T22:12:38"
     },
     {
       "RelativePath": "tests\\test_longpaths.py",
@@ -2352,15 +2352,15 @@
       "RelativePath": "tests\\test_version.py",
       "Source": "<Steam Morrowind>\\tests\\test_version.py",
       "Bytes": 1374,
-      "SHA256": "59825f8a929457e9dfdc669b283cd0787b1c2debf003026f28758edfcc89c216",
-      "SourceModified": "2026-12-19T01:46:06"
+      "SHA256": "a968e576e603787672efaa56b84fcd9d6ea99259785423f535974d90de19cc3d",
+      "SourceModified": "2026-12-19T22:53:12"
     },
     {
       "RelativePath": "mwdialog_version.py",
       "Bytes": 546,
-      "SHA256": "0ac86f5364f04cf5ad7b16efb0f6124217d39ac20e0065d37038e497e86b6da5",
+      "SHA256": "0ab0334e6f4f8ee26d7804fff3be5087644354aed1cf464a14d472475caf6763",
       "Source": "<morrowind-conflict-tools>\\mwdialog_version.py",
-      "SourceModified": "2026-12-19T01:46:06"
+      "SourceModified": "2026-12-19T22:53:12"
     },
     {
       "RelativePath": "lua tools\\MWSE\\mods\\mwsuite\\mwcriminal\\NOTICE.md",
@@ -4066,9 +4066,9 @@
     {
       "RelativePath": "tests\\test_unused_masters.py",
       "Source": "<Steam Morrowind>\\tests\\test_unused_masters.py",
-      "Bytes": 10185,
-      "SHA256": "bfd8d31532a0a463d4beb229aa1ce161cbc46cf340bcc42624caf6c616002763",
-      "SourceModified": "2026-12-18T01:41:47"
+      "Bytes": 11119,
+      "SHA256": "8bf7fc8c977e192245ce8321ed3eadcfe2873d9bbb05520c239a687c0eefcd4b",
+      "SourceModified": "2026-12-19T22:12:38"
     }
   ]
 }

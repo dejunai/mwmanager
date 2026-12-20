@@ -6166,6 +6166,9 @@ def run_remove_unused_masters(args, plugins, only=None):
     if args.dry_run:
         print("Dry run: no files were changed.")
         return {}
+    if preserve_saves(args) == "strict":            # strict: every active plugin stays exactly as it is
+        print("  --preserve-saves=strict: no plugin was changed (listed only).")
+        return {}
     if not (args.yes or IN_FULL):
         if not sys.stdin.isatty() or input(f"\nRemove unused masters from {len(plans)} plugin(s)? Each is "
                                            f"backed up first and keeps its date. [y/N] ").strip().lower() not in ("y", "yes"):

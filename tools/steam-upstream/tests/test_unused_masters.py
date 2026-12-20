@@ -213,3 +213,26 @@ def test_script_cell_prefix_keeps_master(tmp_path):
     scpt = rec("SCPT", sub("SCHD", z("talk_s").ljust(32, b"\0") + b"\0" * 20)
                + sub("SCTX", b'begin talk_s\nif ( GetPCCell "Exampleport" )\nendif\nend'))
     assert _talk_uses(tmp_path, [scpt]) == [("Place.esm", "kept")]
+
+
+def _run_remove(tmp_path, preserve):
+    import argparse
+    df = tmp_path / "Data Files"
+    df.mkdir()
+    plugin(df / "Base.esm", [], [misc("base_thing")])
+    mod = df / "Mod.esp"
+    plugin(mod, sizes(df, "Base.esm"), [misc("mod_thing")])                  # Base.esm is not used
+    before = mod.read_bytes()
+    args = argparse.Namespace(data_dir=str(df), dry_run=False, yes=True, fix_log=str(tmp_path / "log.txt"),
+                              preserve_saves=preserve)
+    done = m.run_remove_unused_masters(args, [("Base.esm", str(df / "Base.esm")), ("Mod.esp", str(mod))])
+    return done, mod.read_bytes() == before
+
+
+def test_preserve_saves_strict_only_lists_unused_masters(tmp_path):
+    assert _run_remove(tmp_path, "strict") == ({}, True)
+
+
+def test_unused_master_is_removed_without_strict(tmp_path):
+    done, unchanged = _run_remove(tmp_path, "basic")
+    assert done == {"Mod.esp": ["Base.esm"]} and not unchanged

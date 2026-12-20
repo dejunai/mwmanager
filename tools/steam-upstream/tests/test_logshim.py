@@ -678,8 +678,7 @@ def test_a_cached_second_read_plans_the_same_f1_lines_as_the_first(tmp_path, mem
     first = lines()
     assert mem_cache.d                                               # the second read comes from the cache
     assert lines() == first
-    f1 = [ln for ln in first if " F1 " in ln]
-    assert f1 and all("-> log shim" not in ln or "-> log shim:" in ln for ln in f1)
+    assert first and not any(" F1 " in ln and "-> log shim" in ln for ln in first)   # shims are only counted
 
 
 def test_plan_then_apply_round_trip_with_the_shim_is_not_refused(tmp_path, mem_cache, monkeypatch, capsys):
@@ -693,7 +692,7 @@ def test_plan_then_apply_round_trip_with_the_shim_is_not_refused(tmp_path, mem_c
     monkeypatch.setattr(lf, "load_config", lambda game_dir=None, data_dir=None: dict(CFG, _sources=[]))
     assert lf.main([str(data)]) == 0                                 # plan: the file is read and cached
     plan = open(lf.PLAN_FILE, encoding="utf-8").read()
-    assert "-> log shim: past its first" in plan
+    assert "  log shim: 1 file(s)" in plan and " F1 " not in plan                   # counted, not listed
     capsys.readouterr()
     assert lf.main([str(data), "--apply", "--yes"]) == 0             # --apply: the same plan from the cache
     out = capsys.readouterr().out
@@ -795,7 +794,8 @@ def test_shimmed_plan_lines_are_the_same_cached_or_not(tmp_path, mem_cache):
         rep = lf.check_paths([str(data)], CFG, checker=OkChecker(), use_cache=True, data_dir=str(tmp_path / "none"))
         return lf.format_report(rep, indent="  ")[0]
     first = lines()
-    assert any(" F1 shimmed " in ln for ln in first) and lines() == first
+    assert "  log shim: 1 file(s)" in first and lines() == first
+    assert not any(" F1 " in ln for ln in first)                                     # counted, not listed
 
 
 def test_an_f1_trigger_the_shim_cannot_reach_is_a_report_not_a_high(tmp_path):
@@ -806,6 +806,7 @@ def test_an_f1_trigger_the_shim_cannot_reach_is_a_report_not_a_high(tmp_path):
     assert f1 and {f["conf"] for f in f1} == {"report"}
     assert "no repair planned" in f1[0]["fix"]
     assert ent["patch"] is None
+    assert any(" F1 " in ln for ln in lf.format_report(rep)[0])          # no shim reaches it: still listed
     assert ("F1", "high") not in counts_of(rep)
 
 
@@ -813,7 +814,7 @@ def test_finding_status_after_apply_says_shimmed(tmp_path):
     e, _ = plan(tmp_path / "a", {"main.lua": SPAM})
     e, rep = plan(tmp_path / "b", {"main.lua": e["main.lua"]["patch"]["text"]})
     out = lf.format_report(rep, done=[], indent="  ")[0]
-    assert any("SHIMMED: F1" in ln for ln in out)
+    assert "  log shim: 1 file(s)" in out and not any("F1" in ln for ln in out)     # counted, not listed
 
 def test_f1_in_a_second_file_follows_whether_the_patch_reaches_it(tmp_path):
     e, rep = plan(tmp_path / "a", {"main.lua": SPAM, "other.lua": ELSEWHERE})
@@ -834,3 +835,17 @@ def test_the_log_exempt_shim_removal_keeps_crlf_line_endings(tmp_path):
     text = ent["patch"]["text"]
     assert "localpatch_logshim" not in text
     assert "\r\n" in text and "\n" not in text.replace("\r\n", "")
+
+
+def test_shim_only_patches_are_one_counted_action(tmp_path):
+    rep = lf.Report()
+    for n in ("a.lua", "b.lua"):
+        rep.files[n] = {"mod": "M", "rel": n, "patch": {"ok": True, "rules": ["F1"], "text": n},
+                        "findings": [{"rule": "F1", "conf": "high", "line": 1, "what": "logs", "fix": "log shim"}]}
+    lines = lf.format_report(rep, indent="  ")[0]
+    assert not any("a.lua" in ln or "b.lua" in ln or " F1 " in ln for ln in lines)
+    action = [ln for ln in lines if "=> patch ready (log shim) 2 file(s) [" in ln]
+    assert action and lf.PF.has_any_actions("\n".join(lines))
+    rep.files["b.lua"]["patch"]["text"] = "changed"                   # a changed shim patch changes the action
+    assert action != [ln for ln in lf.format_report(rep, indent="  ")[0] if "(log shim)" in ln and "=>" in ln]
+    assert "  log shim: 2 file(s)" in lines

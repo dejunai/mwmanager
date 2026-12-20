@@ -5640,28 +5640,55 @@ def finding_status(f, pt, written):
     return "UNCONFIGURED" if f["conf"] in ("high", "medium") else "REPORTED"
 
 
+def _shim_finding(f):
+    """An F1 finding the log shim handles (or will): counted in the report, not listed. An F1 the shim cannot
+    reach ("report") is still listed."""
+    return f["rule"] == "F1" and f["conf"] != "report"
+
+
+def _shim_count_lines(rep, indent):
+    """One line with the number of files that have or get the log shim, in place of their F1 lines."""
+    n = sum(1 for e in rep.files.values()
+            if any(_shim_finding(f) for f in e["findings"]) or "F1" in ((e.get("patch") or {}).get("rules") or ()))
+    return [f"{indent}log shim: {n} file(s)"] if n else []
+
+
+def _listed(e, show_info, pt, failed):
+    """The findings a report lists for one file, and whether the file is listed at all (a patch that only adds
+    the log shim is not, unless it failed)."""
+    fs = [f for f in e["findings"] if (show_info or f["conf"] not in ("info",)) and not _shim_finding(f)]
+    shim_only = bool(pt) and set(pt["rules"]) <= {"F1"} and not failed
+    return fs, bool(fs) or (bool(pt) and not shim_only)
+
+
 def format_report(rep, show_info=False, indent="  ", done=None, refused=None):
     """The report lines. With done (paths written by apply_report) each finding is prefixed with its status and
     the file's last line says PATCHED or NOT PATCHED (refused: {path: why})."""
     if done is not None:
         return _format_applied(rep, show_info, indent, set(done), refused or {})
-    lines, counts = [], {}
+    lines, counts, shim_patches = [], {}, []
     for p, e in sorted(rep.files.items(), key=lambda x: (x[1]["mod"].lower(), x[1]["rel"].lower())):
         for f in e["findings"]:
             counts[(f["rule"], f["conf"])] = counts.get((f["rule"], f["conf"]), 0) + 1
-        fs = [f for f in e["findings"] if show_info or f["conf"] not in ("info",)]
-        if not fs and not e.get("patch"):
+        pt = e.get("patch")
+        fs, listed = _listed(e, show_info, pt, bool(pt) and not pt["ok"])
+        if not listed:
+            if pt:
+                shim_patches.append(f"{e['rel']}:{sha(pt['text'].encode('latin-1'))}")
             continue
         lines.append(f"{indent}lua {e['rel']}")
         for f in sorted(fs, key=lambda f: (CONF_ORDER.get(f["conf"], 9), f["line"])):
             label = f"{known_label(f['rule'])} {f['rule']}:" if known_label(f["rule"]) else f"{f['rule']} {f['conf']:<11}"
             lines.append(f"{indent}    {label} line {f['line']}: {f['what']}"
                          + (f"  -> {f['fix']}" if f["fix"] else ""))
-        pt = e.get("patch")
         if pt:
             lines.append(f"{indent}    => " + (f"patch ready ({', '.join(pt['rules'])}) "
                                                f"[{sha(pt['text'].encode('latin-1'))[:8]}]" if pt["ok"]
                                                else f"NOT patched: {pt['why']}"))
+    if shim_patches:                    # one action for every shim-only patch: --apply still compares it
+        lines += [f"{indent}lua (log shim only)", f"{indent}    => patch ready (log shim) {len(shim_patches)} file(s) "
+                  f"[{sha(chr(10).join(shim_patches).encode('latin-1'))[:8]}]"]
+    lines += _shim_count_lines(rep, indent)
     lines += dead_lines(rep, indent)
     lines += unparsed_lines(rep, indent)
     return lines, counts
@@ -5700,9 +5727,9 @@ def _format_applied(rep, show_info, indent, done, refused):
     for p, e in sorted(rep.files.items(), key=lambda x: (x[1]["mod"].lower(), x[1]["rel"].lower())):
         for f in e["findings"]:
             counts[(f["rule"], f["conf"])] = counts.get((f["rule"], f["conf"]), 0) + 1
-        fs = [f for f in e["findings"] if show_info or f["conf"] not in ("info",)]
         pt = e.get("patch")
-        if not fs and not pt:
+        fs, listed = _listed(e, show_info, pt, bool(pt) and (p in refused or (p not in done and not pt["ok"])))
+        if not listed:
             continue
         lines.append(f"{indent}lua {e['rel']}")
         for f in sorted(fs, key=lambda f: (CONF_ORDER.get(f["conf"], 9), f["line"])):
@@ -5713,6 +5740,7 @@ def _format_applied(rep, show_info, indent, done, refused):
             why = refused.get(p) or (None if pt["ok"] else pt["why"]) or "not written"
             lines.append(f"{indent}    => " + (f"PATCHED ({', '.join(pt['rules'])}) [{sha(pt['text'].encode('latin-1'))[:8]}]"
                                                if p in done else f"NOT PATCHED: {why}"))
+    lines += _shim_count_lines(rep, indent)
     lines += dead_lines(rep, indent)
     lines += unparsed_lines(rep, indent)
     return lines, counts
