@@ -5514,6 +5514,11 @@ def run_merge(args, plugins, bsas, data_dirs):
             print(f"--merge: the inputs come from {len(set(map(os.path.normcase, folders)))} folders; the merged "
                   f"plugin goes with the first one's ({out_dir}). Give a full path as the name to choose.")
         out_path = os.path.join(out_dir, out_name)
+    if preserve_saves(args) == "strict" and not args.dry_run and os.path.exists(out_path) \
+            and not OUR.is_generated_name(os.path.basename(out_path)):
+        print(f"--merge: {os.path.basename(out_path)} is kept as it is (--preserve-saves=strict keeps active "
+              f"plugins as they are); give a new name for the merged plugin", file=sys.stderr)
+        return 1
     in_data = os.path.normcase(os.path.dirname(os.path.abspath(out_path))) == data_abs
     inputs = []
     for p in paths:
@@ -5636,9 +5641,10 @@ def run_merge(args, plugins, bsas, data_dirs):
         bak = backup_path(out_path)
         st = os.stat(out_path)
         shutil.copy2(out_path, bak)
-        os.replace(tmp, out_path)
-        forget_cached(out_path)
-        os.utime(out_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        try:
+            write_plugin_bytes(out_path, merged, keep_times=st)     # in place: a Vortex hard link stays
+        finally:
+            os.remove(tmp)
         print(f"\n  Replaced {out_path} (old version saved as {os.path.basename(bak)}, date kept)")
     else:
         os.replace(tmp, out_path)
@@ -8221,6 +8227,10 @@ def run_header(args):
             continue
         if args.dry_run:
             print(f"{name}: would set " + ", ".join("Author" if o == AUTH_OFF else "Description" for o in changes))
+            continue
+        if preserve_saves(args) == "strict" and not OUR.is_generated_name(name):
+            print(f"{name}: not changed (--preserve-saves=strict keeps active plugins as they are)")
+            code = 1
             continue
         st = os.stat(path)
         bak = backup_path(path)

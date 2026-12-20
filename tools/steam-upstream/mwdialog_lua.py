@@ -192,7 +192,10 @@ def string_value(raw):
             out.append(chr(int(body[i + 1:j]) & 0xFF))
             i = j
         elif d == "x":
-            out.append(chr(int(body[i + 2:i + 4], 16)))
+            hexd = body[i + 2:i + 4]
+            if len(hexd) != 2 or not all(h in "0123456789abcdefABCDEF" for h in hexd):
+                return None                     # a broken escape (LuaJIT refuses the file): the value can't be told
+            out.append(chr(int(hexd, 16)))
             i += 4
         elif d == "z":
             i += 2

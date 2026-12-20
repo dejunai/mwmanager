@@ -22,6 +22,7 @@ tes3 = {
   player = {},
   runLegacyScript = function(p) ran[#ran + 1] = p.command end,
   positionCell = function(p) moved[#moved + 1] = p.cell end,
+  getCell = function(p) local known = { Balmora = true, ["Vivec, Arena"] = true }; return known[p.id] and { id = p.id } or nil end,
 }
 tes3ui = { findMenu = function() return {} end }
 tes3vector3 = { new = function(x, y, z) return { x = x, y = y, z = z } end }
@@ -71,4 +72,45 @@ print("ok")
 """
     r = subprocess.run([LUAJIT, "-"], input=script.replace("MOD/", MOD + "/"), capture_output=True, text=True,
                        cwd=ROOT)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stdout + r.stderr
+
+
+def _run_after_setup(body):
+    script = SCRIPT.split("local e = {")[0] + body
+    return subprocess.run([LUAJIT, "-"], input=script.replace("MOD/", MOD + "/"), capture_output=True, text=True,
+                          cwd=ROOT)
+
+
+def test_an_unquoted_cell_name_loses_its_trailing_spaces():
+    r = _run_after_setup(r"""
+local e = { reference = { id = "guide" }, command = 'Player->PositionCell 1 2 3 0 Balmora   ' }
+handlers.infoResponse(e)
+assert(e.block == true)
+handlers.menuExit()
+assert(moved[1] == "Balmora", "[" .. tostring(moved[1]) .. "]")
+print("ok")
+""")
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stdout + r.stderr
+
+
+def test_an_unknown_cell_is_left_to_the_game():
+    r = _run_after_setup(r"""
+local e = { reference = { id = "guide" }, command = 'Journal "q" 10\nPlayer->PositionCell 1 2 3 0 "Balmorra"' }
+handlers.infoResponse(e)
+assert(e.block ~= true and #ran == 0, "not intercepted")
+print("ok")
+""")
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stdout + r.stderr
+
+
+def test_a_failing_command_still_blocks_the_engine_teleport():
+    r = _run_after_setup(r"""
+tes3.runLegacyScript = function() error("bad script") end
+local e = { reference = { id = "guide" }, command = 'Journal "q" 10\nPlayer->PositionCell 1 2 3 0 "Balmora"' }
+handlers.infoResponse(e)
+assert(e.block == true, "blocked even though the commands failed")
+handlers.menuExit()
+assert(moved[1] == "Balmora")
+print("ok")
+""")
     assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stdout + r.stderr

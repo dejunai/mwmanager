@@ -66,6 +66,7 @@ end
 
 --- registers one stored command; returns ok, message
 local function registerOne(name, entry)
+    if type(entry) ~= "table" then return false, name .. ": not a command entry in user_commands.json" end
     if entry.on == false then return false, name .. " is off" end
     local ok, msg = user.validName(name)
     if not ok then return false, msg end

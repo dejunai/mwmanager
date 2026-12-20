@@ -243,10 +243,19 @@ def safe_write_bytes(path, data, validate=None, keep_times=None):
                     raise OSError(f"{path}: the file changed identity before the write")
                 if not os.path.samestat(os.stat(path), st):
                     raise OSError(f"{path}: the file changed before the write")
-                f.write(data)
-                f.truncate()
-                f.flush()
-                os.fsync(f.fileno())
+                old = f.read()
+                try:
+                    f.seek(0)
+                    f.write(data)
+                    f.truncate()
+                    f.flush()
+                    os.fsync(f.fileno())
+                except OSError:                  # a failed write puts the old bytes back
+                    f.seek(0)
+                    f.write(old)
+                    f.truncate()
+                    f.flush()
+                    raise
         if os.path.exists(tmp):                 # in place: the temporary copy is done
             os.remove(tmp)
         forget_cached(path)

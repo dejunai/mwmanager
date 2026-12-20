@@ -198,7 +198,7 @@ function mwconsole.activate()
     toggles.update()
     if mwconsole.initialized then
         -- switched on after the game started: let mods register now, then the user commands
-        pcall(event.trigger, "command:register")
+        if not mwconsole.guest then pcall(event.trigger, "command:register") end   -- guest: More Console Commands has them
         user.loadAll()
     end
     log.info("active%s", mwconsole.guest and " (guest mode: More Console Commands is installed)" or "")

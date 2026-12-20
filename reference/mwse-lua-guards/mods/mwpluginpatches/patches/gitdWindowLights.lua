@@ -226,8 +226,10 @@ end
 
 local function rebind(ref, light)
     if ref == nil or light == nil then return end
-    if type(ref.getOrCreateAttachedDynamicLight) == "function" then
-        pcall(function() ref:getOrCreateAttachedDynamicLight(light) end)
+    -- the saved original: the wrapped one would run prepareLight again, and that would rebind again
+    local getOrCreate = this.originalGetOrCreate or ref.getOrCreateAttachedDynamicLight
+    if type(getOrCreate) == "function" then
+        pcall(getOrCreate, ref, light)
     end
 end
 

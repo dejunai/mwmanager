@@ -25,13 +25,24 @@ def _setup(tmp_path, mode):
 
 
 @pytest.mark.parametrize("mode,flags", [("winner", ["--clean"]), ("winner", ["--full"]), ("size", ["--full"]),
-                                        ("size", ["--clean", "--sync-master-sizes"]), ("rename", ["--fix"])])
+                                        ("size", ["--clean", "--sync-master-sizes"]), ("rename", ["--fix"]),
+                                        ("winner", ["--header", "Change.esp", "--set-author", "Someone"])])
 def test_strict_changes_no_active_plugin(tmp_path, mode, flags):
     d, names = _setup(tmp_path, mode)
     before = {n: (d / n).read_bytes() for n in names}
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         m.main([str(d)] + FLAGS + flags)
     assert {n: (d / n).read_bytes() for n in names} == before
+
+
+def test_strict_merge_keeps_an_existing_active_plugin(tmp_path):
+    d, names = _setup(tmp_path, "winner")
+    before = {n: (d / n).read_bytes() for n in names}
+    err = io.StringIO()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+        m.main([str(d)] + FLAGS + ["--merge", str(d / "Restore.esp"), str(d / "Change.esp")])
+    assert {n: (d / n).read_bytes() for n in names} == before
+    assert "kept as it is" in err.getvalue()
 
 
 def test_the_write_guard_refuses_an_active_plugin_under_strict(tmp_path, monkeypatch):

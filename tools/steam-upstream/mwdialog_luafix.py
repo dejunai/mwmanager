@@ -6101,7 +6101,7 @@ def luafix_parser():
     ap.add_argument("--no-syntax-check", action="store_true", help="patch even with no LuaJIT/luac (parser only)")
     ap.add_argument("--log-shim-always", action="store_true", help="add the log shim even where mwguard covers it")
     ap.add_argument("--lua-log", choices=("flagged", "all", "off"),
-                    help="which mods get the log shim: flagged (default: mods with log-spam signs), all (every mod "
+                    help="which mods get the log shim: flagged (mods with log-spam signs), all (the default: every mod "
                          "that logs), off")
     ap.add_argument("--no-cache", action="store_true", help="read every file again")
     ap.add_argument("--all", action="store_true", help="also list what was left alone on purpose")

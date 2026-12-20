@@ -366,3 +366,20 @@ def test_full_always_syncs_master_sizes(tmp_path):
     from test_mwmanager_hooks import full_args
     import mwdialog_check as m
     assert "--sync-master-sizes" in m.full_common_args(full_args(tmp_path))
+
+
+def test_undo_with_a_bad_original_can_be_tried_again(tmp_path, monkeypatch, capsys):
+    """A zipped original that fails its hash check keeps the run: once the zip is right, undo puts the save back."""
+    monkeypatch.setattr(MS, "game_running", lambda: False)
+    df = game(tmp_path)
+    p, original = full_save(tmp_path, df)
+    MS.update_saves(order(df), str(df), str(tmp_path), 15)
+    z = next((tmp_path / "mwdialog_backup" / MS.SAVES_BACKUP).glob("update-saves-*.zip"))
+    good = z.read_bytes()
+    with zipfile.ZipFile(z, "w") as w:
+        w.writestr("a.ess", b"not the original")
+    assert MS.undo(str(tmp_path)) == 1
+    assert "no longer matches" in capsys.readouterr().out
+    z.write_bytes(good)
+    assert MS.undo(str(tmp_path)) == 0                                     # the run was kept
+    assert p.read_bytes() == original

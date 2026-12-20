@@ -79,7 +79,7 @@ local function extractTeleport(cmd)
     end
 
     -- Clean cell name: strip quotes and leading/trailing whitespace
-    local cleanCell = rawCell:match("^%s*[\"]?([^\"\r\n;]+)[\"]?%s*$") or rawCell:gsub("[\"]", ""):match("^%s*(.-)%s*$")
+    local cleanCell = (rawCell:match("^%s*[\"]?([^\"\r\n;]+)[\"]?%s*$") or rawCell:gsub("[\"]", "")):match("^%s*(.-)%s*$")
 
     local tp = {
         x = tonumber(x) or 0,
@@ -173,6 +173,12 @@ local function onInfoResponse(e)
     if not tp then
         return
     end
+    -- a cell the game doesn't know: leave the command to the engine rather than fade out to nowhere
+    local okCell, target = pcall(tes3.getCell, { id = tp.cell })
+    if not (okCell and target) then
+        logMsg("Cell '%s' not found: the teleport is left to the game.", tp.cell)
+        return
+    end
 
     local actor = e.reference
     local actorName = (actor and actor.object and actor.object.name) or (actor and actor.id) or "Unknown Speaker"
@@ -182,23 +188,21 @@ local function onInfoResponse(e)
 
     -- If the dialogue script had other commands (Journal updates, AddItem, Set, etc.),
     -- run them immediately so quest progress is never lost
+    -- the engine's teleport is blocked first: an error in the commands below must not let it run in dialogue
+    tp.actor = actor
+    pendingTeleport = tp
+    e.block = true
+
     if remainingCmds and remainingCmds:match("%S") then
         logMsg("Executing non-teleport dialogue commands immediately: %s", remainingCmds:gsub("[\r\n]+", " "))
-        tes3.runLegacyScript({
-            command = remainingCmds,
-            reference = actor or tes3.player,
-        })
+        local ok, err = pcall(tes3.runLegacyScript, { command = remainingCmds, reference = actor or tes3.player })
+        if not ok then logMsg("The dialogue commands failed: %s", tostring(err)) end
     end
 
     -- Force dialogue session into Goodbye mode so the player can conclude the dialogue cleanly
     if config.forceGoodbye then
-        tes3.runLegacyScript({ command = "goodbye", reference = actor or tes3.player })
+        pcall(tes3.runLegacyScript, { command = "goodbye", reference = actor or tes3.player })
     end
-
-    -- Store pending teleport and block the original engine execution
-    tp.actor = actor
-    pendingTeleport = tp
-    e.block = true
 end
 
 local function onMenuDialogActivated(e)

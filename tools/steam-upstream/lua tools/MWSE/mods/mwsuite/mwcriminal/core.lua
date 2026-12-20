@@ -136,7 +136,7 @@ end
 
 -- the town part of a cell name: "Balmora" for "Balmora, Hlaalo Manor" and for the exterior "Balmora"
 local function place(cell)
-    local name = cell.isInterior and cell.id or cell.name
+    local name = cell.isInterior and cell.id or cell.displayName     -- name is set on interiors only
     if not name then return nil end
     return (name:match("^([^,:]+)") or name):lower()
 end

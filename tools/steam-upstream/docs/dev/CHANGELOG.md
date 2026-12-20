@@ -22,7 +22,22 @@ this rule were tested after release and are marked post-release.
 
 ---
 
-## [Unreleased] (after v0.100.4-beta)
+## [Unreleased] (after v0.100.5-beta)
+
+## [0.100.5-beta] - 2026-12-20
+
+### Fixed
+- **Personal Effects**: a Spellsword gets the Spellsword's items, not the Sorcerer's.
+- **`--update-saves-undo`**: when a zipped original fails its check, the run is kept, so undo can be tried again.
+- **`--preserve-saves=strict`**: `--merge` no longer overwrites an existing active plugin, and `--header --set-author/--set-description` no longer edits one. `--merge` now writes over an existing output in place, so a Vortex hard link stays.
+- **Night locks** (mwcriminal): work for doors whose own cell is outdoors (MWSE sets `name` on interiors only). The list pages also show outdoor cell names.
+- **Teleport Guard**: an unquoted cell name loses its trailing spaces; a cell the game doesn't know is left to the game; the engine's teleport stays blocked even if the dialogue's other commands fail.
+- **GITD window lights**: the rebind calls the engine's function, not the wrapper, so it no longer calls itself over and over.
+- **mwconsole**: turning it on later in guest mode no longer makes mods register their commands a second time; an entry in `user_commands.json` that is not a command is skipped, not an error at start-up.
+- **Knocking** (mwcriminal): an NPC who opened the door goes back to their spot when you leave, even after loading a save made inside.
+- **Plugin writes**: a failed in-place write puts the old bytes back.
+- **luafix**: a Lua file with a broken `\x` escape no longer stops the run; `--lua-log` help names `all` as the default.
+- `mwdialogtrace-metadata.toml` says 1.0.3, the module's version.
 
 ## [0.100.4-beta] - 2026-12-20
 

@@ -247,6 +247,16 @@ assert(ref6.attachment and ref6.attachment.light.id == "session", "getOrCreate r
 assert(#att6.children == 1, "getOrCreate did not add a second light")
 assert(clone.parentNode == nil, "fresh clone was not attached")
 
+-- 6b. an attachment on another light: the rebind calls the engine's getOrCreate, not the wrapper again
+local ref6b = makeRef({ "session" })
+gitd.trackedReferences[ref6b] = { supportsLight = true }
+ref6b.attachment = { light = makeLight("elsewhere") }
+local prep, calls = patch.prepareLight, 0
+patch.prepareLight = function(r) calls = calls + 1; return prep(r) end
+ref6b:getOrCreateAttachedDynamicLight(makeLight("gitd-clone-2"))
+patch.prepareLight = prep
+assert(calls <= 2, "prepareLight ran " .. calls .. " times for one getOrCreate")
+
 -- 7. deleteDynamicLightAttachment(true) is never used, even with no parent
 local ref7, att7 = makeRef({})
 local orphan = makeLight("orphan")

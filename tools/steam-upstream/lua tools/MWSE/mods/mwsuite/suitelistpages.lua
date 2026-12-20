@@ -192,7 +192,7 @@ function M.cellName(key)
         local name
         local cell = tes3.getCell({ x = x, y = y })
         if cell then
-            name = cell.name
+            name = cell.displayName
             if (not name or name == "") and cell.region then name = cell.region.name end
         end
         if not name or name == "" then name = "Wilderness" end

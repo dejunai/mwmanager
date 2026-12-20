@@ -215,9 +215,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/personalEffects.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\personalEffects.lua",
-      "SHA256": "536b313c59468750d4471b6305118b7f5627fb6c86c5b09855ed9fcf32ce929f",
-      "Length": 16267,
-      "SourceModified": "2026-12-02T17:32:45"
+      "SHA256": "17c7d9325dbd85f8ab13cf7e065dccba31e6065825bf2b71cea2b816f16a577d",
+      "Length": 16269,
+      "SourceModified": "2026-12-20T00:59:00"
     },
     {
       "Path": "mods/mwpluginpatches/patches/trainerLogUnlock.lua",
@@ -334,9 +334,9 @@
     {
       "Path": "mods/mwteleportguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwteleportguard\\main.lua",
-      "SHA256": "0e34167cf7c5245719ca922c95bf18be16ca98bb5ae1c28fbb3f115a76cac2b0",
-      "Length": 8859,
-      "SourceModified": "2026-12-19T23:59:39"
+      "SHA256": "812c5510bdca12d029b025d961003d04997d89d82fff3ef17f233ca451b75616",
+      "Length": 9290,
+      "SourceModified": "2026-12-20T01:01:42"
     },
     {
       "Path": "mods/mwteleportguard/mcm.lua",
@@ -369,16 +369,16 @@
     {
       "Path": "mods/mwcriminal/core.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcriminal\\core.lua",
-      "SHA256": "dcc533c8d7c67495064073d16e46bb9c5930b81bb197145926197d8dc385bd6a",
-      "Length": 47100,
-      "SourceModified": "2026-12-09T17:53:36"
+      "SHA256": "685e1fb437ad46113ddac9bffdfd1d3b5f1f7efeba9b6b1fbb6cb2d851728ea3",
+      "Length": 47144,
+      "SourceModified": "2026-12-20T00:59:43"
     },
     {
       "Path": "mods/mwcriminal/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcriminal\\main.lua",
-      "SHA256": "5e76417c6edaa8c61bb3f415d5e8ffc3d7a842d3e8935f936cc81fd3026a5c8e",
-      "Length": 28908,
-      "SourceModified": "2026-12-08T22:46:14"
+      "SHA256": "d2fd15ed2d6b8dfc86fd83cc322ce5f635735ec914d61f8c1458370a266c3f3c",
+      "Length": 29813,
+      "SourceModified": "2026-12-20T01:00:38"
     },
     {
       "Path": "mods/mwcriminal/mcm.lua",
@@ -579,9 +579,9 @@
     {
       "Path": "mods/mwconsole/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwconsole\\main.lua",
-      "SHA256": "4a7cdaf89a721facb0369b891890098e0f9f41b0d88ba6388943be95e0437737",
-      "Length": 10300,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "e45cac446983addbc3dcbaeab74ee4980694669115c311e7feed6263c99e8466",
+      "Length": 10375,
+      "SourceModified": "2026-12-20T01:00:21"
     },
     {
       "Path": "mods/mwconsole/mcm.lua",
@@ -628,9 +628,9 @@
     {
       "Path": "mods/mwconsole/user/commands.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwconsole\\user\\commands.lua",
-      "SHA256": "822b82ddab23de4c97e41f6206dd3b475be39078265e12913c428fdb387e35e6",
-      "Length": 19209,
-      "SourceModified": "2026-12-08T22:46:14"
+      "SHA256": "5ee6954c1d80f8c8754508c59e4d29cdee2763419eb18c4d0edd589af2150dbc",
+      "Length": 19316,
+      "SourceModified": "2026-12-20T01:00:44"
     },
     {
       "Path": "mods/mwconsole/user/runner.lua",
@@ -789,9 +789,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/gitdWindowLights.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\gitdWindowLights.lua",
-      "SHA256": "3c958b95ab7a0df027314109ee597cdf8e458468c606faa8a689943ad5f58149",
-      "Length": 14919,
-      "SourceModified": "2026-12-06T00:33:46"
+      "SHA256": "3539a806bb7836a04fe7a78936df991cc87e87c53991ac0c6a324797bc1d4b16",
+      "Length": 15050,
+      "SourceModified": "2026-12-20T01:03:38"
     },
     {
       "Path": "mods/mwpluginpatches/patches/immersiveTravelAutosave.lua",
@@ -866,9 +866,9 @@
     {
       "Path": "metadata/mwdialogtrace-metadata.toml",
       "Source": "<Steam Morrowind>\\Data Files\\mwdialogtrace-metadata.toml",
-      "SHA256": "b75a0326af6dbf31cbadb813cdf156ff36bcf125d11ce71693d0fa3fa8927fd3",
+      "SHA256": "11c89b4d1f8f63710367d5c3d9582053dfd743a76be8cfa405ad3a3aa111a122",
       "Length": 408,
-      "SourceModified": "2026-12-06T00:34:01"
+      "SourceModified": "2026-12-20T01:00:54"
     },
     {
       "Path": "mods/mwcollide/spread.lua",

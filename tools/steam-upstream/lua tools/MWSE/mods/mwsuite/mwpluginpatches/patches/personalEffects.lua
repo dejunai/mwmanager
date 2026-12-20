@@ -32,7 +32,7 @@ local CLASS_CONTAINERS = {
     [15] = { cont = "R0_pe_cont_rogue",       inv = "R0_pe_inventory_rogue" },
     [16] = { cont = "R0_pe_cont_scout",       inv = "R0_pe_inventory_scout" },
     [17] = { cont = "R0_pe_cont_sorcerer",    inv = "R0_pe_inventory_sorcerer" },
-    [18] = { cont = "R0_pe_cont_sorcerer",    inv = "R0_pe_inventory_sorcerer" },
+    [18] = { cont = "R0_pe_cont_spellsword",  inv = "R0_pe_inventory_spellsword" },
     [19] = { cont = "R0_pe_cont_thief",       inv = "R0_pe_inventory_thief" },
     [20] = { cont = "R0_pe_cont_warrior",     inv = "R0_pe_inventory_warrior" },
     [21] = { cont = "R0_pe_cont_witchhunter", inv = "R0_pe_inventory_witchhunter" },

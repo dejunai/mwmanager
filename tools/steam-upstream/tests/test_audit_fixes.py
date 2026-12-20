@@ -465,6 +465,7 @@ package.preload["mwteleportguard.config"] = function() return { enabled = true }
 assert(loadfile("MODS/mwteleportguard/main.lua"))()
 local ran = ""
 tes3.runLegacyScript = function(p) ran = ran .. p.command end
+tes3.getCell = function(p) return { id = p.id } end
 fire("initialized")
 local function blocks(cmd) return fire("infoResponse", { command = cmd }).block == true end
 assert(not blocks('Journal MyQuest 20\n; Player->PositionCell 1 2 3 0 "Old Test Cell"\n'), "a comment")
@@ -496,6 +497,7 @@ package.preload["mwteleportguard.config"] = function() return { enabled = true }
 assert(loadfile("MODS/mwteleportguard/main.lua"))()
 local ran = ""
 tes3.runLegacyScript = function(p) ran = ran .. p.command end
+tes3.getCell = function(p) return { id = p.id } end
 fire("initialized")
 local function blocks(cmd) return fire("infoResponse", { command = cmd }).block == true end
 assert(not blocks('MessageBox "Player->PositionCell 1 2 3 0 Balmora"'), "quoted only")

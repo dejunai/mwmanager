@@ -54,6 +54,21 @@ local function restoreOpener()
     if ref then
         ref.position = o.position
         ref.facing = o.facing
+        if ref.data then ref.data.mwcriminal_openerSpot = nil end
+    end
+end
+
+-- a save made while the opener stands back keeps them there: the spot they came from is in their saved data
+local function adoptSavedOpener()
+    local cell = tes3.player and tes3.player.cell
+    if not cell then return end
+    for ref in cell:iterateReferences(tes3.objectType.npc) do
+        local spot = ref.data and ref.data.mwcriminal_openerSpot
+        if type(spot) == "table" and tonumber(spot[1]) then
+            opener = { ref = tes3.makeSafeObjectHandle(ref), position = tes3vector3.new(spot[1], spot[2], spot[3]),
+                facing = spot[4] or ref.facing, cell = cell }
+            return
+        end
     end
 end
 
@@ -230,6 +245,10 @@ local function answerKnock(door)
     if marker then
         opener = { ref = tes3.makeSafeObjectHandle(who), position = who.position:copy(), facing = who.facing,
             cell = dest.cell }
+        if who.data then
+            who.data.mwcriminal_openerSpot = { who.position.x, who.position.y, who.position.z, who.facing }
+            who.modified = true
+        end
         -- stand back first so they are already clear of the doorway when the cell loads
         placeOpener(who, dest, marker)
     end
@@ -644,6 +663,7 @@ event.register("keyDown", function(e)
 end)
 event.register(tes3.event.loaded, function()
     opener = nil
+    pcall(adoptSavedOpener)
     stealRGBA = nil
     core.invitedCell = nil
     core.knockPass = nil

@@ -511,3 +511,12 @@ Behaviour changes:
 - The Lua mirror includes the save retry, transfer, teleport, companion, and other fixes. The
   mwpluginpatches settings file now persists changed values and leaves automatic defaults to the installed mods.
 - Copied the tagged MWSuite README and changelog into the upstream snapshot because the new stuck-creature guard wiring test checks both documents. Their checksums are recorded in the vendor manifest.
+
+## Conflict Tools sync to v0.100.5-beta, `137784f` (2026-12-20, Pacific)
+
+- Fixes from the three 0.100.4 audits. Strict mode now covers `--merge` (refused over an existing active plugin)
+  and `--header`; both are upstream CLI paths MWManager does not call. `--merge` writes an existing output in place.
+- `safe_write_bytes` puts the old bytes back when an in-place write fails; this reaches MWManager's writers.
+- `--update-saves-undo` keeps a run whose zipped original fails its check, so it can be retried.
+- Lua: Personal Effects Spellsword set, mwcriminal outdoor night locks and opener restore after load, Teleport
+  Guard trim/unknown cell/blocking order, GITD rebind recursion, mwconsole guest re-register and bad user entries.

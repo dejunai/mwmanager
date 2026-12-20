@@ -816,7 +816,8 @@ def undo(game_dir, log=print):
             os.replace(tmp, path)
             os.utime(path, (what["mtime"], what["mtime"]))
             put += 1
-    os.replace(run + ".json", run + ".undone.json")
+    if not bad:                                 # a failed check keeps the run, so it can be tried again
+        os.replace(run + ".json", run + ".undone.json")
     log(f"--update-saves-undo: {put} save(s) put back from {run}.zip.")
     if untouched:
         log(f"  Never replaced (the run stopped first), nothing to put back: {names(untouched)}")

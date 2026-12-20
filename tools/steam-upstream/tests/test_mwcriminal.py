@@ -139,7 +139,8 @@ for _, k in ipairs({ "sneakToSteal", "readStanding", "plainPaper", "companionDet
     "sneakToPick", "eveningLocks", "knocking" }) do config[k] = true end
 
 function cell(id, interior, actors, name)
-  local c = { id = id, isInterior = interior, isOrBehavesAsExterior = not interior, name = name, actors = actors or {} }
+  local c = { id = id, isInterior = interior, isOrBehavesAsExterior = not interior,
+    name = interior and id or nil, displayName = name or id, actors = actors or {} }
   function c:iterateReferences()
     local i = 0
     return function() i = i + 1; return self.actors[i] end
