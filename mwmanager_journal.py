@@ -139,8 +139,18 @@ GENERATED_RUNTIME = (
 )
 
 
+# Legacy INI snapshots may be written beside the INI or in the upstream backup
+# folder. Recognize only names emitted by the tools, not arbitrary INI backups.
+_INI_SNAPSHOT = re.compile(
+    r"(?:mwdialog_backup/(?:legacy/)?)?morrowind\.ini\.mwdialog-"
+    r"(?:play|original|[0-9]{8}-[0-9]{6}(?:-(?:[0-9]+|mwdialog-(?:play|original)))?)\.bak"
+    r"|morrowind\.ini\.mwmanager-predeploy-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?\.bak"
+)
+
+
 def generated_runtime(k: str) -> bool:
-    return any(fnmatch.fnmatchcase(k, pat) for pat in GENERATED_RUNTIME)
+    k = key(k)
+    return k in GENERATED_RUNTIME or (k.endswith(".bak") and bool(_INI_SNAPSHOT.fullmatch(k)))
 
 
 def wipe_folder(path) -> None:
@@ -1062,6 +1072,8 @@ class Journal:
                 skipped.add(key(rel_of(game_dir, Path(path).resolve())))
             except ValueError:
                 continue                               # outside the game folder
+        from mwmanager_generated import registered_game_paths
+        generated = registered_game_paths(self.root.parent, game_dir)
         found = []
         stack = [game_dir]
         while stack:
@@ -1080,11 +1092,12 @@ class Journal:
                         stat = item.stat(follow_symlinks=False)
                     except OSError:
                         continue
-                    born = getattr(stat, "st_birthtime", None)
-                    if max(stat.st_ctime if born is None else born, stat.st_mtime) < since:
-                        continue
                     rel = rel_of(game_dir, Path(item.path))
                     k = key(rel)
+                    born = getattr(stat, "st_birthtime", None)
+                    if max(stat.st_ctime if born is None else born, stat.st_mtime) < since \
+                            and k not in generated and not generated_runtime(k):
+                        continue
                     if k == "morrowind.ini" or k in checkpoint or k in known or is_altered_asset(k) \
                             or classify(rel) in IGNORED_DIFF_LAYERS:
                         continue
@@ -1255,7 +1268,13 @@ class Journal:
         # rollback restores it), and Data Files\\Off\\ (the originals MWManager kept before repairing a file).
         own_ini = self.baseline_ini.is_file()
         keep_mge = against == "prerequisites"
+        from mwmanager_generated import registered_game_paths
+        generated = registered_game_paths(self.root.parent, game_dir) if against == "deployed" else set()
+        checkpoint = self.checkpoint_state(True) if against == "deployed" else None
         for k, want in expected.items():
+            if checkpoint is not None and k not in checkpoint and generated_runtime(k):
+                report["ignored"] += 1
+                continue
             if layers.get(k) in IGNORED_DIFF_LAYERS or (own_ini and k == "morrowind.ini")                     or (keep_mge and mge_regenerated(k)):
                 report["ignored"] += 1
                 continue
@@ -1298,7 +1317,7 @@ class Journal:
             if against == "deployed" and k.startswith("data files/off/"):
                 report["ignored"] += 1
                 continue
-            if against == "deployed" and generated_runtime(k):     # MWSE suite runtime data; rollback deletes it
+            if against == "deployed" and (generated_runtime(k) or k in generated):
                 report["ignored"] += 1
                 continue
             report["extra"].append(rel_of(game_dir, path))
@@ -1404,6 +1423,8 @@ class Journal:
         originals = self._originals(entries)
         steps, prerequisite_steps, refuse, used_backups = [], [], list(problems), []
         rollback_checkpoint = self.checkpoint_state(True)
+        from mwmanager_generated import registered_game_paths
+        generated = registered_game_paths(self.root.parent, game_dir)
         last_seq, last_after, label_of = {}, {}, {}  # one pass: a per-path scan of the ledger was O(n^2)
         for index, e in enumerate(entries):         # oldest first: the last change to a path wins
             k = key(e["path"])
@@ -1413,6 +1434,12 @@ class Journal:
 
         def delete_step(rel, k):
             step = {"op": "delete", "path": rel}
+            # Existing journal entries already establish ownership of generated assets;
+            # archive runtime snapshots and unjournaled registered outputs only.
+            if k not in rollback_checkpoint and (generated_runtime(k) or (k in generated and k not in last_seq)):
+                step["archive_generated"] = True
+                step["note"] = "archive generated file before removal"
+                return step
             want, label = last_after.get(k), label_of.get(k)
             # shortcut: only files recorded by size and time are checked (older ledgers hold sha256 for every
             # file, and hashing a whole install to roll it back is what made it slow); redeploy to upgrade
@@ -1502,7 +1529,7 @@ class Journal:
             k = key(rel)
             if k in journaled or k in prereq_paths or k in planned_paths:
                 continue
-            if generated_runtime(k) and k not in rollback_checkpoint:
+            if (generated_runtime(k) or k in generated) and k not in rollback_checkpoint:
                 steps.append(delete_step(rel, k))
                 planned_paths.add(k)
             else:
@@ -1781,6 +1808,28 @@ class Journal:
         with open(self.root / "prerequisite_drift.log", "a", encoding="utf-8", newline="\n") as stream:
             stream.write("\n".join(lines) + "\n")
 
+    def _archive_generated_before_delete(self, game_dir: Path, steps: list[dict]) -> Path | None:
+        """Preserve recognized generated files, verifying every copy before rollback writes anything."""
+        candidates = [step["path"] for step in steps if step.get("archive_generated")
+                      and (game_dir / step["path"]).is_file()]
+        if not candidates:
+            return None
+        import mwmanager_backup_manifest as manifest
+        root = self.root.parent / "backups" / f"rollback-generated-{_dt.datetime.now():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+        pairs = []
+        for rel in dict.fromkeys(candidates):
+            source = game_dir / rel
+            target = root / "files" / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            if sha256_file(target) != sha256_file(source):
+                raise RuntimeError(f"generated-file backup copy does not match: {rel}")
+            pairs.append((target, rel))
+        result = manifest.write_backup_manifest(root, pairs, game_dir=game_dir)
+        if not result["ok"]:
+            raise RuntimeError(f"generated-file backup verification failed: {root}")
+        return root
+
     def execute_rollback(self, game_dir, plan: dict) -> None:
         """Carry out a plan. Restores are copies; backups stay until cleanup. Folders a delete empties go too."""
         if plan["refuse"]:
@@ -1791,6 +1840,9 @@ class Journal:
             if not (game_dir / step["path"]).resolve().is_relative_to(game_dir):
                 raise ValueError(f"rollback refused: {step['path']} is outside the game folder")
         rehashes = [s for s in steps if s["op"] == "rehash"]
+        generated_backup = self._archive_generated_before_delete(game_dir, steps)
+        if generated_backup:
+            print(f"Archived generated rollback files in {generated_backup}")
         drift_backup = self._backup_before_restore(game_dir, steps)
         if rehashes or drift_backup:
             self._log_drift([s for s in steps if s["op"] == "rehash" or s.get("backup_current")], drift_backup)

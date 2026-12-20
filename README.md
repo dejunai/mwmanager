@@ -91,6 +91,10 @@ setup** after a pause; optional community masters can also be explicitly skipped
   already linked, MWManager records it as a second provider instead of moving the file aside and relinking it.
   Removing either mod keeps the file while the other still supplies it; the remaining mod's own copy is linked
   in and it inherits the backup of the file the first one replaced, so full rollback still restores the original.
+- **Rollback cleanup:** the journal recognizes generated INI snapshots, the suite's runtime data, and files
+  listed in the generated-assets and short-mesh records. Unjournaled generated output and runtime snapshots
+  are copied and checksum-verified in `backups/rollback-generated-*` before deletion. Unknown files still need
+  review; baseline and prerequisite files are protected, and saves and user settings are retained.
 - **Readable progress:** the window is resizable; explicit stage/archive counts use determinate progress.
   Scrolling up pauses automatic following. The Follow output checkbox jumps back to the latest output.
 - **Safe stopping:** Stop after current operation requests a cooperative stop. File operations and running

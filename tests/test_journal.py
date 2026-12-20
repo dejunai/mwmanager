@@ -241,6 +241,69 @@ class BaselineTests(Fixture):
         self.journal.execute_rollback(self.game, plan)
         self.assertTrue(all(not path.exists() for path in paths))
 
+    def test_rollback_archives_legacy_ini_and_registered_generated_files(self):
+        import mwmanager_generated as generated
+        import mwmanager_backup_manifest as manifest
+        old = write(self.game / "mwdialog_backup/legacy/Morrowind.ini.mwdialog-original.bak", b"preexisting")
+        self.journal.capture_baseline(self.game)
+        self.journal.capture_prerequisites(self.game)
+        ini = write(self.game / "mwdialog_backup/legacy/Morrowind.ini.mwdialog-20261210-095231.bak", b"old ini")
+        play = write(self.game / "mwdialog_backup/Morrowind.ini.mwdialog-play.bak", b"play")
+        runtime = write(self.game / "Data Files/MWSE/config/mwinfoloop_cache.json", b"{}")
+        short = write(self.game / "Data Files/Meshes/Lefty/tr_a_iron_bracer_29e6.nif", b"mesh")
+        registered = write(self.game / "Data Files/generated.esp", b"patch")
+        write(self.manager / "outputs" / generated.SHORT_MESH_RECORD_NAME,
+              "Lefty/tr_a_iron_bracer_29e6.nif\tLefty/long_mesh_name.nif\n")
+        generated.register_game_generated(self.manager, self.game, registered)
+        unknown = write(self.game / "mwdialog_backup/legacy/notes.bak", b"personal")
+        plan = self.journal.plan_rollback(self.game)
+        self.assertEqual(plan["unexplained"], [unknown.relative_to(self.game).as_posix()])
+        unknown.unlink()
+        self.assertTrue(self.journal.verify(self.game, against="deployed")["ok"])
+        plan = self.journal.plan_rollback(self.game)
+        paths = [ini, play, runtime, short, registered]
+        expected = {path.relative_to(self.game).as_posix(): path.read_bytes() for path in paths}
+        self.assertEqual(plan["unexplained"], [])
+        self.assertEqual({step["path"] for step in plan["steps"] if step.get("archive_generated")}, set(expected))
+        self.assertTrue(all(path.is_file() for path in paths))
+        self.journal.execute_rollback(self.game, plan)
+        archives = list((self.manager / "backups").glob("rollback-generated-*"))
+        self.assertEqual(len(archives), 1)
+        self.assertTrue(manifest.verify_backup_manifest(archives[0])["ok"])
+        for rel, content in expected.items():
+            self.assertEqual((archives[0] / "files" / rel).read_bytes(), content)
+            self.assertFalse((self.game / rel).exists())
+        self.assertEqual(old.read_bytes(), b"preexisting")
+        self.assertTrue(self.journal.verify(self.game, against="prerequisites", full_hash=True)["ok"])
+
+    def test_failed_generated_archive_prevents_rollback_deletion(self):
+        self.journal.capture_baseline(self.game)
+        snapshot = write(self.game / "Morrowind.ini.mwdialog-play.bak", b"last ini")
+        write(self.game / "Morrowind.ini", b"changed")
+        plan = self.journal.plan_rollback(self.game)
+        with mock.patch("mwmanager_backup_manifest.write_backup_manifest", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.journal.execute_rollback(self.game, plan)
+        self.assertEqual(snapshot.read_bytes(), b"last ini")
+        self.assertEqual((self.game / "Morrowind.ini").read_bytes(), b"changed")
+
+    def test_old_timestamp_short_mesh_still_journaled(self):
+        import mwmanager_generated as generated
+        import time
+        self.journal.capture_baseline(self.game)
+        source = write(self.game / "Data Files/Meshes/Lefty/long_original.nif", b"mesh")
+        # An old source created before this run may be hardlinked under a short name.
+        short = source.with_name("short_1234.nif")
+        os.link(source, short)
+        write(self.manager / "outputs" / generated.SHORT_MESH_RECORD_NAME,
+              "Lefty/short_1234.nif\tLefty/long_original.nif\n")
+        written = self.journal.journal_untracked_writes(
+            self.game, time.time() + 60, tool="test", operation="short mesh")
+        self.assertEqual(written, [short.relative_to(self.game).as_posix()])
+        plan = self.journal.plan_rollback(self.game)
+        self.assertIn(source.relative_to(self.game).as_posix(), plan["unexplained"])
+        self.assertIn(short.relative_to(self.game).as_posix(), {s["path"] for s in plan["steps"]})
+
     def test_rollback_leaves_mwsuite_settings_and_does_not_refuse(self):
         settings = (
             "mwguard.json", "mwfloatfix.json", "mwfloatfix_blacklist.json",

@@ -29,6 +29,7 @@ MANIFEST_NAME = "mwmanager_cleanup_manifest.txt"
 
 # Stand-ins write_generated already records (relative to Data Files).
 GENERATED_RECORD_NAME = "mwmanager_generated_files.txt"
+SHORT_MESH_RECORD_NAME = "mwmanager_short_meshes.txt"
 
 # Catalog cache lives in the manager folder, not under outputs/. Treated as a
 # generated sidecar of the outputs root, not as a filename sweep list.
@@ -188,6 +189,21 @@ def _game_targets(manager_dir: Path, game_dir: Path) -> list[Path]:
         if key not in seen:
             seen.add(key)
             found.append(candidate)
+    # The short-name fixer records the destination relative to Meshes in its first
+    # column. A hardlink may have the source's older timestamps, so the record is
+    # stronger evidence than a creation-time scan.
+    for rel in _read_lines(manager_dir / GENERATED_ROOT_NAME / SHORT_MESH_RECORD_NAME):
+        mesh_root = data_dir / "Meshes"
+        relative = Path(rel.replace("\\", "/"))
+        if relative.is_absolute() or relative.drive or ".." in relative.parts:
+            continue
+        candidate = mesh_root / relative
+        if not _inside(candidate, mesh_root):
+            continue
+        key = str(candidate).casefold()
+        if key not in seen:
+            seen.add(key)
+            found.append(candidate)
     for rel in _read_lines(manifest_path(manager_dir)):
         candidate = game_dir.joinpath(*Path(rel.replace("/", os.sep)).parts)
         key = str(candidate).casefold()
@@ -195,6 +211,13 @@ def _game_targets(manager_dir: Path, game_dir: Path) -> list[Path]:
             seen.add(key)
             found.append(candidate)
     return found
+
+
+def registered_game_paths(manager_dir, game_dir) -> set[str]:
+    """Relative paths from the manager's generated-file records, confined to this install."""
+    manager_dir, game_dir = Path(manager_dir).resolve(), Path(game_dir).resolve()
+    return {_rel_key(game_dir, target) for target in _game_targets(manager_dir, game_dir)
+            if _inside(target, game_dir) and not target.is_symlink()}
 
 
 def _protected_game_rels(manager_dir: Path) -> set[str]:
