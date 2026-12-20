@@ -1263,7 +1263,7 @@ tick()                                                -- all seen following: on 
 check(tes3.player.data.mwcompanionsKnown.waits and tes3.player.data.mwcompanionsKnown.torn, "roster")
 waits.package = { type = tes3.aiPackage.wander }      -- told to wait
 torn.package = { type = tes3.aiPackage.wander }
-tick()                                                -- one sweep: seen not following once
+tick(); tick()                                        -- two sweeps: seen not following twice
 unseen.package = { type = tes3.aiPackage.wander }     -- told to wait after the last sweep
 check(not waiting().waits and not waiting().unseen, "not marked yet: far fewer than ten sweeps")
 """
@@ -1331,4 +1331,13 @@ for _ = 1, 9 do tick() end
 check(not (tes3.player.data.mwcompanionsWaiting or {}).waits, "nine sweeps are not enough")
 tick()
 check(tes3.player.data.mwcompanionsWaiting.waits, "ten sweeps are")
+""")
+
+
+def test_one_sweep_off_then_a_cell_change_is_left_behind_not_waiting():
+    run(WAIT_SETUP.replace("tick(); tick()                                        -- two sweeps", "tick()  -- one sweep") + r"""
+tes3.player.cell = cave
+waits.reference.mobile = nil                          -- gone with its cell, no deactivation seen
+handlers.cellChanged({ previousCell = { id = "Balmora" }, cell = cave })
+check(not waiting().waits, "one sweep on a catch-up package is not an order to wait")
 """)

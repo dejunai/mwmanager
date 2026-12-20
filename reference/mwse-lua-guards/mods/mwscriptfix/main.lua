@@ -138,15 +138,14 @@ local function start()
             if type(id) == "string" and type(info) == "table" and type(info.loopFlags) == "table" and #info.loopFlags > 0 then
                 flagsByScript[id:lower()] = info.loopFlags
                 count = count + 1
-                local map, fi = {}, 1
+                -- loopFlags holds one flag per "loop: ..." repair, in the same order: the n-th loop repair
+                -- (on the player or not) owns the n-th flag
+                local map, fi = {}, 0
                 for _, repair in ipairs(type(info.repairs) == "table" and info.repairs or {}) do
-                    local soundId = playerSoundFromRepair(repair)
-                    if soundId then
-                        while fi <= #info.loopFlags and map[info.loopFlags[fi]] do fi = fi + 1 end
-                        if fi <= #info.loopFlags then
-                            map[info.loopFlags[fi]] = soundId
-                            fi = fi + 1
-                        end
+                    if type(repair) == "string" and repair:match("^[Ll]oop:") then
+                        fi = fi + 1
+                        local soundId = playerSoundFromRepair(repair)
+                        if soundId and info.loopFlags[fi] then map[info.loopFlags[fi]] = soundId end
                     end
                 end
                 if next(map) then playerSoundsByScript[id:lower()] = map end

@@ -128,3 +128,22 @@ def test_empty_override_that_changes_the_cell_settings_stays(tmp_path):
 
 def test_empty_override_identical_to_the_master_is_removed(tmp_path):
     assert _override(tmp_path, sub("AMBI", struct.pack("<4If", 1, 2, 3, 4, 0.5))) == ["TES3"]
+
+
+def test_a_new_cell_with_its_own_settings_stays(tmp_path):
+    region_cell = rec("CELL", sub("NAME", z("Named")) + sub("DATA", struct.pack("<Iii", 0, 5, 6))
+                      + sub("RGNN", z("Ascadian Isles")))
+    recs, _p = clean(tmp_path, [interior("Lit Room", extra=sub("AMBI", struct.pack("<4If", 1, 2, 3, 4, 0.5))),
+                                region_cell])
+    assert recs.count("CELL") == 2
+
+
+def test_an_empty_cell_another_plugin_gives_land_stays(tmp_path):
+    df = tmp_path / "Data Files"
+    df.mkdir()
+    plugin(str(df / "Cells.esp"), [], [exterior(7, 8)])
+    land = rec("LAND", sub("INTV", struct.pack("<ii", 7, 8)) + sub("VHGT", b"\0" * 4234))
+    plugin(str(df / "Land.esp"), [], [land])
+    args = argparse.Namespace(dry_run=False, yes=True, fix_log=str(tmp_path / "log.txt"))
+    m.run_clean(args, [("Cells.esp", str(df / "Cells.esp")), ("Land.esp", str(df / "Land.esp"))], None)
+    assert [t for _o, t, _f, _b in records_of(df / "Cells.esp")] == ["TES3", "CELL"]

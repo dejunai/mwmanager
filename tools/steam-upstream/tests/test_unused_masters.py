@@ -236,3 +236,14 @@ def test_preserve_saves_strict_only_lists_unused_masters(tmp_path):
 def test_unused_master_is_removed_without_strict(tmp_path):
     done, unchanged = _run_remove(tmp_path, "basic")
     assert done == {"Mod.esp": ["Base.esm"]} and not unchanged
+
+
+def test_an_escort_or_follow_target_keeps_its_master(tmp_path):
+    df = tmp_path / "Data Files"
+    df.mkdir()
+    plugin(df / "Base.esm", [], [rec("NPC_", sub("NAME", z("guide_npc")))])
+    mod = df / "Mod.esp"
+    ai_f = sub("AI_F", struct.pack("<3fH", 0, 0, 0, 0) + b"guide_npc".ljust(32, b"\0") + b"\0\0")
+    plugin(mod, sizes(df, "Base.esm"), [rec("NPC_", sub("NAME", z("follower")) + ai_f)])
+    rows = MM.remove_unused_masters(str(mod), {"base.esm": str(df / "Base.esm")}, apply=True)
+    assert [(n, out) for n, out, _r in rows] == [("Base.esm", "kept")]

@@ -497,3 +497,13 @@ Behaviour changes:
 - Fix release; no MWManager changes needed. `--remove-unused-masters` only lists what it would remove under
   `--preserve-saves=strict` (MWManager's `--full` uses the upstream function and sets `TOP_ARGS`), and the Lua
   reports count log shims in one line instead of listing them.
+
+## Conflict Tools sync to v0.100.4-beta, `4962e24` (2026-12-20, Pacific)
+
+- Fix release from three audits of 0.100.3; no MWManager changes needed. `--preserve-saves=strict` now gates
+  `--clean`'s GMST and duplicate removal, the master-size sync, the `.omwaddon` rename, the ESM patch's empty-cell
+  deletions and `--fix`'s ESP plans. A new write guard refuses plugins we did not generate, but only while
+  upstream `mwdialog_check.main()` runs a strict run; MWManager's own `--full` keeps its own `MAIN_DEPTH`, so there
+  only the per-pass strict checks apply.
+- `mwpluginpatches.json` no longer saves the "is that mod installed?" defaults the player hasn't changed; MWManager
+  only lists the file as owned, so nothing reads the missing keys.

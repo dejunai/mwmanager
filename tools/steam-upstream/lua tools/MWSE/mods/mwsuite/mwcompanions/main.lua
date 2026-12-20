@@ -537,12 +537,13 @@ end
 
 -- as a mobile deactivates (its cell unloads, or it is left behind): was it told to wait? A fresh reading of its
 -- package first; with no planner left to read (an actor being taken down), the last sweep's reading
+local LEFT_SWEEPS = 2                   -- sweeps off a follow package before an unloaded companion counts as waiting
 local function toldToWait(mob, id)
     if mob and mob.reference and not mob.isDead and not mob.reference.disabled and mob.aiPlanner then
         local ok, p = pcall(function() return mob.aiPlanner:getActivePackage() end)
         if ok and p ~= nil then return core.followerKind(mob) == 0 and not core.isCollapsed(mob) end
     end
-    return offTicks[id] ~= nil
+    return (offTicks[id] or 0) >= LEFT_SWEEPS
 end
 
 -- the race this closes: a companion told to wait is only marked after WAIT_SWEEPS sweeps, so leaving the cell sooner
@@ -559,10 +560,12 @@ local function onMobileDeactivated(e)
     end
 end
 
--- on a cell change: one last seen not following that is no longer loaded (the deactivation above did not mark it)
+-- on a cell change: one last seen not following that is no longer loaded (the deactivation above did not mark it).
+-- Two sweeps off, not one: a companion on a moment's catch-up package (AiTravel, a follow aimed elsewhere) when the
+-- player went through a door was left behind, not told to wait, and the left-behind fetch is for exactly that one
 local function markLeftWaiters()
     for id in pairs(known()) do
-        if offTicks[id] and not waiting()[id] then
+        if (offTicks[id] or 0) >= LEFT_SWEEPS and not waiting()[id] then
             local ref = knownRef(id)
             if not (ref and ref.mobile) then
                 offTicks[id] = nil

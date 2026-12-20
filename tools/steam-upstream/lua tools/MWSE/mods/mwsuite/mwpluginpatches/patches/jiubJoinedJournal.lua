@@ -10,6 +10,7 @@ local logInfo = require("suitelog").info
 
 local textFixes = require("mwpluginpatches.patches.textFixes")
 local suiteScript = require("suitescript")
+local intercept = require("mwpluginpatches.intercept")   -- afterDispatch: unregister once the event is over
 
 local this = {}
 
@@ -39,8 +40,10 @@ end
 
 local function onMenuExit()
     if this.joined() and watching then
-        event.unregister(tes3.event.menuExit, onMenuExit)
         watching = false
+        intercept.afterDispatch(function()        -- not from inside the menuExit dispatch itself
+            if not watching then event.unregister(tes3.event.menuExit, onMenuExit) end
+        end)
     end
 end
 

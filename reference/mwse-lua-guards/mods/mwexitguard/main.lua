@@ -77,6 +77,8 @@ local function fastExit()
     exit.now("Exit Guard")
 end
 
+local ownPrompt = false                  -- the next message box is Exit Guard's own: its callback handles Yes
+
 local function promptExit()
     if not config.enabled then
         return
@@ -91,6 +93,7 @@ local function promptExit()
     local yes = tes3.findGMST(tes3.gmst.sYes)
     local no = tes3.findGMST(tes3.gmst.sNo)
 
+    ownPrompt = true
     tes3.messageBox({
         message = prompt and prompt.value or "Are you sure you want to exit?",
         buttons = { yes and yes.value or "Yes", no and no.value or "No" },
@@ -120,6 +123,10 @@ local function onMenuMessage(e)
     if not config.enabled then
         return
     end
+    if ownPrompt then                     -- our own confirmation: its callback runs fastExit once
+        ownPrompt = false
+        return
+    end
 
     local exitPrompt = tes3.findGMST(tes3.gmst.sExitGame)
     local targetText = exitPrompt and type(exitPrompt.value) == "string" and exitPrompt.value:lower() or "exit"
@@ -139,7 +146,11 @@ local function onMenuMessage(e)
     if (targetText ~= "" and text:lower():find(targetText, 1, true)) or text:lower():find("sure you want to exit", 1, true) then
         local btn0 = e.element:findChild(tes3ui.registerID("MenuMessage_button_0"))
         if btn0 then
+            local menu = e.element
             btn0:register("mouseClick", function()
+                -- the click replaces the box's own handler, so close it first: a failed exit save asks in a box
+                -- of its own, not on top of this one
+                pcall(function() menu:destroy() end)
                 fastExit()
             end)
         end

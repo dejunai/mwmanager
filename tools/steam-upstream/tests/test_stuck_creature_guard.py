@@ -520,3 +520,20 @@ clock = clock + 5
 assert(patch.check(r) == "disabled" and r.disabled == true and r.data.mwStuckFlags == 2)
 print("ok")
 """)
+
+
+def test_a_strike_is_forgotten_once_the_creature_is_free():
+    run(r"""
+lowCeiling(30)
+local r = creature({ x = 20 })
+assert(patch.check(r) == "moved")
+assert(r.data.mwStuckFlags == 1)
+clock = clock + 10
+lowCeiling(nil)
+assert(patch.check(r) == nil and r.data.mwStuckFlags == nil, "free now: the strike is cleared")
+clock = clock + 10
+lowCeiling(30)
+r.position = V.new(20, 0, 0)
+assert(patch.check(r) == "moved", "flagged again later: moved, not disabled")
+print("ok")
+""")

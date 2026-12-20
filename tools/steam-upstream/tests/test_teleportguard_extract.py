@@ -43,3 +43,32 @@ def test_two_teleports_defer_the_last():
     r = subprocess.run([LUAJIT, "-"], input=SCRIPT.replace("MOD/", MOD + "/"), capture_output=True, text=True,
                        cwd=ROOT)
     assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stdout + r.stderr
+
+
+def test_another_actors_positioncell_is_not_taken_for_the_player():
+    script = SCRIPT.split("local e = {")[0] + r"""
+local e = { reference = { id = "guide" }, command = 'FakePlayer->PositionCell 1 2 3 0 "Balmora"' }
+handlers.infoResponse(e)
+assert(e.block ~= true, "FakePlayer is not the player")
+print("ok")
+"""
+    r = subprocess.run([LUAJIT, "-"], input=script.replace("MOD/", MOD + "/"), capture_output=True, text=True,
+                       cwd=ROOT)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stdout + r.stderr
+
+
+def test_a_placeatpc_after_the_teleport_runs_at_the_new_place():
+    script = SCRIPT.split("local e = {")[0] + r"""
+local e = { reference = { id = "guide" }, command =
+  'Journal "q" 10\nPlayer->PositionCell 1 2 3 0 "Balmora"\nPlaceAtPC "gold_001" 1 0 0\n' }
+handlers.infoResponse(e)
+assert(e.block == true)
+assert(#ran == 1 and ran[1]:find('Journal "q" 10', 1, true) and not ran[1]:find("PlaceAtPC", 1, true), ran[1])
+handlers.menuExit()
+assert(#moved == 1 and moved[1] == "Balmora")
+assert(#ran == 2 and ran[2]:find("PlaceAtPC", 1, true), "placed after the move: " .. tostring(ran[2]))
+print("ok")
+"""
+    r = subprocess.run([LUAJIT, "-"], input=script.replace("MOD/", MOD + "/"), capture_output=True, text=True,
+                       cwd=ROOT)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stdout + r.stderr

@@ -634,11 +634,15 @@ for k, v in pairs(loadedConfig) do
     config[k] = v
 end
 
+-- a setting still at its "is that mod installed?" default is not saved, so it follows the default when the mod
+-- is installed or removed later; one the player changed in the MCM (it differs from the default) is saved
+local currentDefaults = dynamicDefaults
 function config.save()
     local toSave = {}
     for k, v in pairs(config) do
-        if type(v) ~= "function" and not defaulted[k] then
-            toSave[k] = v
+        if type(v) ~= "function" then
+            if defaulted[k] and v ~= currentDefaults[k] then defaulted[k] = nil end
+            if not defaulted[k] then toSave[k] = v end
         end
     end
     mwse.saveConfig(CONFIG_NAME, toSave)
@@ -655,13 +659,13 @@ end
 
 -- This file runs before the game data is loaded, when plugin and object checks (MCA, Ysmir, Friends & Frens...)
 -- can still say no, so a save until now leaves those defaults out. Refill them once the checks can answer,
--- before any patch starts; from then on they are saved like any setting.
+-- before any patch starts; they stay unsaved until the player changes them (config.save).
 if event and event.register then
     event.register(tes3.event.initialized, function()
-        for k, v in pairs(getDynamicDefaults()) do
+        currentDefaults = getDynamicDefaults()
+        for k, v in pairs(currentDefaults) do
             if defaulted[k] then config[k] = v end
         end
-        defaulted = {}
     end, { priority = 100000 })
 end
 

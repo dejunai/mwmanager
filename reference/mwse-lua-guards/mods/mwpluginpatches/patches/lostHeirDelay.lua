@@ -39,12 +39,40 @@ local function onReferenceActivated(e)
     end
 end
 
+-- A disabled reference may get no referenceActivated, and the cell the player stands in when the quest moves on
+-- doesn't load again: once the journal allows it, the ones this patch disabled in the loaded cells come back here
+-- (on the journal update, a load and each cell change).
+local function releaseMarked()
+    if not config.lostHeirDelayEnabled or not journalRequirementsAreMet() then return end
+    local ok, cells = pcall(tes3.getActiveCells)
+    if not ok or type(cells) ~= "table" then return end
+    for _, cell in ipairs(cells) do
+        for _, kind in ipairs({ tes3.objectType.npc, tes3.objectType.creature }) do
+            for ref in cell:iterateReferences(kind) do
+                if ref.supportsLuaData and ref.data and ref.data.mwpp_lostHeirDisabled then
+                    ref.data.mwpp_lostHeirDisabled = nil
+                    if ref.disabled then ref:enable() end
+                end
+            end
+        end
+    end
+end
+lostHeirDelay.releaseMarked = releaseMarked
+
+local function onJournal(e)
+    local id = e and e.topic and e.topic.id
+    if type(id) == "string" and id:lower() == topic:lower() then releaseMarked() end
+end
+
 function lostHeirDelay.init()
     if not config.lostHeirDelayEnabled or not config.isLostHeirActive() then
         return
     end
 
     event.register("referenceActivated", onReferenceActivated)
+    event.register("journal", onJournal)
+    event.register("loaded", releaseMarked)
+    event.register("cellChanged", releaseMarked)
     logInfo("[mwpluginpatches] The Lost Heir Delayer patch active.")
 end
 

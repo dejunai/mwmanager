@@ -446,6 +446,16 @@ local chair2 = seat("furn_de_bench_01", 0, 150, 10, 20, -10, 2.5)
 lost2.cell = cell({ chair2, lost2 })
 assert(patch.fixPosed(lost2) == "latched" and lost2.facing == 1.0, "own facing kept: " .. tostring(lost2.facing))
 assert(logged("keeping its own facing"), "logged as keeping its facing")
+-- posed on a crate (no seat word): the ray finds it just under the pelvis, so the NPC stays where it was placed
+tes3.rayTest = function(p) return { distance = 6 } end
+local onCrate = posed("am_on_crate", 45, -20, 47, { x = 0, y = 0 })
+onCrate.cell = cell({ chair2, onCrate })
+assert(patch.fixPosed(onCrate) == "on something" and onCrate.position.x == 0 and onCrate.position.y == 0, "on a crate")
+tes3.rayTest = function(p) return { distance = p.maxDistance - 1 } end      -- only the floor below
+local onFloor = posed("am_floating", 45, -20, 47, { x = 0, y = 0 })
+onFloor.cell = cell({ chair2, onFloor })
+assert(patch.fixPosed(onFloor) == "latched", "nothing but the floor: still latched")
+tes3.rayTest = nil
 local eater4 = npc("_mca_sitbar_f", { mesh = "AM\\AM_Eater.nif", script = sitterScript, pkg = wander0, x = 0, y = 40, z = 20,
                    facing = 0.5 })
 eater4.cell = cell({ chair2, eater4 })

@@ -17,6 +17,7 @@ local logInfo = require("suitelog").info
 -- By MW Conflict Tools Team.
 
 local config = require("mwpluginpatches.config")
+local intercept = require("mwpluginpatches.intercept")   -- afterDispatch: unregister once the event is over
 
 local this = {}
 local registered = false
@@ -163,8 +164,11 @@ end
 stop = function()
     if not running then return end
     running = false
-    event.unregister("enterFrame", this.onFrame)
-    event.unregister("activationTargetChanged", this.onFrame)
+    intercept.afterDispatch(function()            -- called from the enterFrame handler itself
+        if running then return end                -- started again in the meantime: keep the handlers
+        event.unregister("enterFrame", this.onFrame)
+        event.unregister("activationTargetChanged", this.onFrame)
+    end)
 end
 
 function this.activeNow()

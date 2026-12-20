@@ -557,6 +557,17 @@ local function seatUnder(ref, at)
     return found
 end
 
+-- Anything at all just under the pelvis, well above the floor (a throne, bed, crate, barrel, log...): the NPC sits
+-- on it, whatever it is called. A downward ray from the pelvis; no rayTest (or it fails): unknown, as before.
+this.SUPPORT_ABOVE_FLOOR = 8
+local function supportedBelow(ref, at)
+    if not (tes3.rayTest and tes3vector3) then return false end
+    local h = at.z - ref.position.z
+    local ok, hit = pcall(tes3.rayTest, { position = tes3vector3.new(at.x, at.y, at.z + 1),
+        direction = tes3vector3.new(0, 0, -1), ignore = { ref }, maxDistance = h + 1 })
+    return ok and hit ~= nil and type(hit.distance) == "number" and hit.distance < h - this.SUPPORT_ABOVE_FLOOR
+end
+
 local function posedCandidate(ref)
     return isNpc(ref) and meshOf(ref) ~= "" and not this.isEater(ref) and not this.isMcaSitter(ref)
 end
@@ -572,6 +583,7 @@ function this.fixPosed(ref)
     this.poseDone[ref] = true
     this.chairSitters[ref] = true
     if seatUnder(ref, at) then return "on a seat" end
+    if supportedBelow(ref, at) then return "on something" end    -- a position kept in the save is never moved
     return this.latch(ref, -fwd, false, true)       -- its own facing stays: it was placed that way
 end
 

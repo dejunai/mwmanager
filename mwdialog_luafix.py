@@ -5654,11 +5654,17 @@ def _shim_count_lines(rep, indent):
 
 
 def _listed(e, show_info, pt, failed):
-    """The findings a report lists for one file, and whether the file is listed at all (a patch that only adds
-    the log shim is not, unless it failed)."""
+    """(findings to list, list the file?, its patch only adds the log shim). A shim-only patch is one of the
+    grouped (log shim) action whatever --all shows, so a plan made with --all applies without it; a failed one is
+    listed on its own."""
     fs = [f for f in e["findings"] if (show_info or f["conf"] not in ("info",)) and not _shim_finding(f)]
-    shim_only = bool(pt) and set(pt["rules"]) <= {"F1"} and not failed
-    return fs, bool(fs) or (bool(pt) and not shim_only)
+    grouped = bool(pt) and set(pt["rules"]) <= {"F1"} and not failed
+    return fs, bool(fs) or (bool(pt) and not grouped), grouped
+
+
+def _shim_digest(entries):
+    """The (log shim) action's checksum: rel paths as UTF-8 (a mod's file names need not be Latin-1)."""
+    return sha("\n".join(entries).encode("utf-8"))[:8]
 
 
 def format_report(rep, show_info=False, indent="  ", done=None, refused=None):
@@ -5671,23 +5677,23 @@ def format_report(rep, show_info=False, indent="  ", done=None, refused=None):
         for f in e["findings"]:
             counts[(f["rule"], f["conf"])] = counts.get((f["rule"], f["conf"]), 0) + 1
         pt = e.get("patch")
-        fs, listed = _listed(e, show_info, pt, bool(pt) and not pt["ok"])
+        fs, listed, grouped = _listed(e, show_info, pt, bool(pt) and not pt["ok"])
+        if grouped:
+            shim_patches.append(f"{e['rel']}:{sha(pt['text'].encode('latin-1'))}")
         if not listed:
-            if pt:
-                shim_patches.append(f"{e['rel']}:{sha(pt['text'].encode('latin-1'))}")
             continue
         lines.append(f"{indent}lua {e['rel']}")
         for f in sorted(fs, key=lambda f: (CONF_ORDER.get(f["conf"], 9), f["line"])):
             label = f"{known_label(f['rule'])} {f['rule']}:" if known_label(f["rule"]) else f"{f['rule']} {f['conf']:<11}"
             lines.append(f"{indent}    {label} line {f['line']}: {f['what']}"
                          + (f"  -> {f['fix']}" if f["fix"] else ""))
-        if pt:
+        if pt and not grouped:
             lines.append(f"{indent}    => " + (f"patch ready ({', '.join(pt['rules'])}) "
                                                f"[{sha(pt['text'].encode('latin-1'))[:8]}]" if pt["ok"]
                                                else f"NOT patched: {pt['why']}"))
     if shim_patches:                    # one action for every shim-only patch: --apply still compares it
         lines += [f"{indent}lua (log shim only)", f"{indent}    => patch ready (log shim) {len(shim_patches)} file(s) "
-                  f"[{sha(chr(10).join(shim_patches).encode('latin-1'))[:8]}]"]
+                  f"[{_shim_digest(shim_patches)}]"]
     lines += _shim_count_lines(rep, indent)
     lines += dead_lines(rep, indent)
     lines += unparsed_lines(rep, indent)
@@ -5728,7 +5734,8 @@ def _format_applied(rep, show_info, indent, done, refused):
         for f in e["findings"]:
             counts[(f["rule"], f["conf"])] = counts.get((f["rule"], f["conf"]), 0) + 1
         pt = e.get("patch")
-        fs, listed = _listed(e, show_info, pt, bool(pt) and (p in refused or (p not in done and not pt["ok"])))
+        # a shim-only patch that was not written (refused, failed, or the run stopped) is listed on its own
+        fs, listed, grouped = _listed(e, show_info, pt, bool(pt) and (p in refused or p not in done))
         if not listed:
             continue
         lines.append(f"{indent}lua {e['rel']}")
@@ -5736,7 +5743,7 @@ def _format_applied(rep, show_info, indent, done, refused):
             label = f"{known_label(f['rule'])} {f['rule']}:" if known_label(f["rule"]) else f"{f['rule']}"
             lines.append(f"{indent}    {finding_status(f, pt, p in done)}: {label} line {f['line']}: {f['what']}"
                          + (f"  -> {f['fix']}" if f["fix"] else ""))
-        if pt:
+        if pt and not grouped:
             why = refused.get(p) or (None if pt["ok"] else pt["why"]) or "not written"
             lines.append(f"{indent}    => " + (f"PATCHED ({', '.join(pt['rules'])}) [{sha(pt['text'].encode('latin-1'))[:8]}]"
                                                if p in done else f"NOT PATCHED: {why}"))

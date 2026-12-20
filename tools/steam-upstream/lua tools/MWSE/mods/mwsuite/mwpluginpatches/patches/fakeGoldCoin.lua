@@ -31,7 +31,8 @@ function this.init()
                     requiredGlobal = type(requirement) ~= "number" and requirement or nil })
             end
         end)
-        if not ok or not ref:disable() then
+        if ok then pcall(function() ref:disable() end) end
+        if not ok or not ref.disabled then         -- the state, not disable()'s return value
             replacement:delete()
             mwse.log("[mwpluginpatches] Fake Gold Coin replacement failed: %s", tostring(err or "original still enabled"))
             return

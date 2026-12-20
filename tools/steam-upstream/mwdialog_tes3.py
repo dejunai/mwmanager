@@ -285,12 +285,15 @@ def record_at(data, off, tag=None):
     return t, data[off + 16:off + 16 + size]
 
 
+BEFORE_PLUGIN_WRITE = []   # callables (path) run before each write_plugin_bytes; one may raise OSError to refuse it
 AFTER_PLUGIN_WRITE = []    # callables (path, data) run after each plugin write_plugin_bytes finishes (mwdialog_hashes)
 
 
 def write_plugin_bytes(path, data, keep_times=None):
     """safe_write_bytes for a plugin: refuses to write anything that isn't a whole TES3 file. Then every hook in
     AFTER_PLUGIN_WRITE is told (the --play hash record notes the plugins these tools generate)."""
+    for hook in BEFORE_PLUGIN_WRITE:
+        hook(path)
     safe_write_bytes(path, data, validate=validate_plugin_bytes, keep_times=keep_times)
     for hook in AFTER_PLUGIN_WRITE:
         hook(path, data)

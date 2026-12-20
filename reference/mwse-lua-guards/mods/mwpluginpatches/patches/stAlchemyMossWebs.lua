@@ -107,6 +107,9 @@ end
 
 function this.onReferenceActivated(e)
     if not this.activeNow() then return end
+    -- the loaders and initialized set the chances; here only a moss or web reference re-checks them (DOR's table
+    -- walked for every reference of every cell was a hitch on each cell change)
+    if not this.isTargetId(this.refId(e and e.reference)) then return end
     this.applyChances(this.OR)
     this.clearAttemptIfUnreplaced(e and e.reference)
 end

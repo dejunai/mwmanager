@@ -219,6 +219,16 @@ def _plugin_scan(path):
                 if item:
                     used.add(item.lower())
                 continue
+            if sname in ("AI_E", "AI_F") and len(sdata) >= 46:   # escort/follow target: after x, y, z, duration
+                item = cstr(sdata[14:46])
+                if item:
+                    used.add(item.lower())
+                continue
+            if sname == "AI_A" and len(sdata) >= 32:       # activate target
+                item = cstr(sdata[:32])
+                if item:
+                    used.add(item.lower())
+                continue
             if sname == "NPCS" and len(sdata) >= 32:       # an NPC's or creature's items
                 item = cstr(sdata[:32])
                 if item:

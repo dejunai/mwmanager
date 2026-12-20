@@ -425,3 +425,18 @@ print("ok")
         "end\n"
     )
     run_lua(body, tmp_path, extras=scripts)
+
+
+def test_player_loop_takes_its_own_flag_after_a_loop_elsewhere(tmp_path):
+    body = HELPER + r"""
+handlers.initialized()
+local map = mod.playerSoundsByScript()
+assert(map.mixed and map.mixed.mwsfOn2 == "tawernambient01" and map.mixed.mwsfOn1 == nil,
+       "the second loop's flag, not the first one's")
+print("ok")
+"""
+    run_lua(body, tmp_path, extras=(
+        "PATCHED = true\nSCRIPTS = {\n"
+        '  mixed = { owner = "B.esp", loopFlags = { "mwsfOn1", "mwsfOn2" },\n'
+        '            repairs = { "one-shot: bell", "loop: hum (on fan)", "loop: tawernambient01 (on player)" } },\n'
+        "}\n"))

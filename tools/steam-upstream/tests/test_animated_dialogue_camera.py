@@ -39,6 +39,10 @@ animator.computeTarget = function() animator.result = animator.clampToGeometry(v
 patch.wrap(animator)
 animator.computeTarget()
 assert(animator.result.x == 5, "a preset that is meant to be close stays close")
+animator.computeTarget = function(a, b) return a + b, "second" end
+patch.wrap(animator)
+local r1, r2 = animator.computeTarget(2, 3)
+assert(r1 == 5 and r2 == "second", "computeTarget's results reach the caller")
 print("ok")
 """
 

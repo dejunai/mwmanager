@@ -378,9 +378,12 @@ local function priorityReport()
     end
 end
 
+local reportTimer
 local function startReportTimer()
     if not active then return end
-    timer.start({
+    -- a real timer may outlive a load: never two report timers at once
+    if reportTimer then pcall(function() reportTimer:cancel() end) end
+    reportTimer = timer.start({
         type = timer.real,
         duration = config.reportSeconds or 30,
         iterations = -1,

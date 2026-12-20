@@ -466,6 +466,19 @@ SEVERITIES = ["ERROR", "WARN", "INFO"]
 SEV_RANK = {s: i for i, s in enumerate(SEVERITIES)}
 
 
+def _strict_write_guard(path):
+    """--preserve-saves=strict keeps every plugin it did not generate exactly as it is: the last line of defence
+    under every pass that writes a plugin in place (each pass also checks strict itself and only reports)."""
+    # MAIN_DEPTH: only while a run is going on (TOP_ARGS outlives main(), and in-process callers write later)
+    if MAIN_DEPTH > 0 and preserve_saves() == "strict" and os.path.exists(path) \
+            and not OUR.is_generated_name(os.path.basename(path)):
+        raise OSError(f"{os.path.basename(path)}: not changed (--preserve-saves=strict keeps active plugins as they are)")
+
+
+if _strict_write_guard not in mwdialog_tes3.BEFORE_PLUGIN_WRITE:
+    mwdialog_tes3.BEFORE_PLUGIN_WRITE.append(_strict_write_guard)
+
+
 def is_our_patch(name):
     """One of the patches these tools generate and rebuild (mwdialog_ourplugins.PATCH_PLUGINS; any case: Windows file
     names aren't case-sensitive). The merge outputs (the AutoMerge) are not patches: OUR.is_generated_name has them."""
@@ -2434,7 +2447,9 @@ class World:
         and no LAND or PGRD record for it (the same empty-cell rule as --clean for .esp files): --fix deletes
         it through the ESM patch, the master is not changed. Official masters are never cleaned. A cell that
         another plugin also defines (an override), that any plugin puts references or a LAND/PGRD in, or that
-        a door or script names, stays."""
+        a door or script names, stays. --preserve-saves=strict adds no deletion (a save may hold that cell)."""
+        if preserve_saves() == "strict":
+            return
         r = self.r
         has_refs = {key for _i, _p, key, _n, nrefs in self.cell_loads if nrefs}
         used = set(self.door_dest) | set(self.script_cells)      # names dialogue, doors or scripts look up
@@ -4117,9 +4132,13 @@ def plan_fixes(report, world, plugins, only, patch_esm):
     paths = {n.lower(): p for n, p in plugins}
     esp_plans, esm_plans, skipped = {}, {}, {}
     manual = defaultdict(list)
+    strict = preserve_saves() == "strict"
     for plugin, off, op, desc, msg, _topic, _info in report.fixes:
         pl = plugin.lower()
         if only is not None and pl not in only:
+            continue
+        if strict and not OUR.is_generated_name(plugin):     # strict: an active plugin is never edited
+            skipped.setdefault(plugin, "not changed: --preserve-saves=strict keeps active plugins as they are")
             continue
         if pl in world.unfixable:
             skipped.setdefault(plugin, world.unfixable[pl])
@@ -6197,12 +6216,6 @@ def run_clean(args, plugins, only):
     """tes3cmd clean, in place: duplicate instances, AMBI/WHGT, duplicate records, Evil GMSTs, junk cells."""
     lookup = {n.lower(): p for n, p in plugins}
     targets = list(clean_targets(plugins, only))
-    used_cells = set()                                # cell names dialogue or scripts look up, any plugin
-    for _n, p in plugins:
-        try:
-            used_cells |= plugin_cell_names_used(read_plugin_bytes(p))
-        except (OSError, FormatError):
-            pass
     print(f"\nCLEAN: checking {len(targets)} plugin(s) against their masters...", file=sys.stderr)
     set_title("mwdialog_check - clean")
     needs, info = defaultdict(lambda: (set(), set())), {}
@@ -6236,6 +6249,23 @@ def run_clean(args, plugins, only):
                     needs[m][1].add(rid[1])
         info[name] = (path, masters, persistent)
     recs, cells = index_masters(needs, lookup)
+    # one pass over every active plugin: the cell names dialogue or scripts look up, the cells any plugin gives a
+    # LAND or PGRD record, and which plugins (in load order) define each record a target might drop as a duplicate
+    used_cells, land_pgrd, providers = set(), set(), defaultdict(list)
+    want = {rid for m_ in needs.values() for rid in m_[0]}
+    for n, p in plugins:
+        try:
+            data = read_plugin_bytes(p)
+            used_cells |= plugin_cell_names_used(data)
+            for _o, tag, _f, body in iter_records(data):
+                if tag in ("LAND", "PGRD"):
+                    land_pgrd |= cell_owner_keys(tag, body)
+                elif tag in CLEAN_DUP_TYPES:
+                    rid = record_id(tag, body)
+                    if rid is not None and rid in want:
+                        providers[rid].append(n.lower())
+        except (OSError, FormatError):
+            pass
 
     results = {}                                      # name -> (records out, Counter, details)
     load_pos = {n.lower(): i for i, (n, _p) in enumerate(plugins)}
@@ -6265,6 +6295,12 @@ def run_clean(args, plugins, only):
                 # compare with the version this plugin overrides (the last master that has the record), not
                 # with any master: a copy of an earlier master's version deliberately undoes a later one
                 winner = next((recs[m][rid] for m in reversed(by_load) if rid in recs.get(m, {})), None)
+                # a plugin that is not a master of this one may load between them with its own version: then a
+                # copy of the master's version undoes that one on purpose, and is kept
+                mine = load_pos.get(name.lower(), len(load_pos))
+                prior = [x for x in providers.get(rid, ()) if load_pos.get(x, -1) < mine]
+                if prior and prior[-1] not in masters_l:
+                    winner = None
                 if winner == dg:
                     stats["duplicate record"] += 1
                     details.append(f"duplicate record {tag} {rid[1] if tag != 'CELL' else cell_key(body)[1]}")
@@ -6283,8 +6319,11 @@ def run_clean(args, plugins, only):
                 nm = first_sub(nb, b"NAME")
                 cell_name = cstr(nm).strip().lower() if nm is not None else ""
                 # an override that changes the cell's settings (lighting, region, water...) is not empty
-                if key and key not in linked and empty_cell(nb) and cell_name not in used_cells \
-                        and (not infos or cell_head(nb) == infos[-1]["head"]):
+                # a cell of its own with any setting (region, lighting, water...) is not empty either
+                head = cell_head(nb)
+                if key and key not in linked and key not in land_pgrd and empty_cell(nb) \
+                        and cell_name not in used_cells \
+                        and (head == infos[-1]["head"] if infos else set(head) <= {"NAME", "DATA"}):
                     stats["empty cell"] += 1
                     details.append(f"[cell {label}] empty cell (no references, no LAND or PGRD record)")
                     continue
@@ -6302,6 +6341,9 @@ def run_clean(args, plugins, only):
         print(f"  {name}: " + ", ".join(f"{n} {k}" for k, n in sorted(stats.items())))
     if args.dry_run:
         print("Dry run: no files were changed.")
+        return {}
+    if preserve_saves(args) == "strict":            # strict: every active plugin stays exactly as it is
+        print("  --preserve-saves=strict: no plugin was cleaned (listed only).")
         return {}
     if not args.yes:
         if not sys.stdin.isatty() or input(f"\nClean {len(results)} plugin(s) in place? Each is backed up "
@@ -6468,8 +6510,9 @@ def fix_omwaddon_masters(args, plugins=None):
         if name.lower().endswith(".esm"):
             print(f"  {name}: {what} (an .esm: not changed, as --fix never changes .esm files; fix its header by hand)")
             continue
-        if args.dry_run:
-            print(f"  {name}: would change {what}")
+        if args.dry_run or preserve_saves(args) == "strict":
+            print(f"  {name}: would change {what}"
+                  + (" (not changed: --preserve-saves=strict)" if not args.dry_run else ""))
             continue
         data = read_plugin_bytes(path)
         recs = [data[off:off + 16 + len(body)] for off, _t, _f, body in iter_records(data)]
@@ -8088,7 +8131,9 @@ def unfinished_writes(data_dir):
     lines = []
     for n in names:
         tmp = os.path.join(data_dir, n)
-        plugin = tmp[:-len(".mwdtmp")]
+        # <plugin>.<random>.mwdtmp (safe_write_bytes' mkstemp name) or the older <plugin>.mwdtmp
+        mo = re.match(r"^(.*\.(?:esp|esm|omwaddon|omwgame))\.[^.]+\.mwdtmp$", n, re.IGNORECASE)
+        plugin = os.path.join(data_dir, mo.group(1)) if mo else tmp[:-len(".mwdtmp")]
         if not os.path.exists(plugin):
             what = "the plugin itself is missing; rename this file to it"
         elif whole(plugin):
@@ -9253,8 +9298,8 @@ def sync_master_sizes_now(args, plugins, world=None):
         owned = OUR.is_generated_name(name)
         if only and (owned or low not in only):
             continue
-        if not owned and not getattr(args, "sync_master_sizes", True):
-            continue
+        if not owned and (not getattr(args, "sync_master_sizes", True) or preserve_saves(args) == "strict"):
+            continue                              # strict: a plugin we did not generate keeps its header
         if _sync_one_plugin_master_sizes(path, name, sizes, verdicts, ref_err, backup=not owned):
             n += 1
             print(f"  {name}: master size(s) synced")
@@ -9666,6 +9711,12 @@ class _FullConsoleFilterStream:
 
     def flush(self):
         if self._buf:
+            # a prompt (input() writes it without a newline): show the question block the filter is holding
+            # first, or the user answers without seeing it
+            if self._filter.buf is not None:
+                held = self._filter._flush()
+                if held:
+                    self._stream.write(''.join(held))
             self._stream.write(self._buf)
             self._buf = ''
         self._stream.flush()

@@ -36,6 +36,9 @@ local function stripComments(cmd)
     end))
 end
 
+local POSITIONAL = { "placeatpc", "placeatme", "movetopc", "setpos", "position", "positioncell", "placeitem",
+    "placeitemcell", "getpos", "getdistance", "setangle" }
+
 --- Parses PositionCell from a legacy script command string.
 --- Returns parsed table and the remaining script command string without the teleport.
 local function extractTeleport(cmd)
@@ -60,7 +63,10 @@ local function extractTeleport(cmd)
     local x, y, z, rot, rawCell
     local spans = {}
     for from, _, _, _, _, _, to in masked:gmatch("()" .. pattern .. "()") do
-        spans[#spans + 1] = { from, to }
+        -- "Player" must be the whole name: FakePlayer->PositionCell or MyPlayer->... moves someone else
+        if from == 1 or not masked:sub(from - 1, from - 1):match("[%w_]") then
+            spans[#spans + 1] = { from, to }
+        end
     end
     for _, span in ipairs(spans) do
         local line = uncommented:sub(span[1]):match("^[^\r\n]*")
@@ -89,7 +95,18 @@ local function extractTeleport(cmd)
         pieces[#pieces + 1] = uncommented:sub(at, span[1] - 1)
         at = span[2]
     end
-    pieces[#pieces + 1] = uncommented:sub(at)
+    -- what follows the last teleport and places or moves something by where the player is (PlaceAtPC, MoveToPC,
+    -- SetPos...) is meant for the new place: it runs after the move, not now at the old one
+    local tail = uncommented:sub(at)
+    local tailCode = tail:gsub('"[^"\r\n]*"', '""'):lower()
+    for _, word in ipairs(POSITIONAL) do
+        if tailCode:find("%f[%w_]" .. word .. "%f[^%w_]") then
+            tp.after = tail:gsub("^%s+", ""):gsub("%s+$", "")
+            tail = ""
+            break
+        end
+    end
+    pieces[#pieces + 1] = tail
     local remaining = table.concat(pieces):gsub("^%s+", ""):gsub("%s+$", "")
 
     return tp, remaining
@@ -122,6 +139,11 @@ local function executePendingTeleport()
                 orientation = tes3vector3.new(0, 0, rotZ),
                 teleportCompanions = config.teleportCompanions,
             })
+
+            if tp.after and tp.after:match("%S") then
+                logMsg("Executing the commands after the teleport at the new place: %s", tp.after:gsub("[\r\n]+", " "))
+                pcall(tes3.runLegacyScript, { command = tp.after, reference = tp.actor or tes3.player })
+            end
 
             if duration > 0 then
                 tes3.fadeIn({ duration = duration })
@@ -174,6 +196,7 @@ local function onInfoResponse(e)
     end
 
     -- Store pending teleport and block the original engine execution
+    tp.actor = actor
     pendingTeleport = tp
     e.block = true
 end

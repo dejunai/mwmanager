@@ -11,16 +11,49 @@ local config = require("mwpluginpatches.config")
 
 local this = {}
 local active = false
-local depth = 0             -- wrapped calls in progress (one can start another through an event)
+-- the wrapped calls in progress (one can start another through an event): { ref = the actor it takes from or
+-- adds to, item = the moved item's id (nil for addItem: it re-evaluates everything the actor wears) }
+local calls = {}
+
+local function lowerId(x)
+    if type(x) == "string" then return x:lower() end
+    local ok, id = pcall(function() return x.id end)
+    return ok and type(id) == "string" and id:lower() or nil
+end
+
+local function refOf(x)
+    if type(x) ~= "table" and type(x) ~= "userdata" then return x end
+    local ok, r = pcall(function() return x.reference end)       -- a mobile actor: its reference
+    return (ok and r) or x
+end
+
+-- only the unequips of the call's own actor (and, for a removal or transfer, of the item being moved) lose their
+-- item data; any other actor's, the player's included, keep it
+local function covered(e)
+    local who, item = e.reference, lowerId(e.item)
+    for i = #calls, 1, -1 do
+        local c = calls[i]
+        local ref = c.ref
+        local same = ref == who or (type(ref) == "string" and lowerId(who) == ref:lower())
+        if same and (c.item == nil or c.item == item) then return true end
+    end
+    return false
+end
 
 function this.onUnequipped(e)
-    if depth > 0 and e.itemData ~= nil then e.itemData = nil end
+    if #calls > 0 and e.itemData ~= nil and covered(e) then e.itemData = nil end
 end
 
 local function finish(ok, ...)
-    depth = depth - 1
+    calls[#calls] = nil
     if not ok then error((...), 0) end
     return ...
+end
+
+local function callOf(name, p)
+    if type(p) ~= "table" then return { ref = false } end
+    local ref = refOf(name == "transferItem" and p.from or p.reference)
+    return { ref = ref, item = name ~= "addItem" and lowerId(p.item) or nil }
 end
 
 function this.init()
@@ -30,9 +63,9 @@ function this.init()
     for _, name in ipairs({ "transferItem", "removeItem", "addItem" }) do
         local original = tes3[name]
         if type(original) == "function" then
-            tes3[name] = function(...)
-                depth = depth + 1
-                return finish(pcall(original, ...))
+            tes3[name] = function(p, ...)
+                calls[#calls + 1] = callOf(name, p)
+                return finish(pcall(original, p, ...))
             end
             wrapped = wrapped + 1
         end
@@ -40,7 +73,7 @@ function this.init()
     if wrapped == 0 then return false end
     event.register(tes3.event.unequipped, this.onUnequipped, { priority = 1000000 })
     active = true
-    logInfo("[mwpluginpatches] Item transfers: general unequipped listeners are guarded during wrapped transfers, removals and additions.")
+    logInfo("[mwpluginpatches] Item transfers: an actor's own unequips during a wrapped transfer, removal or addition are guarded.")
     return true
 end
 

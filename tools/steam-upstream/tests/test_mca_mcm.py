@@ -167,5 +167,8 @@ loaded = true
 handlers.initialized()
 assert(config.mcaEnabled == true, "MCA is seen once the game data is loaded")
 config.save()
-assert(saved.mcaEnabled == true, "from then on it is saved")
+assert(saved.mcaEnabled == nil, "still its default: not saved, so it follows MCA being removed later")
+config.mcaEnabled = false
+config.save()
+assert(saved.mcaEnabled == false, "changed in the MCM: saved")
 ''')

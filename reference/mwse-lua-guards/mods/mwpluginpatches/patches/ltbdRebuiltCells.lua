@@ -40,7 +40,7 @@ end
 
 -- shortcut: TRACE logs, on entering each listed interior, whether LTBD's table entry is back and the colours the
 -- cell ends up with (South Wall Cornerclub over-bright again days later); remove once the cause is found.
-local TRACE = true
+local TRACE = false
 local traced = {}           -- lower-case cell name -> true for the listed interiors
 
 local function colours(cell)

@@ -741,7 +741,7 @@ def test_a_mod_that_needs_the_shim_still_shows_f1_high_and_plans_the_patch(tmp_p
     assert ent["patch"]["ok"] and "F1" in ent["patch"]["rules"]
     assert lf.SHIM_END in ent["patch"]["text"]
     assert ("F1", "high") in counts_of(rep) and ("F1", "shimmed") not in counts_of(rep)
-    assert any("patch ready (F1)" in ln for ln in lf.pending_lines(rep))
+    assert any("patch ready (log shim) 1 file(s)" in ln for ln in lf.pending_lines(rep))   # a shim-only patch
 
 
 def test_an_old_shim_shows_f1_high_and_the_patch_upgrades_it(tmp_path, monkeypatch):
@@ -849,3 +849,35 @@ def test_shim_only_patches_are_one_counted_action(tmp_path):
     rep.files["b.lua"]["patch"]["text"] = "changed"                   # a changed shim patch changes the action
     assert action != [ln for ln in lf.format_report(rep, indent="  ")[0] if "(log shim)" in ln and "=>" in ln]
     assert "  log shim: 2 file(s)" in lines
+
+
+def _shim_rep(names, info=()):
+    rep = lf.Report()
+    for n in names:
+        fs = [{"rule": "F1", "conf": "high", "line": 1, "what": "logs", "fix": "log shim"}]
+        if n in info:
+            fs.append({"rule": "G3", "conf": "info", "line": 2, "what": "a note", "fix": ""})
+        rep.files[n] = {"mod": "M", "rel": n, "patch": {"ok": True, "rules": ["F1"], "text": "x"}, "findings": fs}
+    return rep
+
+
+def test_shim_action_takes_non_latin_file_names():
+    lines = lf.format_report(_shim_rep(["plain.lua", "Łódź.lua", "日本.lua"]), indent="  ")[0]
+    assert any("=> patch ready (log shim) 3 file(s) [" in ln for ln in lines)
+
+
+def test_shim_actions_do_not_depend_on_all():
+    rep = _shim_rep(["a.lua", "b.lua"], info={"b.lua"})
+    acts = [lf.PF.actions("\n".join(lf.format_report(rep, show_info=s, indent="  ")[0])) for s in (False, True)]
+    assert [a for a in acts[0]] == [a for a in acts[1]]
+
+
+def test_an_unwritten_shim_patch_is_listed_after_apply():
+    out = lf.format_report(_shim_rep(["a.lua", "b.lua"]), done=["a.lua"], indent="  ")[0]
+    assert any("b.lua" in ln for ln in out) and not any("lua a.lua" in ln for ln in out)
+
+
+def test_tidy_console_counts_shims():
+    import vortex_tidy
+    out = vortex_tidy.lua_console_lines([("Mod", _shim_rep(["a.lua", "b.lua"]))])
+    assert out == ["log shim: 2 file(s)"]

@@ -185,7 +185,11 @@ function this.check(ref)
     if this.skipReason(ref) then return nil end
     checkedAt[ref] = now()
     local result = this.probe(ref, ref.position)
-    if not result.flagged then return nil end
+    if not result.flagged then
+        -- free now: an old strike no longer counts, so one flag weeks later moves it again, never disables it
+        if readCount(ref) > 0 then writeCount(ref, nil) end
+        return nil
+    end
     -- placed that way by its plugin: a ceiling dweller, left alone
     local start = get(ref, "startingPosition")
     local startCell = get(ref, "startingCell")

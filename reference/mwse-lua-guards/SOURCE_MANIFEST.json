@@ -1,6 +1,6 @@
 {
   "Description": "The user's mw* MWSE Lua suite as it is in the Steam Morrowind install, copied byte for byte. dejespreplacements (formerly mwespreplacements) is excluded (user's personal load-order patches).",
-  "CopiedAt": "2026-12-19 (sync.py)",
+  "CopiedAt": "2026-12-20 (sync.py)",
   "Files": [
     {
       "Path": "metadata/mwcustomclasspersistence-metadata.toml",
@@ -82,9 +82,9 @@
     {
       "Path": "mods/mwexitguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwexitguard\\main.lua",
-      "SHA256": "cd3077907d048010c2ca1922c5c3b46678d999e2ad4cc1ad7fc3cce3e117785a",
-      "Length": 6678,
-      "SourceModified": "2026-12-08T22:46:14"
+      "SHA256": "a56dd39200aa9a1b482a242e70177b010f002c3a9694dea6f5a184f345e9079f",
+      "Length": 7214,
+      "SourceModified": "2026-12-19T23:58:45"
     },
     {
       "Path": "mods/mwexitguard/mcm.lua",
@@ -110,9 +110,9 @@
     {
       "Path": "mods/mwguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwguard\\main.lua",
-      "SHA256": "5451b450113536a6b7fc9bf227bbaa9d4dca06255e352c902d14cf034e8c6527",
-      "Length": 24913,
-      "SourceModified": "2026-12-08T22:46:14"
+      "SHA256": "4c0610e12a90acda2646636215a676898c1c83debca81bb6825c8530af273a6e",
+      "Length": 25088,
+      "SourceModified": "2026-12-19T23:48:58"
     },
     {
       "Path": "mods/mwhangwatch/main.lua",
@@ -159,9 +159,9 @@
     {
       "Path": "mods/mwpluginpatches/config.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\config.lua",
-      "SHA256": "5e2b5c3a8867e1cadc6a62862cbe8ff889b2070252ab965230a80837a120e662",
-      "Length": 32079,
-      "SourceModified": "2026-12-14T00:00:51"
+      "SHA256": "7854e26eec9269868e640a66c31dbbabf9a753c0f8c077fd7e18b933a4125b64",
+      "Length": 32466,
+      "SourceModified": "2026-12-19T23:54:38"
     },
     {
       "Path": "mods/mwpluginpatches/main.lua",
@@ -194,9 +194,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/lostHeirDelay.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\lostHeirDelay.lua",
-      "SHA256": "4eff1aa647b29403adde4819350cdd0986ba3141e6cda25c5cda584ce1792b71",
-      "Length": 1837,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "51bbefb909fac7e45a2defa765e354bd58f542680acef1816ff5af4c7f184423",
+      "Length": 3131,
+      "SourceModified": "2026-12-19T23:59:04"
     },
     {
       "Path": "mods/mwpluginpatches/patches/mabrDist.lua",
@@ -285,9 +285,9 @@
     {
       "Path": "mods/mwsaveguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwsaveguard\\main.lua",
-      "SHA256": "58904da78ebd190b82f8af0423932ee04c0a12fc49a899f2cfba05385954c1ce",
-      "Length": 26551,
-      "SourceModified": "2026-12-10T11:25:08"
+      "SHA256": "a6fa8023f71ff14c5f2275f5010ff51b1bec810ac121e44cf26b92bd35b55b72",
+      "Length": 28091,
+      "SourceModified": "2026-12-19T23:57:30"
     },
     {
       "Path": "mods/mwsaveguard/validator.lua",
@@ -334,9 +334,9 @@
     {
       "Path": "mods/mwteleportguard/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwteleportguard\\main.lua",
-      "SHA256": "0189b94e3e47e90ef74090c78e3f1735bc4aae46fda3a11342c5796763b92537",
-      "Length": 7658,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "0e34167cf7c5245719ca922c95bf18be16ca98bb5ae1c28fbb3f115a76cac2b0",
+      "Length": 8859,
+      "SourceModified": "2026-12-19T23:59:39"
     },
     {
       "Path": "mods/mwteleportguard/mcm.lua",
@@ -418,9 +418,9 @@
     {
       "Path": "mods/mwcompanions/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwcompanions\\main.lua",
-      "SHA256": "33d142f4eec357080cf509d22e19e30514008b1886a509d53bcff87283e5fe34",
-      "Length": 59151,
-      "SourceModified": "2026-12-14T00:06:56"
+      "SHA256": "18f6e95f00e5239c4fe9ad309dd4b46fc5c6e60e9d810d5510df1c726ba37cb8",
+      "Length": 59539,
+      "SourceModified": "2026-12-19T23:42:53"
     },
     {
       "Path": "mods/mwcompanions/mcm.lua",
@@ -831,9 +831,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/mcaSitters.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\mcaSitters.lua",
-      "SHA256": "b2818493a67e1746d307bbe7589ddb68fee490551ecd340196fd9b662644a706",
-      "Length": 31435,
-      "SourceModified": "2026-12-06T00:33:46"
+      "SHA256": "51324eab4809126355357fc4d63a938a2717299fb4dd6739be554d92e2d296bb",
+      "Length": 32238,
+      "SourceModified": "2026-12-19T23:54:14"
     },
     {
       "Path": "mods/mwpluginpatches/patches/potionDrinkSound.lua",
@@ -894,9 +894,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/ltbdRebuiltCells.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\ltbdRebuiltCells.lua",
-      "SHA256": "b58654164579c64af44482d697ee977caca07515100306fe22cd45d3a8ec1037",
-      "Length": 4385,
-      "SourceModified": "2026-12-08T22:46:14"
+      "SHA256": "60625d809ffd491e4bd821300f64e94ea51d0c1d698c15e878cc43cb9b0318d7",
+      "Length": 4386,
+      "SourceModified": "2026-12-19T23:43:37"
     },
     {
       "Path": "mods/mwpluginpatches/patches/questTidy.lua",
@@ -943,16 +943,16 @@
     {
       "Path": "mods/mwscriptfix/main.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwscriptfix\\main.lua",
-      "SHA256": "e5d0d28391694323aa7e52186b99a72432b8672e4c5dcf73c474d14525abb03e",
-      "Length": 21214,
-      "SourceModified": "2026-12-08T22:46:14"
+      "SHA256": "7a1b05b510c14fd6d435432a089a68fa69ad9436943c20c1887be434bd1d8b68",
+      "Length": 21288,
+      "SourceModified": "2026-12-19T23:39:36"
     },
     {
       "Path": "mods/mwpluginpatches/patches/fakeGoldCoin.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\fakeGoldCoin.lua",
-      "SHA256": "c1dd90be8e0ccae2fc8ee66a671808d99ae55b500e324e27c92dec67f1fb7743",
-      "Length": 2672,
-      "SourceModified": "2026-12-03T01:13:26"
+      "SHA256": "0b3b54cfd8149e3970b7cd3bad4aa0316f6e004b43cda75aff5f4e7fdcc906da",
+      "Length": 2781,
+      "SourceModified": "2026-12-19T23:48:58"
     },
     {
       "Path": "mods/mwteleportguard/missingDoors.lua",
@@ -964,9 +964,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/animatedDialogueCamera.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\animatedDialogueCamera.lua",
-      "SHA256": "c9a6512f5ded32295935e70d18660da23c68dfb0890e7962cc2b0d6b10278177",
-      "Length": 1711,
-      "SourceModified": "2026-12-03T17:22:06"
+      "SHA256": "2887bd9aa938f930b93c2e61cbd4505cff1d013c301a28a1f057456f37aaefab",
+      "Length": 1842,
+      "SourceModified": "2026-12-19T23:39:36"
     },
     {
       "Path": "mods/mwcompanions/attire.lua",
@@ -1090,16 +1090,16 @@
     {
       "Path": "mods/mwpluginpatches/patches/stAlchemyMossWebs.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\stAlchemyMossWebs.lua",
-      "SHA256": "743aff3ccec3af2fc70067b5ddc8bb7ba698528a59bb4827c48cf22e5a10831d",
-      "Length": 4777,
-      "SourceModified": "2026-12-06T05:46:33"
+      "SHA256": "99aabab11070b78b1dc65baed3ceb767ea2580f6eaf42c49fd62310498d15aff",
+      "Length": 5046,
+      "SourceModified": "2026-12-19T23:43:37"
     },
     {
       "Path": "mods/mwpluginpatches/patches/stuckCreatureGuard.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\stuckCreatureGuard.lua",
-      "SHA256": "908faf2164c7c756ae14dae75b3bfdb2cfc026636a4dca32f6d775c88882edf0",
-      "Length": 15097,
-      "SourceModified": "2026-12-06T16:59:48"
+      "SHA256": "123cb07afef74055383f758e340cba325deb5c7b40a9c33bd5fe156815d6a19a",
+      "Length": 15280,
+      "SourceModified": "2026-12-19T23:43:37"
     },
     {
       "Path": "mods/mwpluginpatches/patches/uiExpansionStatDamage.lua",
@@ -1118,9 +1118,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/koCompanionBars.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\koCompanionBars.lua",
-      "SHA256": "cb3c6ae74add91c9d99d671ebd1821c12e52b1b0900a55473f96d84362c6cb25",
-      "Length": 8107,
-      "SourceModified": "2026-12-06T19:33:13"
+      "SHA256": "696240687084811f96355ae5af8a055ddd3f7418a89f58d0efaa51642b8df047",
+      "Length": 8430,
+      "SourceModified": "2026-12-19T23:47:25"
     },
     {
       "Path": "mods/mwpluginpatches/patches/quickLootScriptedCorpses.lua",
@@ -1139,9 +1139,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/animatedDialogueGuard.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\animatedDialogueGuard.lua",
-      "SHA256": "f7b7976651f03832563a76f584388d087a5eaddbc5043a153d11e641a015084f",
-      "Length": 11823,
-      "SourceModified": "2026-12-06T23:00:54"
+      "SHA256": "0ac8a2458d12cf06b5bb5710772052348e8f41d349edfb8d149a11d4c8930be3",
+      "Length": 12084,
+      "SourceModified": "2026-12-19T23:47:25"
     },
     {
       "Path": "mods/mwpluginpatches/patches/etheralGhostsSolid.lua",
@@ -1160,9 +1160,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/jiubJoinedJournal.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\jiubJoinedJournal.lua",
-      "SHA256": "e8c28cfbb7fa2e76cb0ba49b706bf79445abb89895af895c80ae876b735e1e8c",
-      "Length": 2860,
-      "SourceModified": "2026-12-08T22:46:14"
+      "SHA256": "bbe385d2928550d51098dddebf0828586721f20f4f9c179a92065f4573853c17",
+      "Length": 3109,
+      "SourceModified": "2026-12-19T23:48:12"
     },
     {
       "Path": "mods/mwpluginpatches/patches/npcBirthsignsContextGuard.lua",
@@ -1181,9 +1181,9 @@
     {
       "Path": "mods/mwpluginpatches/patches/transferUnequipGuard.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\patches\\transferUnequipGuard.lua",
-      "SHA256": "38a23a5ce71ac0a10b8d8534cb05e5632578a0dfbd9d538f34c613102cac46a5",
-      "Length": 2049,
-      "SourceModified": "2026-12-14T00:00:51"
+      "SHA256": "ebc3b19bce56578d52b77965db63b0e8a029391d66e92b10d5e86b113c0cdb6e",
+      "Length": 3415,
+      "SourceModified": "2026-12-19T23:58:08"
     },
     {
       "Path": "mods/mwpluginpatches/patches/contrabandIcon.lua",

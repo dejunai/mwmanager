@@ -371,7 +371,10 @@ def wrapped_splash_files(mod_dir, folder, declared=None):
     mod): every supported image under a folder named Splash or Splashes that is at most SPLASH_MAX_DEPTH folders below
     the mod - the folder itself, or inside an archive wrapper - except FOMOD images and sources. Game, support and
     our own folders, a FOMOD folder and Screenshots are not looked into (textures\\splash is a texture folder)."""
-    files, folders, _keep = fomod_splash_sources(mod_dir) if declared is None else declared
+    try:
+        files, folders, _keep = fomod_splash_sources(mod_dir) if declared is None else declared
+    except (OSError, ET.ParseError):
+        return []                        # its FOMOD can't be read: which images it installs is unknown, so none move
 
     skip = (GAME_DIRS | SUPPORT_DIRS | OUR_DIRS | OPENMW_DIRS | {"fomod", "screenshots"}) - set(SPLASH_DIRS)
     found = []
@@ -2140,7 +2143,8 @@ def review(staging, moves, assume_keep=False):
             print("  Kept: Vortex still has it deployed. Remove it in Vortex (or purge) first.")
             continue
         if deployed is None and any(os.path.exists(os.path.join(mod_dir, v)) for v in VORTEX_FILES):
-            print("  Vortex manages it and its deployment can't be checked: remove it in Vortex rather than here.")
+            print("  Kept: Vortex manages it and its deployment can't be checked: remove it in Vortex rather than here.")
+            continue
         if assume_keep or not sys.stdin.isatty():
             print("  Kept (not asked: --yes). Remove it in Vortex if you don't want it.")
             continue
@@ -2452,13 +2456,13 @@ def apply(moves, staging, progress=None, head_extra=None, renamed=None):
         for i, (src, dst, why) in enumerate(moves):
             try:
                 if dst is None:
-                    why = _path_link_reason(src, staging)
-                    if why:
-                        raise OSError(f"refusing to remove folders: {why}")
+                    bad = _path_link_reason(src, staging)
+                    if bad:
+                        raise OSError(f"refusing to remove folders: {bad}")
                     for base, dirs, fns in os.walk(src, topdown=False):   # only empty folders go
-                        why = _path_link_reason(base, staging)
-                        if why:
-                            raise OSError(f"refusing to remove {base}: {why}")
+                        bad = _path_link_reason(base, staging)
+                        if bad:
+                            raise OSError(f"refusing to remove {base}: {bad}")
                         if not os.listdir(base):
                             os.rmdir(base)
                             j.write(json.dumps({"rmdir": base}) + "\n")
@@ -2467,15 +2471,15 @@ def apply(moves, staging, progress=None, head_extra=None, renamed=None):
                         progress.append(i)
                     continue
                 if src == dst:                                   # a max_path_too_long.txt list (written or removed)
-                    why = _path_link_reason(src, staging)
-                    if why:
-                        raise OSError(f"refusing to write the list: {why}")
+                    bad = _path_link_reason(src, staging)
+                    if bad:
+                        raise OSError(f"refusing to write the list: {bad}")
                     _write_list(j, src, progress, i)
                     done += 1
                     continue
-                why = _path_link_reason(src, staging) or _path_link_reason(dst, staging)
-                if why:
-                    raise OSError(f"refusing to move: {why}")
+                bad = _path_link_reason(src, staging) or _path_link_reason(dst, staging)
+                if bad:
+                    raise OSError(f"refusing to move: {bad}")
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 # journaled (on disk) before the move: a crash between the two never leaves a move --undo can't see
                 j.write(json.dumps({"src": src, "dst": dst}) + "\n")
@@ -2940,6 +2944,8 @@ def lua_console_lines(reps):
                ("report-serious", "reported-serious", ""),
                ("medium", "medium", " (fix with --level=medium)"),
                ("high", "high", " (will be fixed with --apply)"))
+    import mwdialog_luafix as lf
+    shims = 0
     for d, rep in reps:
         block = []
         for _p, e in sorted(rep.files.items(), key=lambda x: (x[1]["mod"].lower(), x[1]["rel"].lower())):
@@ -2947,8 +2953,14 @@ def lua_console_lines(reps):
             if e.get("error"):
                 block.append(f"    {rel} could not be checked ({e['error']})")
                 continue
+            pt = e.get("patch")
+            shim_only = bool(pt) and pt.get("ok") and set(pt.get("rules") or ()) <= {"F1"}
+            if shim_only or any(lf._shim_finding(f) for f in e["findings"]):
+                shims += 1                         # log shims are counted below, not listed
             by = {}
             for f in e["findings"]:
+                if lf._shim_finding(f):
+                    continue
                 if f["conf"] in ("report", "report-serious", "medium", "high"):
                     rules = by.setdefault(f["conf"], {})
                     rules[f["rule"]] = rules.get(f["rule"], 0) + 1
@@ -2960,13 +2972,15 @@ def lua_console_lines(reps):
                         continue
                     parts = ", ".join(f"{n} [{rule}]" for rule, n in sorted(rules.items()))
                     block.append(f"      {label} {parts}{note}")
-            elif e.get("patch") and e["patch"].get("ok"):
+            elif pt and pt.get("ok") and not shim_only:
                 block.append(f"    {rel}")
                 rules = ", ".join(e["patch"].get("rules") or [])
                 block.append(f"      patch ready: {rules} (will be fixed with --apply)")
         if block:
             out.append(d)
             out += block
+    if shims:
+        out.append(f"log shim: {shims} file(s)")
     return out
 
 def lua_check(args):

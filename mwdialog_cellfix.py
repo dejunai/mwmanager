@@ -745,12 +745,23 @@ class _ConflictTee:
 
     def write(self, text):
         n = self._primary.write(text)
-        self._log.write(text)
+        self._log_safely("write", text)
         return n
 
     def flush(self):
         self._primary.flush()
-        self._log.flush()
+        self._log_safely("flush")
+
+    def _log_safely(self, what, *a):
+        """A full disk or a lost file stops the conflicts file, never the session the user is answering."""
+        if self._log is None:
+            return
+        try:
+            getattr(self._log, what)(*a)
+        except OSError as e:
+            self._log = None
+            self._primary.write(f"\n  WARNING: {CELL_CONFLICTS_FILE} could not be written ({e}); "
+                                "the list goes on here only.\n")
 
     def __getattr__(self, name):
         return getattr(self._primary, name)

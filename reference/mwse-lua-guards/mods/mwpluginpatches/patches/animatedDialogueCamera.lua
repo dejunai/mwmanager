@@ -18,9 +18,12 @@ function this.wrap(animator)
             if start and (target - origin):length() >= NEAR and (result - origin):length() < NEAR then return start end
             return result
         end
-        local ok, err = pcall(original, ...)
-        animator.clampToGeometry = clamp
-        if not ok then error(err, 0) end
+        local function finish(ok, ...)       -- the caller uses computeTarget's result
+            animator.clampToGeometry = clamp
+            if not ok then error((...), 0) end
+            return ...
+        end
+        return finish(pcall(original, ...))
     end
 end
 

@@ -231,6 +231,8 @@ end
 local lastCellChangeTime = os.clock()
 local lastCharGenFinishTime = os.clock()
 local isExecutingDeferredSave = false
+local isRetrying = false         -- only while retryTick asks for the swallowed save again (not a deferred save)
+local expectCount = 0            -- save events onSave saw: a saveGame that returns false with none was never asked
 local pendingSaves = {}          -- in the order asked for, one per file name
 local pendingSince = 0
 local deferTimer = nil
@@ -304,6 +306,16 @@ executeDeferredSave = function()
 		return
 	end
 
+	-- a cell change or chargen after the request opened a new settling window: wait out what is left of it
+	-- (the timer already covered the window the request was made in); a request older than PENDING_MAX saves anyway
+	local window = tonumber(config.settleWindow) or 5.0
+	local latest = math.max(lastCellChangeTime, lastCharGenFinishTime)
+	local left = window - (os.clock() - latest)
+	if latest > pendingSince and left > 0 and os.clock() - pendingSince < PENDING_MAX then
+		deferTimer = timer.start({ duration = math.max(0.5, left), type = timer.real, callback = executeDeferredSave })
+		return
+	end
+
 	-- Purge duplicate clones right before writing deferred save
 	purgePlayerClones()
 
@@ -322,12 +334,20 @@ executeDeferredSave = function()
 			saveParams.name = target.name
 		end
 
+		local seen = expectCount
 		local ok, err = pcall(tes3.saveGame, saveParams)
 		if not ok then
 			mwse.log("[mwsaveguard] Error executing deferred save: %s", tostring(err))
+		elseif err == false and expectCount == seen and os.clock() - pendingSince < PENDING_MAX then
+			-- refused before any save event (nothing else will ask again): keep it for the next try
+			logMsg("[mwsaveguard] The game refused deferred save '%s'; trying again shortly.", tostring(target.filename))
+			pendingSaves[#pendingSaves + 1] = target
 		end
 	end
 	isExecutingDeferredSave = false
+	if #pendingSaves > 0 and not deferTimer then
+		deferTimer = timer.start({ duration = 1.0, type = timer.real, callback = executeDeferredSave })
+	end
 end
 
 local expectSave                        -- set below: watches that a save it let through reaches the last handler
@@ -340,6 +360,7 @@ local function onSave(e)
 
 	-- Always purge duplicate player clones before save proceeds or gets queued
 	purgePlayerClones()
+	expectCount = expectCount + 1
 
 	local dh = tes3.dataHandler
 	local ndd = dh and dh.nonDynamicData
@@ -409,8 +430,9 @@ event.register("save", onSave, { priority = 9999 })
 -- the event), so the engine never writes it and nothing says why. This handler runs last of all; when a save we
 -- let through never reaches it, the next frame names the save handlers that were registered.
 local SAVE_LAST_PRIORITY = -9999        -- the lowest priority mwguard calls ordinary (|p| < 10000)
-local awaitingSave = nil                -- { filename, name, menu } of the last save onSave let through
-local renamedTo = nil                   -- { filename, name } as the default-priority handlers (the renamers) left it
+-- the save onSave let through and is now going down the handler chain: { filename, name, menu, renamed, reached };
+-- each save watches its own entry, so a second save in the same frame cannot overwrite or clear the first one's
+local current = nil
 local retrying = nil                    -- a swallowed save being asked for again: { filename, name, menu, since, tries, timer }
 local RETRY_EVERY, RETRY_MAX = 1.0, 20.0       -- s
 
@@ -442,15 +464,16 @@ end
 -- Sophisticated Save System (and any other renamer) works at the default priority 0 and rewrites the file name
 -- of a quicksave / autosave; this is just below it, so what it sees is the name after them.
 local function onSaveRenamed(e)
-	if awaitingSave then renamedTo = { filename = e.filename, name = e.name } end
+	if current then current.renamed = { filename = e.filename, name = e.name } end
 end
 event.register("save", onSaveRenamed, { priority = -1 })
 
 local function onSaveLast(e)
 	if e.block then return end          -- blocked without stopping the chain: still a swallowed save
-	local asked = awaitingSave
-	awaitingSave = nil
+	local asked = current
+	current = nil
 	if asked then
+		asked.reached = true
 		logMsg("[mwsaveguard] Save goes ahead as: file='%s', name='%s' (requested as '%s')",
 			tostring(e.filename), tostring(e.name), tostring(asked.filename))
 	end
@@ -503,9 +526,9 @@ retryTick = function()
 	if r.filename and r.filename ~= "" then params.file = r.filename end
 	if r.name and r.name ~= "" then params.name = r.name end
 	logMsg("[mwsaveguard] Asking again for save '%s' (try %d).", tostring(r.filename), r.tries)
-	isExecutingDeferredSave = true
+	isExecutingDeferredSave, isRetrying = true, true
 	local ok, err = pcall(tes3.saveGame, params)
-	isExecutingDeferredSave = false
+	isExecutingDeferredSave, isRetrying = false, false
 	if not ok then
 		mwse.log("[mwsaveguard] Error asking again for a swallowed save: %s", tostring(err))
 		retrying = nil
@@ -530,12 +553,10 @@ local function startRetry(missed, renamed)
 	end
 end
 
-local function checkSaveReached()
-	local missed = awaitingSave
-	awaitingSave = nil
-	local renamed = renamedTo
-	renamedTo = nil
-	if not missed then return end
+local function checkSaveReached(missed)
+	if missed.reached then return end
+	if current == missed then current = nil end
+	local renamed = missed.renamed
 	if travel.isImmersiveTraveling(eventHandlers("save")) then
 		logMsg("[mwsaveguard] Immersive Travel was in progress when the save was blocked.")
 		if travel.isAutosaveRequest(missed) then
@@ -565,11 +586,11 @@ local function checkSaveReached()
 end
 
 expectSave = function(e)
-	awaitingSave = { filename = e.filename, name = e.name, menu = tes3ui.menuMode() }
-	renamedTo = nil
+	local entry = { filename = e.filename, name = e.name, menu = tes3ui.menuMode() }
+	current = entry
 	-- a real-time timer: a save from the options menu happens in menu mode, where simulate timers stand still
-	local ok = pcall(timer.delayOneFrame, checkSaveReached, timer.real)
-	if not ok then awaitingSave = nil end
+	local ok = pcall(timer.delayOneFrame, function() checkSaveReached(entry) end, timer.real)
+	if not ok then current = nil end
 end
 
 -- the same save file, ignoring case and a trailing .ess
@@ -587,10 +608,11 @@ local function onSaved(e)
 	local r = retrying
 	-- only our own retry, or the very save being retried (as asked or as a renamer left it), ends the retry;
 	-- an unrelated save (an autosave in between) leaves it armed
-	if r and ((isExecutingDeferredSave and r.tries > 0) or sameSave(e.filename, r.filename)
+	-- (a deferred save going through is not the retry: only retryTick's own call sets isRetrying)
+	if r and ((isRetrying and r.tries > 0) or sameSave(e.filename, r.filename)
 		or sameSave(e.filename, r.renamedTo)) then
 		stopRetry()
-		if isExecutingDeferredSave and r.tries > 0 then
+		if isRetrying and r.tries > 0 then
 			logMsg("[mwsaveguard] The save went through on try %d.", r.tries)
 			pcall(tes3.messageBox, "mwsaveguard: saved.")
 		end

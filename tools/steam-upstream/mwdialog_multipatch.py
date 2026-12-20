@@ -710,7 +710,9 @@ def summon_persist_fixes(plugins, merged=None):
     merged = merged or {}
     latest = {}
     for n, p in plugins:
-        if not multipatch_source(n):
+        # every plugin that loads, a merge plugin (Merged Objects) included: its creature is the one the game uses;
+        # only the patches that are rebuilt from this (ours, tes3cmd's multipatch) are left out
+        if n.lower() in OUR.PATCH_LOWER or n.lower() == "multipatch.esp":
             continue
         try:
             recs = list(iter_records(read_plugin_bytes(p)))

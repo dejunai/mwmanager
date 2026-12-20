@@ -90,3 +90,15 @@ def test_merged_copy_keeps_its_body_and_gets_the_flag():
     got = MP.summon_persist_fixes([], {"scamp_summon": merged})
     assert len(got) == 1 and flags_of(got[0][2]) & MP.HDR_PERSISTENT
     assert got[0][2][16:] == merged[16:]
+
+
+def test_a_merge_plugins_creature_is_the_one_flagged(tmp_path):
+    from conftest import plugin, sub
+    early = crea("scamp_summon")
+    late = early[:16] + early[16:] + sub("FNAM", b"Merged\0")
+    late = late[:4] + struct.pack("<I", len(late) - 16) + late[8:]
+    plugin(tmp_path / "Mod.esp", [], [early])
+    plugin(tmp_path / "Merged_Objects.esp", [], [late])
+    got = MP.summon_persist_fixes([("Mod.esp", str(tmp_path / "Mod.esp")),
+                                   ("Merged_Objects.esp", str(tmp_path / "Merged_Objects.esp"))])
+    assert len(got) == 1 and got[0][1] == "Merged_Objects.esp" and b"Merged" in got[0][2]

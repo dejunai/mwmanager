@@ -30,10 +30,16 @@ def test_lost_heir_delayer_enables_only_the_actors_it_disabled():
     run(r"""
 package.loaded["suitelog"] = { info = function() end }
 package.loaded["mwpluginpatches.config"] = { lostHeirDelayEnabled = true, isLostHeirActive = function() return true end }
-local handler
-event = { register = function(_, fn) handler = fn end }
+local handlers = {}
+event = { register = function(name, fn) handlers[name] = fn end }
+local function handler(e) handlers.referenceActivated(e) end
 local stage = 0
-tes3 = { objectType = { npc = 1, creature = 2 }, getJournalIndex = function() return stage end }
+local here = {}
+tes3 = { objectType = { npc = 1, creature = 2 }, getJournalIndex = function() return stage end,
+  getActiveCells = function() return { { iterateReferences = function(_, kind)
+    local i = 0
+    return function() i = i + 1; while here[i] and here[i].object.objectType ~= kind do i = i + 1 end; return here[i] end
+  end } } end }
 local function actor(disabled)
   local r = { object = { objectType = 1 }, sourceMod = "t_lostheir.esp", supportsLuaData = true, data = {}, disabled = disabled }
   function r:disable() self.disabled = true end
@@ -53,6 +59,16 @@ assert(modOff.disabled, "the plugin's own disabled actor stays disabled")
 waiting:disable()
 handler({ reference = waiting })
 assert(waiting.disabled)
+-- disabled in the cell the player stands in when the quest moves on: back on the journal update, no reload
+stage = 0
+local inCell = actor(false)
+handler({ reference = inCell })
+here = { inCell, modOff }
+assert(inCell.disabled)
+stage = 1
+handlers.journal({ topic = { id = "a2_4_MiloGone" } })
+assert(not inCell.disabled and inCell.data.mwpp_lostHeirDisabled == nil, "enabled on the journal update")
+assert(modOff.disabled, "still not ours")
 print("ok")
 """.replace("@@PP@@", PP))
 

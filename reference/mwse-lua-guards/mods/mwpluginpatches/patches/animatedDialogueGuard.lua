@@ -16,6 +16,7 @@
 -- (removeLight: stopUpdating, then detach), and the flicker, particle and storm caches are emptied, so nothing
 -- of the old cell is kept into the new game. Animated Dialogue's files are not edited. By MW Conflict Tools Team.
 local config = require("mwpluginpatches.config")
+local intercept = require("mwpluginpatches.intercept")   -- afterDispatch: unregister once the event is over
 local logInfo = require("suitelog").info
 
 local this = {}
@@ -203,7 +204,10 @@ end
 function this.stopRender()
     if registered then
         registered = false
-        event.unregister(tes3.event.render, this.onRender, { priority = this.RENDER_PRIORITY })
+        intercept.afterDispatch(function()        -- failSafe runs inside the render handler
+            if registered then return end
+            event.unregister(tes3.event.render, this.onRender, { priority = this.RENDER_PRIORITY })
+        end)
     end
 end
 
