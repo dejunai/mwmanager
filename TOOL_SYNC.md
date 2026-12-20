@@ -542,3 +542,6 @@ Behaviour changes:
   there no longer counts as hiding other lines, and the Multipatch never moves it (a move re-saves it under a
   new id the Lua doesn't know; Bardic Inspiration's "give a performance" then showed for every NPC).
   MWManager uses upstream `scan()` and subclasses `World`, so it gets this.
+- MWManager's mentions scan excludes the top-level MWSE backups and logs directories. Retired Lua copies archived
+  by the suite installer cannot suppress dialogue moves or keep redundant records through stale IDs. Active mod
+  Lua, JSON data and metadata retain the upstream parsing behavior.

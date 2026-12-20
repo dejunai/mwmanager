@@ -32,6 +32,7 @@
   "full_check",
   "full_reset",
   "launch_game",
+  "lua_mentions",
   "main",
   "major_master_patch_records",
   "move_doubled_plugins",

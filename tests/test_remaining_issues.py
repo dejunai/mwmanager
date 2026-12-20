@@ -211,3 +211,78 @@ def test_cross_platform_live_fix_is_journaled_and_rollback_restores_original(tmp
         assert not plan["refuse"] and not plan["unexplained"]
         journal.execute_rollback(game, plan)
         assert patch.read_bytes() == original
+
+
+def test_lua_mentions_exclude_archived_scripts_in_composed_layers(tmp_path):
+    scanner = mwmanager_upstream.compose()
+    import mwdialog_redundant as redundant
+    assert redundant.lua_mentions is scanner.lua_mentions
+    data = tmp_path / "Data Files"
+    files = {
+        "MWSE/mods/Bard/main.lua": 'local response = "LiveId"; tes3.isModActive("Bard.esp")',
+        "MWSE/mods/Bard/own_data.json": '{"response": "JsonId"}',
+        "MWSE/backups/mods/Old/main.lua": 'local response = "RetiredId"; local plugin = "Old.esp"',
+        "MWSE/logs/trace.lua": 'local x = "LoggedId"',
+        "MWSE/config/cache.json": '{"response": "CachedId"}',
+        "Bard-metadata.toml": 'depends = ["Base.esm"]',
+    }
+    for rel, text in files.items():
+        path = data / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    names, ids = scanner.lua_mentions(str(data))
+    assert names == {"bard.esp", "base.esm"}
+    assert {"liveid", "jsonid", "own_data"} <= ids
+    assert not {"retiredid", "loggedid", "cachedid"} & ids
+
+
+def test_composed_scan_keeps_active_lua_named_dialogue_id(tmp_path):
+    import struct
+    from types import SimpleNamespace
+    from test_catalog_identity import plugin, record, sub
+    from mwdialog_multipatch import hidden_line_moves
+
+    scanner = mwmanager_upstream.compose()
+    data = tmp_path / "Data Files"
+    data.mkdir()
+    actor = record(b"NPC_", sub(b"NAME", b"ulvil\0"), sub(b"FNAM", b"Someone\0"))
+    cell = record(b"CELL", sub(b"NAME", b"Town, Home\0"), sub(b"DATA", struct.pack("<Iii", 1, 0, 0)),
+                  sub(b"FRMR", struct.pack("<I", 1)), sub(b"NAME", b"ulvil\0"),
+                  sub(b"DATA", struct.pack("<6f", 0, 0, 0, 0, 0, 0)))
+    dial = record(b"DIAL", sub(b"NAME", b"proposal\0"), sub(b"DATA", b"\0"))
+
+    def info(iid, actor_id=None):
+        subs = [sub(b"INAM", iid + b"\0"), sub(b"PNAM", b"\0"), sub(b"NNAM", b"\0"),
+                sub(b"DATA", struct.pack("<B3xibbbx", 0, 0, -1, -1, -1))]
+        if actor_id:
+            subs.append(sub(b"ONAM", actor_id + b"\0"))
+        subs.append(sub(b"NAME", b"Hello."))
+        return record(b"INFO", *subs)
+
+    plugin(data / "a.esp", actor, cell, dial, info(b"1", b"ulvil"))
+    plugin(data / "b.esp", dial, info(b"9"))
+    plugins = [(name, str(data / name)) for name in ("a.esp", "b.esp")]
+    live = data / "MWSE/mods/Bard/main.lua"
+    archived = data / "MWSE/backups/mods/Retired/main.lua"
+    for path in (live, archived):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('local response = "9"', encoding="utf-8")
+    manager = tmp_path / "manager"
+    manager.mkdir()
+    args = SimpleNamespace(data_dir=str(data), no_sounds=True, dry_run=True, plugins=["a.esp", "b.esp"],
+                           asset_check=False, fix=False, openmw_cfg=None)
+    with mwmanager_upstream.use_manager_dir(manager):
+        report = scanner.Report()
+        world = scanner.scan(args, plugins, [], [str(data)], report)
+        assert "9" in world.lua_ids
+        assert not world.hidden_moves
+        assert not [issue for issue in report.issues if "never shown" in issue[4]]
+        entries = []
+        hidden_line_moves(world, plugins, entries)
+        assert not entries
+        live.unlink()
+        report = scanner.Report()
+        world = scanner.scan(args, plugins, [], [str(data)], report)
+        assert "9" not in world.lua_ids
+        assert any(issue[3] == "1" and "never shown" in issue[4] for issue in report.issues)
+        assert world.hidden_moves

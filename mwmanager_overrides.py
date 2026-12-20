@@ -566,6 +566,48 @@ def write_plugin_bytes(path, data, keep_times=None):
     return result
 
 
+def lua_mentions(data_dir):
+    """The upstream Lua/JSON mentions scan, excluding MWManager's archived MWSE code."""
+    import mwdialog_redundant as redundant
+
+    names, ids = set(), set()
+    plugin_pattern = re.compile(
+        r'"([^"\n]{1,120}\.(?:esp|esm))"|\'([^\'\n]{1,120}\.(?:esp|esm))\'|\[\[([^\]\n]{1,120}\.(?:esp|esm))\]\]',
+        re.I)
+    mwse = os.path.join(data_dir, "MWSE")
+    files = []
+    for base, dirs, filenames in os.walk(mwse):
+        excluded = {"config", "off"}
+        if os.path.normcase(base) == os.path.normcase(mwse):
+            # The suite installer moves retired code here; MWSE does not load it.
+            excluded.update({"backups", "logs"})
+        dirs[:] = [name for name in dirs if name.casefold() not in excluded]
+        files.extend(os.path.join(base, name) for name in filenames
+                     if name.lower().endswith((".lua", ".json", "-metadata.toml")))
+    try:
+        files.extend(os.path.join(data_dir, name) for name in os.listdir(data_dir)
+                     if name.lower().endswith("-metadata.toml"))
+    except OSError:
+        pass
+    for path in files:
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as source:
+                text = source.read()
+        except OSError:
+            continue
+        for match in plugin_pattern.finditer(text):
+            names.add((match.group(1) or match.group(2) or match.group(3)).lower())
+        if path.lower().endswith(".lua"):
+            ids.update((a or b).lower() for a, b in redundant._LUA_STRING_RE.findall(text))
+        elif path.lower().endswith(".json"):
+            ids.add(os.path.splitext(os.path.basename(path))[0].lower())
+            try:
+                redundant._json_strings(json.loads(text), ids)
+            except ValueError:
+                continue
+    return names, ids
+
+
 class World(World):
     """Upstream World with MWManager's changes: missing voice files and shared responses handled through patch
     records during --full."""
