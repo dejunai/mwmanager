@@ -531,3 +531,7 @@ Behaviour changes:
 - `fix_omwaddon_masters` now drops an `X.omwaddon` master when the header already names `X.esp` (a patch made
   for both games) and renumbers the cell references that used it. MWManager's `--fix` override calls this
   function directly, so it gets the fix.
+- MWManager's archive dependency and FOMOD option checks treat an explicitly listed vanilla twin as the
+  requirement for a cross-platform ESP. The staged header rewrite drops duplicate aliases and renumbers CELL
+  reference indices with the shared remapping function. Tidy journals the original before atomically replacing the staged file, preserves its dates and other hardlinks, and supports per-package undo. Unpaired
+  or ambiguous masters are still reviewed, and master files needing duplicate removal remain manual work.

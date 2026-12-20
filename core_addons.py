@@ -644,6 +644,20 @@ def _save_non_master_blacklist(manager: Path, blacklist: dict) -> None:
     os.replace(temp, path)
 
 
+def duplicate_openmw_master_aliases(masters):
+    """Map a cross-platform header's .omwaddon alias to its sole listed vanilla counterpart."""
+    names = {name.casefold(): name for name in masters}
+    aliases = {}
+    for name in names:
+        if not name.endswith(".omwaddon"):
+            continue
+        stem = name[:-len(".omwaddon")]
+        targets = [names[stem + ext] for ext in (".esp", ".esm") if stem + ext in names]
+        if len(targets) == 1:
+            aliases[name] = targets[0]
+    return aliases
+
+
 def _archive_esm_masters(archive: Path, plugin_name: str, manager_dir: Path,
                          member_names: list[str]) -> tuple[list[str], str | None]:
     """Read TES3 MAST subrecords for one ESM inside a ZIP/7z/RAR without extracting the archive."""

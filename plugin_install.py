@@ -24,7 +24,8 @@ import deploy_sharing
 from core_addons import (ARCHIVE_EXTENSIONS, _members, _member_preflight,
                          _archive_rank, _archive_esm_masters, _seven_zip_listing, _uses_zip_reader,
                          LARGE_ARCHIVE_BYTES,
-                         _quiet_subprocess_options, _read_staged_archive_marker, _seven_zip, stamped_backup_path)
+                         _quiet_subprocess_options, _read_staged_archive_marker, _seven_zip, stamped_backup_path,
+                         duplicate_openmw_master_aliases)
 
 SKIP_DIRS = {"off", "bugreports", "fomod", "extras", "docs", "screenshots"}
 
@@ -1392,9 +1393,10 @@ def deduplicate_and_order(items: list[dict], installed_plugins: set[str], manage
         for plugin, masters in item.get("plugin_masters", {}).items():
             if plugin not in item.get("selected_plugins", []):
                 continue
+            aliases = duplicate_openmw_master_aliases(masters) if plugin.casefold().endswith(".esp") else {}
             for master in masters:
                 key = master.casefold()
-                if key in installed:
+                if key in aliases or key in installed:
                     continue
                 parent = provider.get(key)
                 if parent is None:

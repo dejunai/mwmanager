@@ -185,6 +185,9 @@ def _plugin_masters(path: Path) -> set[str]:
             if tag == b"MAST":
                 result.add(value.split(b"\0", 1)[0].decode("cp1252", "replace").casefold())
             pos += length
+        if path.suffix.casefold() in {".esp", ".omwaddon"}:
+            from core_addons import duplicate_openmw_master_aliases
+            result.difference_update(duplicate_openmw_master_aliases(result))
         return result
     except (OSError, struct.error):
         return set()

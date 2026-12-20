@@ -1041,10 +1041,17 @@ def review(staging, moves, assume_keep=False):
 
 
 def _rewrite_masters(data, mapping):
+    """Rewrite renamed MASTs, merging duplicate aliases and remapping CELL reference indices."""
     if len(data) < 16 or data[:4] != b"TES3":
         return data, []
-    end = min(len(data), 16 + struct.unpack_from("<I", data, 4)[0])
-    pos, body, changes = 16, bytearray(), []
+    end = 16 + struct.unpack_from("<I", data, 4)[0]
+    if end > len(data):
+        return data, []
+    _version, masters = _plugin_header(data[:end])
+    old_names = [name.casefold() for name in masters]
+    old_set = set(old_names)
+    new_names, changes = [], []
+    pos, body, skip_data = 16, bytearray(), False
     while pos + 8 <= end:
         tag = data[pos:pos + 4]
         size = struct.unpack_from("<I", data, pos + 4)[0]
@@ -1052,18 +1059,36 @@ def _rewrite_masters(data, mapping):
         if stop > end:
             return data, []
         payload = data[pos + 8:stop]
+        if skip_data and tag == b"DATA":
+            skip_data = False
+            pos = stop
+            continue
+        skip_data = False
         if tag == b"MAST":
             master = payload.split(b"\0", 1)[0].decode("cp1252", "replace")
             replacement = mapping.get(master.casefold())
             if replacement:
+                changes.append((master, replacement))
+                if replacement.casefold() in old_set and replacement.casefold() != master.casefold():
+                    skip_data = True
+                    pos = stop
+                    continue
                 tail = b"\0" if payload.endswith(b"\0") else b""
                 payload = replacement.encode("cp1252", "replace") + tail
-                changes.append((master, replacement))
+                master = replacement
+            new_names.append(master.casefold())
         body.extend(tag + struct.pack("<I", len(payload)) + payload)
         pos = stop
-    body.extend(data[end:])
-    header = b"TES3" + struct.pack("<I", len(body) - (len(data) - end)) + data[8:16]
-    return header + bytes(body), changes
+    if pos != end or not changes:
+        return data, []
+    rest = data[end:]
+    if len(new_names) != len(old_names):
+        from mwdialog_masters import remap_master_refs
+        index_map = {i: new_names.index(mapping.get(name, name).casefold()) + 1
+                     for i, name in enumerate(old_names, 1)}
+        rest = remap_master_refs(rest, index_map)
+    header = b"TES3" + struct.pack("<I", len(body)) + data[8:16]
+    return header + bytes(body) + rest, changes
 
 
 def _plugin_header(data):
@@ -1155,12 +1180,18 @@ def _tidy_backup_original(path, staging, original_bytes):
     return backup
 
 
-def _tidy_package_walk(staging):
+def _tidy_package_walk(staging, only=None):
     batch = tidy_batch_dirs(staging)
-    if batch is None:
+    if batch is None and not only:
         return os.walk(staging)
+    if batch is None:
+        batch = [path for path in Path(staging).iterdir() if path.is_dir()]
     name = os.environ.get("MWMANAGER_TIDY_PACKAGE", "").casefold()
-    return chain.from_iterable(os.walk(path) for path in batch if not name or path.name.casefold() == name)
+    patterns = [part.casefold() for part in (only or ())]
+    return chain.from_iterable(os.walk(path) for path in batch
+                               if (not name or path.name.casefold() == name)
+                               and (not patterns or any(fnmatch.fnmatch(path.name.casefold(), pat)
+                                                        for pat in patterns)))
 
 
 def align_master_versions(staging, data_files, *, apply_changes):
@@ -1238,35 +1269,63 @@ def align_master_versions(staging, data_files, *, apply_changes):
     return changed
 
 
-def update_omwaddon_masters(staging, *, apply_changes):
+def update_omwaddon_masters(staging, *, apply_changes, only=None):
     """Update MAST references to renamed .omwaddon files, preserving a plugin backup first."""
-    mapping = {old: new for old, new in CONVERTED_ADDONS.items()}
-    if not mapping:
-        return 0
+    from core_addons import duplicate_openmw_master_aliases
+    mapping = dict(CONVERTED_ADDONS)
     changed_count = 0
-    for base, dirs, files in _tidy_package_walk(staging):
+    journal_started = False
+    for base, dirs, files in _tidy_package_walk(staging, only):
         dirs[:] = [d for d in dirs if d.casefold() != "off"]
         for filename in files:
             if os.path.splitext(filename)[1].casefold() not in (".esp", ".esm", ".omwaddon"):
                 continue
             path = os.path.join(base, filename)
             try:
-                original = Path(path).read_bytes()
-            except OSError:
+                with open(path, "rb") as stream:
+                    header = stream.read(16)
+                    if len(header) != 16 or header[:4] != b"TES3":
+                        continue
+                    header += stream.read(struct.unpack_from("<I", header, 4)[0])
+                    _version, masters = _plugin_header(header)
+                    # Only the header is read for unaffected plugins. Real payloads may be hundreds of MB.
+                    aliases = (duplicate_openmw_master_aliases(masters)
+                               if Path(path).suffix.casefold() != ".esm" else {})
+                    changes_map = dict(mapping)
+                    changes_map.update(aliases)
+                    if Path(path).suffix.casefold() == ".esm":
+                        # A master requiring reference renumbering still needs manual review.
+                        listed = {master.casefold() for master in masters}
+                        changes_map = {old: new for old, new in changes_map.items() if new.casefold() not in listed}
+                    if not any(master.casefold() in changes_map for master in masters):
+                        continue
+                    original = header + stream.read()
+            except (OSError, struct.error):
                 continue
-            rewritten, changes = _rewrite_masters(original, mapping)
+            rewritten, changes = _rewrite_masters(original, changes_map)
             if not changes:
                 continue
             changed_count += 1
             print(f"  Update masters in {os.path.relpath(path, staging)}: " +
                   ", ".join(f"{old} -> {new}" for old, new in changes))
             if apply_changes:
+                from workflow_safety import atomic_bytes
                 backup = _tidy_backup_original(path, staging, original)
-                Path(path).write_bytes(rewritten)
+                os.makedirs(os.path.dirname(os.path.abspath(JOURNAL)), exist_ok=True)
                 with open(JOURNAL, "a", encoding="utf-8") as journal:
+                    if not journal_started:
+                        journal.write(json.dumps({"run": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                                  "staging": staging, "what": "OpenMW master aliases"}) + "\n")
+                        journal_started = True
                     journal.write(json.dumps({"restore": path, "backup": backup,
                                               "plugin": _path_plugin(path, staging),
                                               "reason": "restore original plugin header during tidy undo"}) + "\n")
+                    journal.flush()
+                    os.fsync(journal.fileno())
+                # Replacing the staged directory entry preserves other hardlinks.
+                stamp = os.stat(path)
+                atomic_bytes(path, rewritten)
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     if not apply_changes and changed_count:
         print(f"  Plan: {changed_count} plugin header(s) need updated MAST names.")
     return changed_count
@@ -1389,7 +1448,7 @@ def run_plan(args):
     # the player can't act on single planned moves: a count here, every move in the plan file
     planned = sum(1 for ln in lines if "  ->  " in ln)
     print(f"  {planned:,} planned move(s); each is listed in {PLAN}")
-    update_omwaddon_masters(args.staging, apply_changes=False)
+    update_omwaddon_masters(args.staging, apply_changes=False, only=args.only)
     game_data_files = args.game_data_files or os.environ.get("MWMANAGER_DATA_FILES")
     align_master_versions(args.staging, game_data_files, apply_changes=False)
     return all_moves
@@ -2875,6 +2934,6 @@ def mwmanager_main(argv=None):
         rc = apply_main(args)
     if rc == 2:
         return rc
-    update_omwaddon_masters(args.staging, apply_changes=True)
+    update_omwaddon_masters(args.staging, apply_changes=True, only=args.only)
     align_master_versions(args.staging, GAME_DATA_FILES, apply_changes=True)
     return rc
