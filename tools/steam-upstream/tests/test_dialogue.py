@@ -367,6 +367,24 @@ def test_a_looser_response_from_another_plugin_above_hides_the_one_below(tmp_pat
     assert sorted(i[3] for i in hidden) == ["1", "2"] and all("'9' from b.esp" in i[4] for i in hidden)
 
 
+def test_a_response_lua_names_by_id_hides_nothing_and_is_never_moved(tmp_path):
+    # Bardic Inspiration: condition-free "give a performance" lines its Lua filters by response id (infoFilter).
+    # Moving one saves it under a new id the Lua doesn't know, and every NPC then offers the topic.
+    import mwdialog_multipatch as MP
+    report = m.Report()
+    world = m.World(report)
+    world.lua_ids = frozenset({"9"})
+    for name, records in (("a.esp", ULVIL + [dial("proposal"), info("1", actor="ulvil", text="Mine.")]),
+                          ("b.esp", [dial("proposal"), info("9", text="Thanks for playing!")])):
+        plugin(tmp_path / name, [], records)
+        world.load_plugin(str(tmp_path / name), name)
+    world.check(None)
+    assert not issues(report, "never shown") and world.hidden_moves == []
+    entries = []
+    MP.hidden_line_moves(world, [(n, str(tmp_path / n)) for n in ("a.esp", "b.esp")], entries)
+    assert entries == []
+
+
 def test_a_stricter_response_above_or_one_plugin_ordering_its_own_lines_is_fine(tmp_path):
     # b.esp's line, placed first, needs disposition 80: stricter than a.esp's, so it hides nothing; a.esp's own
     # catch-all below its specific line is that plugin's choice

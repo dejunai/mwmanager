@@ -609,6 +609,7 @@ class World:
         self.missing_objects = {}          # object id lower -> {id, arrow (used as X->), used_by}
         self.placed = defaultdict(int)     # object id lower -> placed copies in the world
         self.hidden_moves = []             # [(Topic, [(info key, new previous key)])]: --multipatch moves these
+        self.lua_ids = frozenset()         # string literals in MWSE Lua (lua_mentions): a response Lua names by id
         self.ref_gone = set()              # (owner, cell, index) of master references deleted so far
         self.unplaced_by = {}              # object id lower -> plugin that deleted a placed copy
         self.arrow_targets = {}            # object id lower -> {id, used_by} for "X->" in scripts
@@ -3218,7 +3219,10 @@ class World:
                             break
                 if best is not None:
                     out.append((key, best[1]))
-            groups[sig].append((n, b))
+            # a response an MWSE Lua mod names by id is filtered by that Lua (infoFilter), whatever its conditions
+            # say: it hides nothing (Bardic Inspiration's condition-free "give a performance" lines)
+            if (b.id or "").lower() not in self.lua_ids:
+                groups[sig].append((n, b))
             n += 1
             mod_above = mod_above or not official
         return out
@@ -3234,7 +3238,7 @@ class World:
         moves = []
         for key in list(pos):
             defs = [pl for pl in t.defined_by.get(key, ()) if pl != skip and key in t.file_links.get(pl, {})]
-            if len(defs) < 2:
+            if len(defs) < 2 or key in self.lua_ids:     # a move saves it under a new id, which Lua doesn't know
                 continue
             prev = t.file_links[defs[-1]][key][0]
             if not prev or prev not in pos or prev == key or first.get(prev, -1) < first.get(key, -1):
@@ -4497,6 +4501,7 @@ def scan(args, plugins, bsas, data_dirs, report):
     if getattr(args, "data_dir", None):
         dd = os.path.abspath(args.data_dir)
         world.merge_inputs = merged_inputs_of(os.path.dirname(dd), dd)
+        world.lua_ids = frozenset(lua_mentions(dd)[1])
     world.file_sizes = {}
     for name, path in plugins:
         try:

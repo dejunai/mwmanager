@@ -535,3 +535,10 @@ Behaviour changes:
   requirement for a cross-platform ESP. The staged header rewrite drops duplicate aliases and renumbers CELL
   reference indices with the shared remapping function. Tidy journals the original before atomically replacing the staged file, preserves its dates and other hardlinks, and supports per-package undo. Unpaired
   or ambiguous masters are still reviewed, and master files needing duplicate removal remain manual work.
+
+## Conflict Tools sync to v0.100.7-beta, `0c92b47` (2026-12-20, Pacific)
+
+- The scan reads MWSE Lua string literals (`lua_mentions`) into `World.lua_ids`. A dialogue response named
+  there no longer counts as hiding other lines, and the Multipatch never moves it (a move re-saves it under a
+  new id the Lua doesn't know; Bardic Inspiration's "give a performance" then showed for every NPC).
+  MWManager uses upstream `scan()` and subclasses `World`, so it gets this.

@@ -22,7 +22,12 @@ this rule were tested after release and are marked post-release.
 
 ---
 
-## [Unreleased] (after v0.100.6-beta)
+## [Unreleased] (after v0.100.7-beta)
+
+## [0.100.7-beta] - 2026-12-20
+
+### Fixed
+- **Multipatch: a response an MWSE Lua mod names by id is never moved, and hides nothing.** Its Lua decides who says it (`infoFilter`), so its missing conditions don't make it a catch-all. A move deletes it and saves a copy under a new id the Lua doesn't know: Bardic Inspiration's "Thanks for playing!" lost its filter, and every NPC offered "give a performance".
 
 ## [0.100.6-beta] - 2026-12-20
 
