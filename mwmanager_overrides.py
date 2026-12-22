@@ -1993,7 +1993,7 @@ def _main(argv=None):
     if args.restore_textures:
         return run_restore_textures(args)
     if args.restore_all:
-        return restore_all(args.data_dir, args.yes, args.fix_log)
+        return restore_all(args.data_dir, args.yes, args.fix_log, dry_run=args.dry_run)
     if args.restore:
         return restore_backups(args.restore, args.data_dir)
 
