@@ -605,6 +605,12 @@
       "Source": "<morrowind-conflict-tools>\\docs\\dev\\CHANGELOG.md"
     },
     {
+      "RelativePath": "tes3diff.py",
+      "Bytes": 14489,
+      "SHA256": "4ab60c6835c0345ab42568c4e2bbec1324eae3185aa2180aefb9eeba577f1dfb",
+      "Source": "<morrowind-conflict-tools>\\tes3diff.py"
+    },
+    {
       "RelativePath": "LICENSE",
       "Bytes": 1383,
       "SHA256": "57a5db6be6c901868684a9cd58a774555560293c4fa7fa2e450e1ea023d1af8d",

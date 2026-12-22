@@ -286,3 +286,60 @@ def test_composed_scan_keeps_active_lua_named_dialogue_id(tmp_path):
         assert "9" not in world.lua_ids
         assert any(issue[3] == "1" and "never shown" in issue[4] for issue in report.issues)
         assert world.hidden_moves
+
+
+def test_sort_and_remove_unused_masters_both_run_in_manager(tmp_path, monkeypatch):
+    import struct
+    import mwdialog_tes3 as tes3
+
+    scanner = mwmanager_upstream.compose()
+    manager = tmp_path / "manager"
+    manager.mkdir()
+    data = tmp_path / "game" / "Data Files"
+    data.mkdir(parents=True)
+    (data.parent / "Morrowind.ini").write_text("[Game Files]\nGameFile0=Base.esm\n")
+    header = tes3.pack_sub("HEDR", struct.pack("<fI32s256sI", 1.3, 1, b"", b"", 0))
+    (data / "Base.esm").write_bytes(b"TES3" + struct.pack("<III", len(header), 0, 0) + header)
+    called = []
+    monkeypatch.setattr(scanner, "run_sort", lambda args, plugins: called.append("sort"))
+    monkeypatch.setattr(scanner, "run_remove_unused_masters",
+                        lambda args, plugins, only=None: (called.append("unused"), {})[1])
+    monkeypatch.setattr(scanner, "scan", lambda args, plugins, bsas, data_dirs, report: scanner.World(report))
+    with mwmanager_upstream.use_manager_dir(manager):
+        rc = scanner.main([str(data), "--sort", "--remove-unused-masters", "--no-follow-up",
+                           "--no-vortex", "--no-archive-lookup", "--no-sounds", "--dry-run"])
+    assert rc == 0
+    assert called == ["sort", "unused"]
+
+
+def test_source_paths_and_manager_prompt_protocol_remain_independent(monkeypatch):
+    import io
+    import sys
+    from types import SimpleNamespace
+    import mwdialog_console as console
+    import mwdialog_paths as paths
+
+    scanner = mwmanager_upstream.compose()
+    monkeypatch.delenv("CONFLICT_TOOLS_GUI", raising=False)
+    monkeypatch.setenv("MWMANAGER_CONFLICT_GUI", "1")
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    assert not console.is_gui_mode()
+    assert not console.stdin_interactive()
+    assert scanner.cell_conflicts_interactive(SimpleNamespace(dry_run=False, no_interactive=False))
+    assert not scanner.cell_conflicts_interactive(SimpleNamespace(dry_run=True, no_interactive=False))
+    assert Path(paths.tool_dir()) == Path(scanner.__file__).resolve().parent
+    assert paths.find_system_python() == [sys.executable]
+
+
+def test_releasing_delegated_game_locks_does_not_close_a_missing_handle(monkeypatch):
+    import mwdialog_paths as paths
+    own = paths._tool_lock_file()
+    inherited = "inherited-game.lock"
+    own_handle = mock.Mock()
+    monkeypatch.setattr(paths, "_RUN_LOCKS", {own: own_handle, inherited: None})
+    monkeypatch.setattr(paths, "_DELEGATED_LOCKS", {inherited})
+    paths.release_game_locks()
+    assert paths._RUN_LOCKS == {own: own_handle}
+    assert not paths._DELEGATED_LOCKS
+    own_handle.close.assert_not_called()

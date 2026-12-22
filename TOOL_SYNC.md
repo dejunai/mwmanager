@@ -561,3 +561,13 @@ Behaviour changes:
 - The mwpluginpatches settings page drops the **New Patches** heading and moves its three switches to their own
   categories; defaults are unchanged. The suite is installed from the synced files as before.
 - Upstream `lua_fingerprint.py` finds its cache through `TOOL_DIR`; MWManager keeps its own root copy.
+- The standalone compiled-release tests depend on release/build sources deliberately outside MWManager's vendor
+  snapshot. The combined test collector ignores those two standalone modules only when their dependencies are
+  absent. Both were run in a disposable upstream worktree pinned to the 0.100.8 tag. MWManager separately tests
+  the sort/remove-unused-masters dispatch, source paths, native GUI conflict protocol and delegated lock release.
+- Restored the exact tagged developer-only tes3diff helper within the vendor test snapshot so the miscellaneous
+  security regressions collect. MWManager does not deploy that helper or its optional converter.
+- MWManager's restore-all preview remains read-only. Both enacted restore-all and single-plugin restores use the composed plugin
+  writer so install-journal entries protect the prerequisite checkpoint; invalid backups and failed restores
+  return an error.
+- Single-plugin restore records consumed live backup files before removal and retains any backup that is still referenced as an original by the install journal.

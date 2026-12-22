@@ -820,6 +820,57 @@ def backup_candidates(path):
     return sorted(set(paths), key=backup_order)
 
 
+def restore_backups(names, data_dir):
+    """Restore the newest backup while recording both the plugin write and backup removal."""
+    lookup = index_dir(data_dir)
+    game_dir = Path(data_dir).resolve().parent
+    ledger = _install_ledger()
+    protected = set()
+    if ledger:
+        for entry in ledger.entries()[0]:
+            location = (entry.get("original") or {}).get("location") or ""
+            if location.startswith(("game:", "manager:")):
+                try:
+                    protected.add(ledger._resolve(game_dir, location))
+                except ValueError:
+                    continue
+    code = 0
+    for name in names:
+        path = lookup.get(name.lower())
+        if not path:
+            print(f"  {name}: not found in Data Files")
+            code = 1
+            continue
+        existing = backup_candidates(path)
+        if not existing:
+            print(f"  {name}: no backup found")
+            code = 1
+            continue
+        bak = existing[-1]
+        try:
+            st = os.stat(bak)
+            data = Path(bak).read_bytes()
+            rel = _game_rel(game_dir, bak)
+            keep_backup = Path(bak).resolve() in protected
+            original = ledger.preserve_original(game_dir, bak) if ledger and rel and not keep_backup else None
+            write_plugin_bytes(path, data, keep_times=st)
+            if read_plugin_bytes(path) != data:
+                raise OSError("restored copy does not match its backup")
+            if keep_backup:
+                print(f"  {name}: restored from {os.path.basename(bak)} (kept for install rollback)")
+                continue
+            if original:
+                run = ledger.start_run("mwmanager.py", {"operation": "consume plugin restore backup"})
+                ledger.record(run["run"], rel, "remove", None, original, tag="plugin-restore-backup")
+                ledger.finish_run(run)
+            os.remove(bak)
+            print(f"  {name}: restored from {os.path.basename(bak)} (backup removed)")
+        except (OSError, FormatError) as exc:
+            print(f"  {name}: NOT restored ({exc}); the backup {os.path.basename(bak)} is kept")
+            code = 1
+    return code
+
+
 def run_clean_up(args):
     """Delete the backups between each plugin's original (the oldest) and its newest. A plugin that isn't in
     Data Files keeps all of its backups: before a deployment that can be every plugin."""
@@ -893,7 +944,7 @@ def restore_all(data_dir, assume_yes, fix_log, dry_run=False):
         if input(f"\nRestore {len(groups)} plugin(s)? [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing changed.")
             return 0
-    done, lines = 0, []
+    done, failed, lines = 0, 0, []
     for path, baks in groups.items():
         oldest = baks[0]
         try:
@@ -906,21 +957,22 @@ def restore_all(data_dir, assume_yes, fix_log, dry_run=False):
                 continue
             bak = backup_path(path)
             shutil.copy2(path, bak)
-            safe_write_bytes(path, data, keep_times=st)     # in place, so hard links (Vortex) stay intact
+            write_plugin_bytes(path, data, keep_times=st)   # preserve original in the install ledger
             with open(path, "rb") as f:
                 if f.read() != data:
                     raise OSError("the restored copy doesn't match the backup")
             done += 1
             lines.append(f"{os.path.basename(path)}: restored from {os.path.basename(oldest)} "
                          f"(what was there: {os.path.basename(bak)})")
-        except OSError as e:
+        except (OSError, FormatError) as e:
+            failed += 1
             print(f"  {os.path.basename(path)}: NOT restored ({e})")
     with MT.open_log(fix_log, "a", encoding="utf-8") as f:
         import datetime
         f.write(f"\n==== {datetime.datetime.now():%Y-%m-%d %H:%M:%S} restore-all ====\n")
         f.write("".join(l + "\n" for l in lines))
     print(f"Restored {done} plugin(s) to their originals.")
-    return 0
+    return 1 if failed else 0
 
 
 def disabled_plugin_path(data_dir, name):

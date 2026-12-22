@@ -120,6 +120,7 @@
   "reduce_textures",
   "replace_asset_in_place",
   "restore_all",
+  "restore_backups",
   "run_clean_up",
   "write_generated",
   "write_load_order"

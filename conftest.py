@@ -22,6 +22,13 @@ os.environ.setdefault("MWMANAGER_JOURNAL_REDIRECT", tempfile.mkdtemp(prefix="mwm
 ROOT = Path(__file__).resolve().parent
 UP = ROOT / "tools" / "steam-upstream"
 UP_TESTS = UP / "tests"
+# Standalone release construction belongs to the Conflict Tools checkout. The
+# vendored source snapshot deliberately does not ship its release/build scripts.
+collect_ignore = []
+if not (UP / "release.py").is_file():
+    collect_ignore.append(str(UP_TESTS / "test_release.py"))
+if not all((UP / name).is_file() for name in ("release.py", "conflict_tools_cli.py")):
+    collect_ignore.append(str(UP_TESTS / "test_compiled_release.py"))
 LUAJIT = ROOT / "tools" / "luajit" / "luajit.exe"
 if os.name == "nt" and LUAJIT.is_file():
     os.environ.setdefault("MWMANAGER_LUAJIT", str(LUAJIT))

@@ -97,6 +97,68 @@ class RestoreAllDryRun(unittest.TestCase):
         self.assertEqual(self.mod.read_bytes(), self.changed)
         self.assertEqual(snapshot(self.base), before)
 
+    def test_restore_all_is_journaled_and_can_return_to_checkpoint(self):
+        import mwmanager_journal
+        journal = mwmanager_journal.Journal(self.manager / "journal")
+        journal.capture_baseline(self.game)
+        rc, text = self.run_main("--restore-all", "--yes")
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(self.mod.read_bytes(), self.original)
+        entries, problems = journal.entries()
+        self.assertEqual(problems, [])
+        self.assertTrue(any(entry["path"] == "Data Files/Mod.esp" and entry["tag"] == "plugin-write"
+                            for entry in entries))
+        plan = journal.plan_rollback(self.game)
+        self.assertEqual((plan["refuse"], plan["unexplained"]), ([], []))
+        journal.execute_rollback(self.game, plan)
+        self.assertEqual(self.mod.read_bytes(), self.changed)
+        self.assertTrue(journal.verify(self.game, against="prerequisites", full_hash=True)["ok"])
+
+    def test_corrupt_restore_all_backup_is_refused_without_changing_plugin(self):
+        Path(str(self.mod) + ".bak").write_bytes(b"corrupt")
+        rc, text = self.run_main("--restore-all", "--yes")
+        self.assertEqual(rc, 1, text)
+        self.assertIn("NOT restored", text)
+        self.assertEqual(self.mod.read_bytes(), self.changed)
+
+    def test_single_restore_is_also_journaled(self):
+        import mwmanager_journal
+        journal = mwmanager_journal.Journal(self.manager / "journal")
+        journal.capture_baseline(self.game)
+        rc, text = self.run_main("--restore", "Mod.esp")
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(self.mod.read_bytes(), self.original)
+        entries, problems = journal.entries()
+        self.assertEqual(problems, [])
+        self.assertTrue(any(entry["path"] == "Data Files/Mod.esp" and entry["tag"] == "plugin-write"
+                            for entry in entries))
+        plan = journal.plan_rollback(self.game)
+        self.assertEqual((plan["refuse"], plan["unexplained"]), ([], []))
+        journal.execute_rollback(self.game, plan)
+        self.assertEqual(self.mod.read_bytes(), self.changed)
+        self.assertEqual(Path(str(self.mod) + ".bak").read_bytes(), self.original)
+        self.assertTrue(journal.verify(self.game, against="prerequisites", full_hash=True)["ok"])
+
+    def test_single_restore_retains_backup_used_by_install_journal(self):
+        import mwmanager_journal
+        journal = mwmanager_journal.Journal(self.manager / "journal")
+        self.mod.write_bytes(self.original)
+        journal.capture_baseline(self.game)
+        self.mod.write_bytes(self.changed)
+        backup = Path(str(self.mod) + ".bak")
+        run = journal.start_run("test", {"operation": "repair plugin"})
+        journal.record(run["run"], "Data Files/Mod.esp", "replace", mwmanager_journal.sha256_file(self.mod),
+                       {"kind": "off", "location": "game:Data Files/Mod.esp.bak",
+                        "sha256": mwmanager_journal.sha256_file(backup)})
+        journal.finish_run(run)
+        rc, text = self.run_main("--restore", "Mod.esp")
+        self.assertEqual(rc, 0, text)
+        self.assertIn("kept for install rollback", text)
+        self.assertEqual(backup.read_bytes(), self.original)
+        self.assertEqual(self.mod.read_bytes(), self.original)
+        plan = journal.plan_rollback(self.game)
+        self.assertEqual((plan["refuse"], plan["unexplained"]), ([], []))
+
     def test_cli_restore_all_without_dry_run_still_restores(self):
         rc, text = self.run_main("--restore-all", "--yes")
         self.assertEqual(rc, 0, text)
