@@ -142,7 +142,7 @@ for _, label in ipairs(order) do
             print("TAB|" .. label .. "|" .. b.text .. "|" .. table.concat(shown, " ; "))
         end
         for _, c in ipairs(page.cats) do assert(seen[c.label], "category under no tab: " .. c.label) end
-    elseif label:find("/", 1, true) then
+    elseif label == "Patches" or label:find("/", 1, true) then
         print("CATS|" .. label .. "|" .. table.concat(visibleHeadings(page), " ; "))
     end
 end
@@ -187,7 +187,8 @@ def test_the_suites_own_fixes_are_in_the_suite_fixes_menu():
     cats = {l.split("|")[1]: l.split("|")[2].split(" ; ") for l in lines if l.startswith("CATS|")}
     assert cats["MW Suite: Suite Fixes/Gameplay"] == [
         "Stuck Creatures: Out of the Ceiling", "Seated NPCs: Onto a Free Seat", "Scripted Items: Stack in Inventory",
-        "Potion Drinking Sound [Vanilla Drink]", "Empty Merchant Barter"]
+        "Potion Drinking Sound [Vanilla Drink]", "Empty Merchant Barter",
+        "Item Transfers: Guard General Unequip Listeners"]
     assert cats["MW Suite: Suite Fixes/Quests"] == ["Quest Tidy (all quest plugins)"]
     assert cats["MW Suite: Suite Fixes/Interface"] == ["Shrines: Cancel and Blessing Tooltips"]
 
@@ -203,7 +204,11 @@ def test_each_category_sits_on_the_tab_of_the_mod_it_fixes():
     assert len(interface["Companion Leveler"]) == 1
     gameplay = flat["Gameplay"]
     assert len(gameplay["Robe-n-Hood"]) == 2 and len(gameplay["NPC Birthsigns"]) == 1
-    assert len(gameplay["Immersive Travel"]) == 3
+    assert len(gameplay["Immersive Travel"]) == 4
+    assert "Immersive Travel: No Corpses as Passengers [Not detected]" in gameplay["Immersive Travel"]
+    assert len(gameplay["Buying Game"]) == 1
+    assert gameplay["Buying Game"][0].startswith("Buying Game: Contraband Marked While Bartering")
+    assert "Buying Game" not in interface
     assert len(gameplay["Graphic Herbalism"]) == 2
     assert "Fishing Rod" in " ".join(gameplay["Abot's Water Life"]) and len(gameplay["Abot's Water Life"]) == 1
     assert [h.split(" [")[0] for h in gameplay["More QuickLoot"]] == ["More QuickLoot: Empty Scripted Corpses"]
@@ -217,6 +222,18 @@ def test_no_setting_was_added_or_removed_by_the_tabs():
     assert count == len(set(__import__("re").findall(
         r'id = "(\w+)", table = config',
         (MODS / "mwpluginpatches" / "mcm.lua").read_text(encoding="utf-8"))))
+
+
+def test_the_first_patches_page_has_no_new_patches_heading():
+    lines = run_harness()
+    cats = {l.split("|")[1]: [h for h in l.split("|")[2].split(" ; ") if h] for l in lines if l.startswith("CATS|")}
+    assert cats["Patches"] == []
+    assert not any("New Patches" in h for shown in cats.values() for h in shown)
+    assert not any("New Patches" in l for l in lines)
+    mcm = (MODS / "mwpluginpatches" / "mcm.lua").read_text(encoding="utf-8")
+    assert "newPatches" not in mcm and "New Patches" not in mcm
+    for key in ("transferUnequipGuardEnabled", "immersiveTravelPassengersEnabled", "contrabandIconEnabled"):
+        assert mcm.count('id = "%s", table = config' % key) == 1, key
 
 
 def test_typo_fixes_has_its_own_page_after_quests_with_no_tab_row():

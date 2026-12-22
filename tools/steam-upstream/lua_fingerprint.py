@@ -90,7 +90,11 @@ _FILTER_FIELD = re.compile(
 
 def default_cache_dir() -> Path:
     """generated/ beside this module (conflict-tools\\generated), never under Data Files."""
-    return Path(os.path.dirname(os.path.abspath(__file__))) / "generated"
+    try:
+        import mwdialog_paths as MP
+        return Path(MP.TOOL_DIR) / "generated"
+    except ImportError:
+        return Path(__file__).resolve().parent / "generated"
 
 
 def cache_path(cache_dir: Path | None = None) -> Path:
@@ -1172,7 +1176,7 @@ def check_lua_overlaps(manager: Path, game_dir: Path | None = None, *,
 
 def default_report_path() -> Path:
     """reports/lua_dupes.md beside the tools, never under Data Files."""
-    return Path(os.path.dirname(os.path.abspath(__file__))) / "reports" / "lua_dupes.md"
+    return Path(MP.TOOL_DIR) / "reports" / "lua_dupes.md"
 
 
 def _path_is_inside(path: Path, root: Path) -> bool:

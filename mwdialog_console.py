@@ -1,6 +1,7 @@
 """mwdialog_console.py - talking to the person at the keyboard: questions with a default, the window title,
 and the dated fix log.
 """
+import builtins
 import os
 import sys
 import time
@@ -13,10 +14,93 @@ import mwdialog_paths as MP  # noqa: E402
 print = MT.printer()  # noqa: A001
 
 
+GUI_ENV = "CONFLICT_TOOLS_GUI"
+GUI_PROMPT_PREFIX = "[[GUI_PROMPT]] "
+_ORIG_INPUT = builtins.input
+_INPUT_HOOK_INSTALLED = False
+
+
+def is_gui_mode():
+    """True when running under the Conflict Tools GUI in-window prompt bridge."""
+    return os.environ.get(GUI_ENV) == "1"
+
+
+def stdin_interactive():
+    """True when stdin can answer prompts: a real tty, or the GUI in-window prompt bridge."""
+    if is_gui_mode():
+        return True
+    try:
+        return sys.stdin is not None and sys.stdin.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def configure_stdio():
+    """Configure UTF-8 line-buffered stdout/stderr when supported (for piped GUI / CLI runs)."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+def _gui_input(prompt=""):
+    """Replacement for builtins.input when stdin is piped or CONFLICT_TOOLS_GUI=1."""
+    text = "" if prompt is None else str(prompt)
+    try:
+        sys.stdout.flush()
+    except (AttributeError, ValueError, OSError):
+        pass
+    if is_gui_mode():
+        norm = text.replace("\r\n", "\n").replace("\r", "\n")
+        if "\n" in norm:
+            head, last_line = norm.rsplit("\n", 1)
+            sys.stdout.write(head + "\n")
+        else:
+            last_line = norm
+        sys.stdout.write(f"{GUI_PROMPT_PREFIX}{last_line}\n")
+        sys.stdout.flush()
+    else:
+        if text:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+    line = sys.stdin.readline()
+    if line == "":
+        raise EOFError("EOF when reading a line")
+    return line.rstrip("\r\n")
+
+
+def install_input_hook(force=False):
+    """Wrap builtins.input for piped stdin or CONFLICT_TOOLS_GUI=1. Respects test monkeypatches unless force=True."""
+    global _INPUT_HOOK_INSTALLED
+    configure_stdio()
+    should_hook = force or is_gui_mode()
+    if not should_hook:
+        try:
+            should_hook = sys.stdin is not None and not sys.stdin.isatty()
+        except (AttributeError, ValueError, OSError):
+            should_hook = False
+    if should_hook and (force or builtins.input is _ORIG_INPUT):
+        builtins.input = _gui_input
+        _INPUT_HOOK_INSTALLED = True
+    return _INPUT_HOOK_INSTALLED
+
+
+def uninstall_input_hook():
+    """Restore the original builtins.input (for tests)."""
+    global _INPUT_HOOK_INSTALLED
+    if builtins.input is _gui_input:
+        builtins.input = _ORIG_INPUT
+    _INPUT_HOOK_INSTALLED = False
+
+
 def console_interactive():
-    """(True, "") when questions can be answered here: stdin is a console - or, on Windows, it isn't (a
-    launcher or wrapper redirected it) but the output is on screen and the console's input (CONIN$) can be
-    opened. Else (False, why not)."""
+    """(True, "") when questions can be answered here: stdin is a console, the GUI in-window bridge
+    is active, or on Windows output is on screen and CONIN$ can be opened. Else (False, why not)."""
+    if is_gui_mode():
+        return True, ""
     try:
         if sys.stdin is not None and sys.stdin.isatty():
             return True, ""
@@ -45,7 +129,7 @@ def ask(prompt):
     except (AttributeError, ValueError, OSError):
         pass
     try:
-        if sys.stdin is not None and sys.stdin.isatty():
+        if stdin_interactive():
             return input(prompt).strip().lower()
         if os.name == "nt":                          # stdin redirected: read the console directly
             sys.stdout.write(prompt)

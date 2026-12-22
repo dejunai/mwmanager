@@ -98,7 +98,7 @@ Open **Patches** and turn on its main switch. Each patch heading names the mod i
   - Let There Be Darkness: Rebuilt Interiors.
   - Store Entrance Chimes: Exit Ring.
   - AFFresh: Warehouse Shipping Log.
-  - Immersive Travel: Saving While Travelling, Service Refusal, and Safe Trips.
+  - Immersive Travel: Saving While Travelling, Service Refusal, Safe Trips, and No Corpses as Passengers.
   - Animated Dialogue: Blocked Close-Up.
   - Quests for Clans and Vampire Legends: Fake Gold Coin fix.
   - Enchanting Realism: No Paralysis From Enchanters.
@@ -111,6 +111,7 @@ Open **Patches** and turn on its main switch. Each patch heading names the mod i
   - Animated Containers: MWCA Interop.
   - HUD Companion Health Bar: Same Blacklist as mwcompanions.
   - Bardic Inspiration: Musical Instruments.
+  - Buying Game: Contraband Marked While Bartering. When Buying Game is detected, each item in your inventory that this merchant would report as contraband gets a small red mark while you barter.
 - **Performance:** Cuts repeated checks or lookups in supported mods:
   - Keg Drip: Refresh Cadence.
   - Magican't: Menu Pause.
@@ -130,6 +131,7 @@ These fixes apply to any load order. They are not tied to one mod. Open **Suite 
   - **Scripted Items: Stack in Inventory:** Carried items whose script keeps no variables can stack. Items with a soul, wear, charge or other data, or a script with variables, are left alone.
   - **Potion Drinking Sound:** Drinking a potion plays a gulp instead of the glass clink used when you pick up the bottle.
   - **Empty Merchant Barter:** Hides Barter when the speaker has no barter gold and nothing the engine would currently sell. A merchant with gold but no stock, or stock but no gold, still offers Barter.
+  - **Item Transfers: Guard General Unequip Listeners:** When an item an actor wears is taken, removed or added by a transfer, the unequip event no longer carries item data that has already been moved or freed, so a mod that reads it (Static Set Bonus, for one) cannot crash the game.
 - **Quests:**
   - **Quest Tidy (all quest plugins):** A topic that only one quest teaches stops being offered once that quest is finished. A started quest that only named people can finish is left off the journal's quest lists while all of them are dead, deleted or disabled by another plugin. It is listed again if one comes back. The lists come from the file `--fix` writes.
 - **Interface:**

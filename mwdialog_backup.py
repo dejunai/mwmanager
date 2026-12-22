@@ -3,6 +3,7 @@ original one again. The top of the backups folder holds one backup per file; old
 """
 import os
 import re
+import sys
 import time
 
 
@@ -19,7 +20,9 @@ def index_dir(d):
 BACKUP_DIR = "mwdialog_backup"                 # backups in <game folder>\\here, when the tools aren't installed in it
 INSTALL_BACKUP_DIR = "backups"                 # <game folder>\\conflict-tools\\here, when they are
 LEGACY_DIR = "legacy"                          # every older backup of a file: the top keeps one per file
-TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
+TOOL_DIR = (os.path.dirname(os.path.abspath(sys.executable))
+            if getattr(sys, "frozen", False)
+            else os.path.dirname(os.path.abspath(__file__)))
 ROOT = None                                    # one folder for every game's backups, when set (MWManager)
 OWN_BAK = re.compile(r"\.(bak\d*|mwdialog-.+\.bak)$", re.IGNORECASE)
 

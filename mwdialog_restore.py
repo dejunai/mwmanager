@@ -23,6 +23,7 @@ from mwdialog_patchfile import (  # noqa: E402
     PATCH_NAME)
 from mwdialog_tes3 import (  # noqa: E402
     read_plugin_bytes, safe_write_bytes)
+import mwdialog_console as _MC
 import mwdialog_paths as MP  # noqa: E402
 
 
@@ -503,7 +504,7 @@ def run_clean_up(args):
         print("\nDry run: no files were deleted or moved.")
         return 0
     if not args.yes:
-        if not sys.stdin.isatty():
+        if not _MC.stdin_interactive():
             print("\nNot running interactively; add --yes to delete or move them.")
             return 1
         bits = []
@@ -592,7 +593,7 @@ def restore_all(data_dir, assume_yes, fix_log, dry_run=False):
         print("(dry run: nothing changed)")
         return 0
     if not assume_yes:
-        if not sys.stdin.isatty():
+        if not _MC.stdin_interactive():
             print("\nNot running interactively; add --yes to restore.")
             return 1
         if input(f"\nRestore {len(groups)} plugin(s)? [y/N] ").strip().lower() not in ("y", "yes"):

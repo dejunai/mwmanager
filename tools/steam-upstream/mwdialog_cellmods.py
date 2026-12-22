@@ -572,7 +572,7 @@ def _parser_version():
     try:
         src = inspect.getsource(_plugin_objects) + inspect.getsource(iter_records) + inspect.getsource(first_sub)
     except (OSError, TypeError):
-        src = "unknown"
+        src = f"frozen:{MP.code_stamp('mwdialog_cellmods')}"
     return hashlib.sha1(src.encode("utf-8")).hexdigest()
 
 

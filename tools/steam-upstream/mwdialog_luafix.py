@@ -146,7 +146,7 @@ print = MT.printer()                                       # noqa: A001
 
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
 
-HERE = __import__("mwdialog_paths").find_game_dir() or os.path.dirname(os.path.abspath(__file__))   # the game folder
+HERE = MP.find_game_dir() or MP.TOOL_DIR   # the game folder
 JOURNAL = MP.state_path(HERE, "mwdialog_luafix_journal.jsonl")
 BACKUP_ROOT = os.path.join(__import__("mwdialog_backup").backup_root(HERE), "luafix")
 PLAN_FILE = MP.state_path(__import__("mwdialog_paths").PLANS_DIR, "mwdialog_luafix_plan.txt")
@@ -6119,6 +6119,9 @@ def luafix_parser():
 
 
 def main(argv=None):
+    import mwdialog_console as _MC
+    if _MC.is_gui_mode():
+        _MC.install_input_hook()
     MT.install()
     ap = luafix_parser()
     args = ap.parse_args(argv)

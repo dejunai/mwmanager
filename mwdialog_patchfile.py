@@ -251,7 +251,7 @@ def apply_item_fixes(path, plugin, fixes, log, backup=True, collect=None, seen=N
     return changes
 
 
-TD_MAP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "Translation.txt")
+TD_MAP = os.path.join(__import__("mwdialog_paths").TOOL_DIR, "tools", "Translation.txt")
 
 
 def read_td_renames():

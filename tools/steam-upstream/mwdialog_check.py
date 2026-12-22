@@ -75,6 +75,7 @@ import sys
 import time
 from collections import Counter, OrderedDict, defaultdict
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mwdialog_console as MC  # noqa: E402
 import mwdialog_paths as MP  # noqa: E402
 import mwdialog_version  # noqa: E402
 from mwdialog_tes3 import check_unchanged, content_id, record_at  # noqa: E402
@@ -262,7 +263,8 @@ def write_ghost_statics(game_dir, data_dir, plugins):
 
 
 def cell_conflicts_interactive(args):
-    return sys.stdin.isatty() and sys.stdout.isatty() and not getattr(args, "dry_run", False) \
+    return (MC.is_gui_mode() or (sys.stdin.isatty() and sys.stdout.isatty())) \
+        and not getattr(args, "dry_run", False) \
         and not getattr(args, "no_interactive", False)
 
 
@@ -3965,7 +3967,7 @@ def check_plugins_for_play(args, order):
               "that can stay broken.", bar]
     # with nobody to ask (a wrapper) the refusal is decided now, so its PLAY_REFUSED line comes first; in a console
     # it is decided by the answer below
-    interactive = sys.stdin is not None and sys.stdin.isatty()
+    interactive = MC.stdin_interactive()
     if not interactive:
         play_refused(MH.REFUSED_PLUGINS)
     for ln in lines:
@@ -6069,7 +6071,7 @@ def run_auto_merge(args, plugins, bsas, data_dirs):
         print("\nDry run: nothing written, nothing deactivated.")
         return 0
     if not args.yes:
-        if not sys.stdin.isatty():
+        if not MC.stdin_interactive():
             os.remove(tmp)
             print("\nNot running interactively; add --yes to apply.")
             return 1
@@ -6200,7 +6202,7 @@ def run_remove_unused_masters(args, plugins, only=None):
         print("  --preserve-saves=strict: no plugin was changed (listed only).")
         return {}
     if not (args.yes or IN_FULL):
-        if not sys.stdin.isatty() or input(f"\nRemove unused masters from {len(plans)} plugin(s)? Each is "
+        if not MC.stdin_interactive() or input(f"\nRemove unused masters from {len(plans)} plugin(s)? Each is "
                                            f"backed up first and keeps its date. [y/N] ").strip().lower() not in ("y", "yes"):
             print("  Nothing changed.")
             return {}
@@ -6357,7 +6359,7 @@ def run_clean(args, plugins, only):
         print("  --preserve-saves=strict: no plugin was cleaned (listed only).")
         return {}
     if not args.yes:
-        if not sys.stdin.isatty() or input(f"\nClean {len(results)} plugin(s) in place? Each is backed up "
+        if not MC.stdin_interactive() or input(f"\nClean {len(results)} plugin(s) in place? Each is backed up "
                                            f"first and keeps its date. [y/N] ").strip().lower() not in ("y", "yes"):
             print("Nothing cleaned.")
             return {}
@@ -7237,7 +7239,7 @@ def _fix_doubled(args, plugins):
     if args.dry_run:
         print("  Dry run: nothing turned off.")
         return [n for n, _w in off]
-    if not args.yes and (not sys.stdin.isatty() or input(f"\nTurn off {len(off)} doubled plugin(s)? [y/N] ")
+    if not args.yes and (not MC.stdin_interactive() or input(f"\nTurn off {len(off)} doubled plugin(s)? [y/N] ")
                          .strip().lower() not in ("y", "yes")):
         print("  Nothing turned off.")
         return []
@@ -8037,9 +8039,13 @@ def undo_tidy(args):
     if args.dry_run or not left:
         print(f"vortex_tidy: {left} --apply run(s) to take back" + (" (--undo, newest first)" if left else ""))
         return "vortex_tidy --undo", 0
-    tidy = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vortex_tidy.py")
+    if MP.is_frozen():
+        tidy_cmd = [MP.cli_executable(), "tidy", "--undo"]
+    else:
+        tidy = os.path.join(MP.TOOL_DIR, "vortex_tidy.py")
+        tidy_cmd = [sys.executable, tidy, "--undo"]
     for _ in range(TIDY_UNDO_MAX):
-        rc = subprocess.run([sys.executable, tidy, "--undo"], cwd=game_dir).returncode
+        rc = subprocess.run(tidy_cmd, cwd=game_dir).returncode
         now = tidy_applies(game_dir)
         if rc != 0 or now >= left or now == 0:
             break                                    # done, failed, or stuck on a file it won't put back
@@ -9133,7 +9139,7 @@ def run_sort(args, plugins):
         print("Dry run: no dates were changed.")
         return
     if not args.yes:
-        if not sys.stdin.isatty() or input(f"\nSet new dates on {len(changes)} plugin(s)? The old dates are "
+        if not MC.stdin_interactive() or input(f"\nSet new dates on {len(changes)} plugin(s)? The old dates are "
                                            f"saved for --restore-dates. [y/N] ").strip().lower() not in ("y", "yes"):
             print("No dates changed.")
             return
@@ -9732,7 +9738,12 @@ class _FullConsoleFilterStream:
         out = []
         while '\n' in self._buf:
             line, self._buf = self._buf.split('\n', 1)
-            out += self._filter.feed(line + '\n')
+            if line.startswith(MC.GUI_PROMPT_PREFIX):
+                if self._filter.buf is not None:
+                    out += self._filter._flush()
+                out.append(line + '\n')
+            else:
+                out += self._filter.feed(line + '\n')
         if out:
             self._stream.write(''.join(out))
         return len(text)
@@ -9866,7 +9877,7 @@ def confirm_full_if_saves(args, game_dir):
                "(or --full --dry-run first).")
     if getattr(args, "yes", False):
         return 0
-    if sys.stdin is None or not sys.stdin.isatty():
+    if not MC.stdin_interactive():
         print(explain + " There is no console to confirm. Re-run with --preserve-saves=strict, "
               "or with --yes to confirm. Nothing was changed.", file=sys.stderr)
         return 2
@@ -10085,7 +10096,7 @@ def run_full(args):
             # they were asked before the build and put off: asking again would mean building twice
             print("Put off in this run: the next --full asks again, or run mwdialog_check --cell-conflicts --only-new")
             new_pairs = None
-        elif not args.yes and sys.stdin.isatty():
+        elif not args.yes and MC.stdin_interactive():
             try:
                 ans = input("Answer them now (only the new ones are asked)? [Y/n] ").strip().lower()
             except EOFError:
@@ -10096,7 +10107,7 @@ def run_full(args):
                 new_pairs = None                         # answered: don't offer the full session too
         else:
             print("Answer them with:  mwdialog_check --cell-conflicts --only-new")
-    if new_pairs is not None and not args.yes and sys.stdin.isatty():
+    if new_pairs is not None and not args.yes and MC.stdin_interactive():
         try:
             ans = input("Run --cell-conflicts now, to choose rules or turn plugins off conflict by conflict? [y/N] ")
         except EOFError:
@@ -10213,8 +10224,8 @@ def parse_check_argv(argv=None, parser=None):
 # conflict_tools_gui shows them as included when the layered switch is ticked.
 INCLUDES = {
     "--all": ("--clean", "--fix", "--multipatch", "--cross-cell-moves"),
-    "--full": ("--unmerge", "--redundant", "--cell-conflicts", "--sort", "--clean", "--fix", "--asset-check",
-               "--auto-merge", "--multipatch", "--cross-cell-moves"),
+    "--full": ("--unmerge", "--redundant", "--cell-conflicts", "--sort", "--remove-unused-masters", "--clean", "--fix",
+               "--asset-check", "--auto-merge", "--multipatch", "--cross-cell-moves"),
 }
 
 
@@ -10921,7 +10932,7 @@ def _main(argv=None):
         if getattr(args, "sort_changed", False) and not args.no_follow_fix and not (args.fix and args.multipatch):
             print("\n" + "=" * 70 + "\nFOLLOW-UP: --fix --multipatch with the new load order\n" + "=" * 70)
             args.fix = args.multipatch = True
-        if not (args.clean or args.fix or args.multipatch):
+        if not (args.clean or args.fix or args.multipatch or getattr(args, "remove_unused_masters", False)):
             return 0
         plugins, bsas, data_dirs = resolve(args, report)
         if (args.fix or args.patch_esm or args.multipatch) and not hasattr(args, "esm_patch_pos"):
@@ -11275,6 +11286,8 @@ def finish_requested_play(rc):
 
 
 if __name__ == "__main__":
+    if MC.is_gui_mode():
+        MC.install_input_hook()
     rc = finish_requested_play(main())
     # started from Explorer or a shortcut (the batch file says so): keep the window open - but only when the
     # output is on screen; redirected to a file, nobody would see the prompt and it would just hang

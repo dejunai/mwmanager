@@ -576,7 +576,7 @@ The `.bat` files are the usual way in:
 - `vortex_tidy.bat` passes its arguments to `vortex_tidy.py`.
 - `Play Morrowind.bat` runs `mwdialog_check.bat --play`. It checks masters, writes the load order into `Morrowind.ini`, updates the Lua tools, then starts `Morrowind.exe` without the launcher. It keeps its window open only if that ends with an error code. It works from `conflict-tools\` or copied into the Morrowind folder. Add steps before `--play` in it (for example `--sort --yes --play`) to run them every time.
 
-**GUI (source checkout only).** `gui\Conflict Tools GUI.bat` opens a window with a tab per tool (`mwdialog_check`, `vortex_tidy`, `mwdialog_luafix`). It reads the switches from the tool and shows a checkbox, list or text box for each, with the help text. Ticking `--all` or `--full` ticks and locks the switches they run, and only `--all` or `--full` is passed. In `mwdialog_check`, `--dry-run` starts ticked. The bottom line shows the command it built; Copy puts it on the clipboard. *Run in a console* starts it in its own console window, where the tools ask questions as usual; the window stays open until you press Enter.
+**GUI (source checkout only).** `gui\Conflict Tools GUI.bat` opens a window of preset buttons in the Quick Start's order: Check my game, Plan and Apply the tidy (Vortex), Preview the fixes and Fix everything (`--full`), Play Morrowind, the two Undo buttons and Make a bug report. A **Saved games** choice adds `--preserve-saves` or `--preserve-saves=strict` to the fixes; it starts on Mid-playthrough when the `Saves` folder holds a saved game. Previews run inside the window and show a short summary (Show details has the full output). A button that changes the game asks first, then runs in its own console window, where the tools ask their questions as usual (Play asks nothing and keeps its console open only on a failure). **Advanced options** shows a tab per tool (`mwdialog_check`, `vortex_tidy`, `mwdialog_luafix`) with every switch, read from the tool itself; ticking `--all` or `--full` ticks and locks the switches they run. Its tests are in `gui\tests\` (`python -m pytest gui/tests`).
 
 ```text
 Morrowind\
@@ -666,8 +666,20 @@ A local developer script on this machine, not part of the package. It is in `.gi
 
 ### release.py
 
-`python release.py [VERSION]` builds `dist\conflict-tools-<VERSION>.zip` for a GitHub release. The zip holds a `conflict-tools\` folder with what `deploy.py` ships, taken from the last commit (`git archive`, so `.bat` files are CRLF and other files LF). Paths in `RELEASE_EXCLUDE` are left out (the GUI in `gui/` stays out until tested). `dist\Release Notes vX.Y[.Z] Beta.md` goes at the zip root; the build fails if it is missing. `python release.py --check ZIP` checks that a zip has that layout: one `conflict-tools\` tree and one Release Notes file at the root. `VERSION` defaults to `git describe --tags --always`. It warns when shipped files have uncommitted changes. It is never deployed.
+`python release.py [VERSION]` builds `dist\conflict-tools-<VERSION>.zip` for a GitHub release. The zip holds a `conflict-tools\` folder with what `deploy.py` ships, taken from the last commit (`git archive`, so `.bat` files are CRLF and other files LF). Paths in `RELEASE_EXCLUDE` are left out (the GUI in `gui/` stays out until tested). `dist\Release Notes vX.Y[.Z] Beta.md` goes at the zip root; the build fails if it is missing. `VERSION` defaults to `git describe --tags --always`. It warns when shipped files have uncommitted changes. It is never deployed.
 
+```text
+python release.py [VERSION]
+python release.py --scripts [VERSION]
+python release.py --exe [--exe-dir DIR] [VERSION]
+python release.py --both [--exe-dir DIR] [VERSION]
+python release.py --check ZIP
+```
+
+- `--scripts`: builds `dist\conflict-tools-<VERSION>-scripts.zip` (Python scripts optional zip, including `gui/` without `gui/tests/`).
+- `--exe`: packages a compiled PyInstaller bundle from `--exe-dir DIR` (default `dist\conflict-tools`).
+- `--both`: builds both the compiled EXE zip and the Python scripts optional zip.
+- `--check ZIP`: checks that a zip has one `conflict-tools\` tree and one Release Notes file at the root.
 ### tes3diff.py
 
 A record-level diff of two plugins. Use it to read what `vortex_tidy` or `mwdialog_check` wrote. It is also the helper for the golden tests in `tests\test_tes3conv_golden.py`. It reads both plugins and writes nothing. It uses **tes3conv** by Greatness7 (https://github.com/Greatness7/tes3conv, MIT License), which turns a plugin into JSON and back. tes3conv is bundled at `tools\tes3conv\` and deployed with the tools. `tes3diff.py` is not deployed. Tests that use tes3conv skip when it is not found.

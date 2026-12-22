@@ -33,9 +33,6 @@ page.sidebar:createInfo({
         .. "- Restart Morrowind after changing patch settings.",
 })
 
--- New Patches: a new patch starts here, on the first page, until it is tested in game; then it moves to its page
-local newPatches = page:createCategory("New Patches")
-
 local function patchPage(label, description)
     return template:createSideBarPage({ label = label, description = description })
 end
@@ -795,35 +792,6 @@ npcBirthsignsCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "npcBirthsignsContextGuardEnabled", table = config }),
 })
 
-newPatches:createYesNoButton({
-    label = "Item transfers: guard general unequip listeners",
-    description = "Taking or removing an item a companion or other actor is wearing (UI Expansion's take, More "
-        .. "QuickLoot, Buying Game's merchant restock) unequips it first, and adding an item to an actor (Drip's loot) "
-        .. "unequips everything it wears to re-equip. The unequip event can carry item data that has already been moved or freed. A mod that "
-        .. "reads it can crash the game. This guard clears item data for later general listeners during a "
-        .. "wrapped transfer, removal or addition. Item-filtered listeners run earlier. Restart after changing.",
-    variable = mwse.mcm.createTableVariable({ id = "transferUnequipGuardEnabled", table = config }),
-})
-
-newPatches:createYesNoButton({
-    label = string.format("Immersive Travel: no corpses as passengers%s", getStatusText(config.isImmersiveTravelInstalled())),
-    description = "Immersive Travel copies random NPCs from nearby cells as passengers, and dead ones were in that "
-        .. "pool (a pre-placed corpse, a murdered tax collector). With this on, dead, disabled and deleted actors are "
-        .. "never picked; with no one left the trip runs without passengers. Immersive Travel's files are not "
-        .. "edited. Off unless Immersive Travel is installed. Restart after changing.",
-    variable = mwse.mcm.createTableVariable({ id = "immersiveTravelPassengersEnabled", table = config }),
-})
-
-newPatches:createYesNoButton({
-    label = string.format("Buying Game: mark contraband this merchant would report%s", getStatusText(config.isBuyingGameInstalled())),
-    description = "Offering contraband (Dwemer items, skooma, moon sugar...) to a merchant who enforces the ban ends "
-        .. "the talk and adds a bounty, and Buying Game's Contraband tooltip shows only at higher Mercantile. With "
-        .. "this on, while you barter, each item in your inventory that this merchant would report gets a small red "
-        .. "mark, like UI Expansion's stolen-from-this-vendor mark. Smugglers and Khajiit with moon sugar are left "
-        .. "unmarked, as Buying Game exempts them. Its files are not edited. Restart after changing.",
-    variable = mwse.mcm.createTableVariable({ id = "contrabandIconEnabled", table = config }),
-})
-
 local hiddenRobeArmorCategory = subTab(behavior, "Hidden Robe Armor", "Hidden Robe Armor: All Pauldron Parts")
 hiddenRobeArmorCategory:createOnOffButton({
     label = "Hide every part of a pauldron or bracer under a robe",
@@ -860,6 +828,19 @@ itBubbleCategory:createYesNoButton({
     variable = mwse.mcm.createTableVariable({ id = "immersiveTravelBubbleEnabled", table = config }),
 })
 
+-- Immersive Travel: no dead, disabled or deleted actors as passengers
+local itPassengersCategory = subTab(behavior, "Immersive Travel", string.format("Immersive Travel: No Corpses as Passengers%s",
+    getStatusText(config.isImmersiveTravelInstalled())))
+
+itPassengersCategory:createYesNoButton({
+    label = string.format("Immersive Travel: no corpses as passengers%s", getStatusText(config.isImmersiveTravelInstalled())),
+    description = "Immersive Travel copies random NPCs from nearby cells as passengers, and dead ones were in that "
+        .. "pool (a pre-placed corpse, a murdered tax collector). With this on, dead, disabled and deleted actors are "
+        .. "never picked; with no one left the trip runs without passengers. Immersive Travel's files are not "
+        .. "edited. Off unless Immersive Travel is installed. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "immersiveTravelPassengersEnabled", table = config }),
+})
+
 -- Potion drinking sound: gulp samples, or the game's Drink sound
 local potionDrinkStatus = potionDrinkSound.hasGulpSamples() and " [Gulp samples detected]" or " [Vanilla Drink]"
 local potionDrinkCategory = fixGameplay:createCategory("Potion Drinking Sound" .. potionDrinkStatus)
@@ -892,6 +873,19 @@ emptyBarterCategory:createYesNoButton({
         .. "Barter. Rechecked when the dialogue menu opens or its service list is rebuilt, not "
         .. "every frame. On by default. Needs a restart.",
     variable = mwse.mcm.createTableVariable({ id = "emptyBarterHideEnabled", table = config }),
+})
+
+-- Item transfers: the unequip event carries no moved or freed item data during a transfer
+local transferGuardCategory = fixGameplay:createCategory("Item Transfers: Guard General Unequip Listeners")
+
+transferGuardCategory:createYesNoButton({
+    label = "Item transfers: guard general unequip listeners",
+    description = "Taking or removing an item a companion or other actor is wearing (UI Expansion's take, More "
+        .. "QuickLoot, Buying Game's merchant restock) unequips it first, and adding an item to an actor (Drip's loot) "
+        .. "unequips everything it wears to re-equip. The unequip event can carry item data that has already been moved or freed. A mod that "
+        .. "reads it can crash the game. This guard clears item data for later general listeners during a "
+        .. "wrapped transfer, removal or addition. Item-filtered listeners run earlier. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "transferUnequipGuardEnabled", table = config }),
 })
 
 -- No QuickLoot menu on an empty corpse whose script runs when it is activated
@@ -1447,6 +1441,20 @@ instrumentCategory:createYesNoButton({
         .. "Inspiration, which otherwise only knows lutes. Use one from your inventory or a quick key to play; outdoors, "
         .. "use it again to stop. The songs are Bardic Inspiration's own. Needs a restart.",
     variable = mwse.mcm.createTableVariable({ id = "musicalInstrumentsEnabled", table = config }),
+})
+
+-- Buying Game: contraband this merchant would report is marked while bartering
+local buyingGameCategory = subTab(behavior, "Buying Game", string.format("Buying Game: Contraband Marked While Bartering%s",
+    getStatusText(config.isBuyingGameInstalled())))
+
+buyingGameCategory:createYesNoButton({
+    label = string.format("Buying Game: mark contraband this merchant would report%s", getStatusText(config.isBuyingGameInstalled())),
+    description = "Offering contraband (Dwemer items, skooma, moon sugar...) to a merchant who enforces the ban ends "
+        .. "the talk and adds a bounty, and Buying Game's Contraband tooltip shows only at higher Mercantile. With "
+        .. "this on, while you barter, each item in your inventory that this merchant would report gets a small red "
+        .. "mark, like UI Expansion's stolen-from-this-vendor mark. Smugglers and Khajiit with moon sugar are left "
+        .. "unmarked, as Buying Game exempts them. Its files are not edited. Restart after changing.",
+    variable = mwse.mcm.createTableVariable({ id = "contrabandIconEnabled", table = config }),
 })
 
 for tabbedPage in pairs(tabbedPages) do tabbedPage.postCreate = showSubTabs end

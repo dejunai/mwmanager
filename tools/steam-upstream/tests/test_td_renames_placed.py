@@ -132,7 +132,9 @@ def test_the_map_is_read_from_tools(game):
 
 def test_its_place_is_tools_translation_txt():
     with open(os.path.join(SRC, "mwdialog_patchfile.py"), encoding="utf-8") as f:
-        assert 'os.path.dirname(os.path.abspath(__file__)), "tools", "Translation.txt")' in f.read()
+        text = f.read()
+    assert ('TOOL_DIR, "tools", "Translation.txt")' in text
+            or 'os.path.dirname(os.path.abspath(__file__)), "tools", "Translation.txt")' in text)
 
 
 def test_placed_objects_are_renamed_and_only_those_that_may_be(game):

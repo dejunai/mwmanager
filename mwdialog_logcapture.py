@@ -374,16 +374,21 @@ def start_watcher(game, pid, process="Morrowind.exe", out=None, started=None, st
     time.time() of the game's start (capture.txt's "game started", and the Windows events window). staging,
     downloads: folders --play knows of, scrubbed as --pack-report does (None entries are skipped)."""
     out = out or MP.LOG_CAPTURES_DIR
-    exe = sys.executable
-    pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    if os.name == "nt" and os.path.isfile(pyw):
-        exe = pyw
     kw = {"close_fds": True, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if os.name == "nt":
         kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000  # DETACHED | NEW_PROCESS_GROUP | NO_WINDOW
     else:
         kw["start_new_session"] = True
-    cmd = [exe, os.path.abspath(__file__), "--watch", str(pid), "--game-dir", game, "--process", process, "--out", out]
+    if MP.is_frozen():
+        cmd = [MP.cli_executable(), "logcapture", "--watch", str(pid), "--game-dir", game,
+               "--process", process, "--out", out]
+    else:
+        exe = sys.executable
+        pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.name == "nt" and os.path.isfile(pyw):
+            exe = pyw
+        cmd = [exe, os.path.abspath(__file__), "--watch", str(pid), "--game-dir", game,
+               "--process", process, "--out", out]
     if started:
         cmd += ["--started", repr(float(started))]
     for s in staging or ():

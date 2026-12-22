@@ -1,6 +1,6 @@
 {
   "Description": "The user's mw* MWSE Lua suite as it is in the Steam Morrowind install, copied byte for byte. dejespreplacements (formerly mwespreplacements) is excluded (user's personal load-order patches).",
-  "CopiedAt": "2026-12-20 (sync.py)",
+  "CopiedAt": "2026-12-22 (sync.py)",
   "Files": [
     {
       "Path": "metadata/mwcustomclasspersistence-metadata.toml",
@@ -173,9 +173,9 @@
     {
       "Path": "mods/mwpluginpatches/mcm.lua",
       "Source": "<Steam Morrowind>\\Data Files\\MWSE\\mods\\mwsuite\\mwpluginpatches\\mcm.lua",
-      "SHA256": "5a2b8aaa2ceaedb2761bd3e45ac5cbeec7f6fd6afbb0fda53d3e13a2149e9722",
-      "Length": 93220,
-      "SourceModified": "2026-12-14T00:00:51"
+      "SHA256": "40e08e841dbc5d7db373232b0f14c1c7eef108a6f0ebace8c309a2911cd8cbb8",
+      "Length": 93795,
+      "SourceModified": "2026-12-22T02:05:05"
     },
     {
       "Path": "mods/mwpluginpatches/patches/autoStartup.lua",

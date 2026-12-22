@@ -545,3 +545,19 @@ Behaviour changes:
 - MWManager's mentions scan excludes the top-level MWSE backups and logs directories. Retired Lua copies archived
   by the suite installer cannot suppress dialogue moves or keep redundant records through stale IDs. Active mod
   Lua, JSON data and metadata retain the upstream parsing behavior.
+
+## Conflict Tools sync to v0.100.8-beta, `3c112e5` (2026-12-22, Pacific)
+
+- Refreshed the vendored copies from the published tag (scripts-only release). `FileSetGuide` in
+  `tools\steam-upstream\COPY_MANIFEST.json` is bumped to this tag, as in the 0.100.7 integration.
+- Upstream fixed `--sort --remove-unused-masters` returning early after the sort. MWManager's own dispatch already
+  kept `--remove-unused-masters` going after `--sort` (since the 0.100.1 integration), so nothing changes here.
+- Prompts now ask through `mwdialog_console.stdin_interactive()`, which also counts the Conflict Tools GUI bridge
+  (`CONFLICT_TOOLS_GUI=1`). MWManager's GUI sets `MWMANAGER_CONFLICT_GUI` instead and has its own
+  `cell_conflicts_interactive` and conflict picker, so its prompts behave as before.
+- Paths beside the tools (`TOOL_DIR`, backups, Tidy's folder and converter lookup, the lock file) now come from
+  `mwdialog_paths.tool_dir()`, which uses the executable's folder only in a compiled build. MWManager runs from
+  source, so these are unchanged. Tidy's `main` and `_main` accept an optional `argv`.
+- The mwpluginpatches settings page drops the **New Patches** heading and moves its three switches to their own
+  categories; defaults are unchanged. The suite is installed from the synced files as before.
+- Upstream `lua_fingerprint.py` finds its cache through `TOOL_DIR`; MWManager keeps its own root copy.

@@ -174,6 +174,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mwdialog_backup as MB                     # noqa: E402
 import mwdialog_planfile as PF                   # noqa: E402
 import mwdialog_offlayout as OL                  # noqa: E402
+import mwdialog_console as MC
 import mwdialog_paths as MP                      # noqa: E402
 import mwdialog_version                            # noqa: E402
 import mwdialog_report as MR                     # noqa: E402
@@ -181,7 +182,7 @@ import mwdialog_staged as MS                     # noqa: E402
 import mwdialog_text as MT                       # noqa: E402
 print = MT.printer()                             # noqa: A001
 
-HERE = MP.find_game_dir() or os.path.dirname(os.path.abspath(__file__))   # the game folder (see mwdialog_paths)
+HERE = MP.find_game_dir() or MP.TOOL_DIR   # the game folder (see mwdialog_paths)
 JOURNAL = MP.state_path(HERE, "vortex_tidy_journal.jsonl")
 PLAN = MP.state_path(MP.PLANS_DIR, "vortex_tidy_plan.txt")
 AUDIT_ROOT = os.path.join(MB.backup_root(HERE), "tidy")     # a copy of each enacted plan, per --apply run
@@ -808,7 +809,7 @@ CONVERT_ACTION = "convert with omw2mwse"
 CONVERTER = {"mode": None, "cmd": None, "env": None, "why": "", "python": ""}   # set by main(): the mode, how to run it
 CONVERTER_MIN_PYTHON = (3, 11)    # fallback when the converter declares no minimum (an older copy without pyproject or
                                   # requiresPython). Current omw2mwse declares 3.9+; these tools stay 3.9+.
-CONVERTER_HOME = os.path.dirname(os.path.abspath(__file__))       # where sibling copies are looked for
+CONVERTER_HOME = MP.TOOL_DIR                                      # where sibling copies are looked for
 CONVERTER_TIMEOUT = 600
 
 def deleted_dir(staging):
@@ -886,7 +887,10 @@ def _converter_cmd(path):
     except OSError:
         head = b""
     if ext == ".py" or (head.startswith(b"#!") and b"python" in head.split(b"\n", 1)[0]):
-        return [sys.executable, path]
+        py_cmd = MP.find_system_python()
+        if py_cmd is None:
+            return None
+        return py_cmd + [path]
     return [path]
 
 
@@ -927,19 +931,25 @@ def find_converter(home=None):
         for name in names:
             p = os.path.join(d.strip('"'), name) if d else ""
             if p and os.path.isfile(p):
-                return _converter_cmd(p), None, p
+                cmd = _converter_cmd(p)
+                if cmd is not None:
+                    return cmd, None, p
     home = home or CONVERTER_HOME
     for d in (home, os.path.join(home, "tools"), os.path.dirname(home)):
         for rel in ("omw2mwse.exe", "omw2mwse.cmd", "omw2mwse.bat", "omw2mwse.py", "omw2mwse",
                     os.path.join("omw2mwse", "bin", "omw2mwse"), os.path.join("openmw-mwse", "bin", "omw2mwse")):
             p = os.path.join(d, rel)
             if os.path.isfile(p):
-                return _converter_cmd(p), None, p
+                cmd = _converter_cmd(p)
+                if cmd is not None:
+                    return cmd, None, p
         pkg = os.path.join(d, "omw2mwse")
         if os.path.isfile(os.path.join(pkg, "__main__.py")) and os.path.isfile(os.path.join(pkg, "cli.py")):
             env = dict(os.environ)
             env["PYTHONPATH"] = d + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-            return [sys.executable, "-m", "omw2mwse"], env, pkg
+            py_cmd = MP.find_system_python()
+            if py_cmd is not None:
+                return py_cmd + ["-m", "omw2mwse"], env, pkg
     return None, None, ""
 
 
@@ -955,7 +965,7 @@ def interpreter_version(cmd):
     if not cmd:
         return None
     exe = cmd[0]
-    if os.path.normcase(os.path.abspath(exe)) == os.path.normcase(os.path.abspath(sys.executable)):
+    if not MP.is_frozen() and os.path.normcase(os.path.abspath(exe)) == os.path.normcase(os.path.abspath(sys.executable)):
         return tuple(sys.version_info[:2])
     if not os.path.basename(exe).lower().startswith(("python", "py.")) and os.path.basename(exe).lower() != "py":
         return None
@@ -2145,7 +2155,7 @@ def review(staging, moves, assume_keep=False):
         if deployed is None and any(os.path.exists(os.path.join(mod_dir, v)) for v in VORTEX_FILES):
             print("  Kept: Vortex manages it and its deployment can't be checked: remove it in Vortex rather than here.")
             continue
-        if assume_keep or not sys.stdin.isatty():
+        if assume_keep or not MC.stdin_interactive():
             print("  Kept (not asked: --yes). Remove it in Vortex if you don't want it.")
             continue
         while True:
@@ -3107,8 +3117,12 @@ def _tool_modules():
             mods.append(mod)                          # loaded already: one copy (one set of caches)
             continue
         path = os.path.join(here, name + ".py")
-        if not os.path.exists(path):
-            return None, None
+        if MP.is_frozen() or not os.path.exists(path):
+            try:
+                mods.append(importlib.import_module(name))
+                continue
+            except ImportError:
+                return None, None
         spec = importlib.util.spec_from_file_location(name, path)
         mod = importlib.util.module_from_spec(spec)
         sys.modules[name] = mod                        # before running it: the other module imports it by name
@@ -3617,12 +3631,12 @@ def _repair(ares, d, root, fixes, lp_plan, plug):
               + (f"; {len(skipped)} skipped, e.g. {skipped[0]}" if skipped else ""))
 
 
-def main():
+def main(argv=None):
     """vortex_tidy, as a staged run (mwdialog_staged): Data Files is guarded from the start (a write there is
     refused), and every write over a file in the staging folder replaces it, so a Vortex hard link into Data Files
     is broken, never written through. Data Files changes only at the final deploy."""
     with MS.staged_run([], HERE):
-        return _main()
+        return _main(argv)
 
 
 def tidy_parser():
@@ -3686,10 +3700,12 @@ def tidy_parser():
     return ap
 
 
-def _main():
+def _main(argv=None):
+    if MC.is_gui_mode():
+        MC.install_input_hook()
     MT.install()
     ap = tidy_parser()
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.pack_report:
         if args.apply or args.undo or args.lua_only or args.after_mwse_update is not None:
             ap.error("--pack-report stands alone (it only copies logs; it changes nothing)")
@@ -3750,12 +3766,21 @@ STAMP_PREFIX = "# made by: "
 def tools_stamp():
     """The version plus a digest of the tool's own Python files (vortex_tidy.py, mwdialog_*.py): a plan made by
     other code is never enacted, even when its action lines read the same."""
+    if MP.is_frozen():
+        return f"vortex_tidy {mwdialog_version.__version__}, code {MP.code_stamp('vortex_tidy')}"
     here = os.path.dirname(os.path.abspath(__file__))
     h = hashlib.sha256()
-    for fn in sorted(os.listdir(here)):
+    found = 0
+    try:
+        names = sorted(os.listdir(here))
+    except OSError:
+        names = []
+    for fn in names:
         if fn == "vortex_tidy.py" or (fn.startswith("mwdialog_") and fn.endswith(".py")):
             h.update(fn.encode() + b"\0" + _sha256(os.path.join(here, fn)).encode() + b"\n")
-    return f"vortex_tidy {mwdialog_version.__version__}, code {h.hexdigest()[:12]}"
+            found += 1
+    digest = h.hexdigest()[:12] if found else MP.code_stamp("vortex_tidy")
+    return f"vortex_tidy {mwdialog_version.__version__}, code {digest}"
 
 
 def plan_stamp(text):
@@ -4130,4 +4155,6 @@ def _main_with_notice():
 
 
 if __name__ == "__main__":
+    if MC.is_gui_mode():
+        MC.install_input_hook()
     sys.exit(_main_with_notice())

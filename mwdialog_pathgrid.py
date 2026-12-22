@@ -270,7 +270,8 @@ def _source(obj):
     try:
         return inspect.getsource(obj).replace("\r\n", "\n")
     except (OSError, TypeError):
-        return getattr(obj, "__qualname__", "?")
+        import mwdialog_paths as _MP
+        return f"{getattr(obj, '__qualname__', '?')}@{_MP.code_stamp('mwdialog_pathgrid')}"
 
 
 def _code_version():

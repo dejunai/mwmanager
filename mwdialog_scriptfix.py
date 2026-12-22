@@ -922,8 +922,11 @@ def write_report(game_dir, patched, skipped, mode, dry_run, conditionals=None, i
 def _code_digest():
     """A short digest of this module: the MWSE helper and --fix can tell a patch built by older rules."""
     import hashlib
-    with open(os.path.abspath(__file__), "rb") as f:
-        return hashlib.sha1(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
+    try:
+        with open(os.path.abspath(__file__), "rb") as f:
+            return hashlib.sha1(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
+    except OSError:
+        return MP.code_stamp("mwdialog_scriptfix")
 
 
 def scriptfix_is_stale(data_dir):

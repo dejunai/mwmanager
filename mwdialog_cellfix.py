@@ -824,7 +824,8 @@ def conflict_session(args, ranked, name_of, masters, total_new, plugins=(), labe
     and only what is still unanswered is asked."""
     POSTPONED.clear()
     rc = _conflict_session(args, ranked, name_of, masters, total_new, plugins, labels)
-    if POSTPONED and not args.dry_run and not getattr(args, "use_answers", False) and sys.stdin.isatty():
+    import mwdialog_console as _MC
+    if POSTPONED and not args.dry_run and not getattr(args, "use_answers", False) and _MC.stdin_interactive():
         try:
             ans = input(f"\nYou put off {len(POSTPONED)} conflict(s). Go over them again now (everything is read "
                         f"again first: blacklist, turned-off plugins, rules, answers)? [y/N] ").strip().lower()

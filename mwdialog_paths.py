@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -49,7 +50,57 @@ _DELEGATED_LOCKS = set()                 # locks inherited from an MWManager par
 GAME_LOCK_DIR = os.path.join(tempfile.gettempdir(), "mwmanager-locks")
 
 
-TOOL_DIR = os.path.dirname(os.path.abspath(__file__))
+def is_frozen():
+    """True when running inside a compiled executable (PyInstaller or similar)."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def tool_dir():
+    """The conflict-tools folder: beside the executable when frozen, else beside this script."""
+    if is_frozen():
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def cli_executable():
+    """Path to conflict-tools.exe when frozen (beside sys.executable), else None."""
+    if not is_frozen():
+        return None
+    cand = os.path.join(tool_dir(), "conflict-tools.exe")
+    if os.path.isfile(cand):
+        return cand
+    return os.path.abspath(sys.executable)
+
+
+def find_system_python():
+    """Locate a system Python 3 command list (e.g. ['py', '-3'] or ['.../python.exe']),
+    or None if not installed. Skips Windows Store AppExecutionAlias stubs."""
+    if not is_frozen():
+        return [sys.executable]
+    py_launcher = shutil.which("py")
+    if py_launcher:
+        return [py_launcher, "-3"]
+    for name in ("python3", "python"):
+        p = shutil.which(name)
+        if p and "\\windowsapps\\" not in os.path.normcase(p):
+            return [p]
+    return None
+
+
+def code_stamp(label="conflict-tools"):
+    """Short deterministic digest for frozen builds where .py sources are not on disk."""
+    h = hashlib.sha256()
+    h.update(f"{label}:{mwdialog_version.__version__}".encode("utf-8"))
+    if is_frozen():
+        try:
+            st = os.stat(os.path.abspath(sys.executable))
+            h.update(f":{st.st_size}:{int(st.st_mtime)}".encode("utf-8"))
+        except OSError:
+            pass
+    return h.hexdigest()[:12]
+
+
+TOOL_DIR = tool_dir()
 PLANS_DIR = os.path.join(TOOL_DIR, "plans")                # vortex_tidy's and luafix's plans (written, then applied)
 
 
@@ -982,7 +1033,7 @@ def _same_bytes(a, b):
 
 
 def _tool_lock_file():
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "mwdialog.lock")
+    return os.path.join(TOOL_DIR, "mwdialog.lock")
 
 
 def _hold(path, key=None):
@@ -1041,7 +1092,9 @@ def release_game_locks():
     """Let go of every game's lock (the tools' own is held until the process ends)."""
     own = _tool_lock_file()
     for path in [p for p in _RUN_LOCKS if p != own]:
-        _RUN_LOCKS.pop(path).close()
+        handle = _RUN_LOCKS.pop(path)
+        if handle is not None:
+            handle.close()
         _DELEGATED_LOCKS.discard(path)
 
 
